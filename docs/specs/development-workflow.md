@@ -280,13 +280,16 @@ The builder needs a real toolchain: `forge`, `node`, package installs. The revie
 
 - **Local (Node):** works today. The builder uses a git worktree and runs commands on this machine, with the trust
   limits in the README.
-- **Cloudflare:** the brain stays in the Durable Object. The builder's tools run on a machine attached to the run:
-  - a Cloudflare Container per run, through nanocode-ts `sandbox/cloudflare`, with one image per profile (Foundry,
-    Node), or
-  - a hand on a build box (`nc hand`).
-  
-  The Container is the default proposal: no machine to keep running, and code under review never runs beside
-  secrets. It needs Docker images for each profile and Cloudflare Containers on the account.
+- **Cloudflare:** the brain stays in the Durable Object. The builder's tools run on a machine attached to the run.
+  Eric chose a Cloudflare Container per run over a hand on a build box (2026-11-13). Built in phase 3:
+  - One `DevelopmentRuns` Durable Object per issue holds the ledger, the agent sessions, the GitHub token, and each
+    branch as a tree in SQL with in-process git. Builders keep the in-process shell and the same rails as on the
+    local platform.
+  - The container only runs commands: `setup`, checks and tests on a copy of a branch that the object syncs in.
+    It gets no secret and no git remote. One image (Node 22, git, Foundry) serves every profile for now.
+  - Pushes go through the Git Data API. The review loop runs as a review run of the new PR, in its own object.
+  - Entry: `npm run remote -- develop owner/repo#<issue>`, a `/develop` comment, or the `agent-develop` label. The
+    issue is the ask, verbatim, and its comments carry the intake and spec questions and the report.
 
 ## 8. Decisions for Eric
 
@@ -361,5 +364,5 @@ No source defines these. Eric accepted each default on 2026-11-13 (P8). He can r
 | 0 | Review loop matches D1 and D3 (done). The light loop, first profiles and static rules (done). | A real run on one of Eric's PRs. |
 | 1 | Profiles in code. Intake, plan, build, freeze, review loop, hygiene, CI, ready PR, on the local platform. Profiles `solidity`, `solidity-support`, `typescript`, `docs`. Built: `npm run develop`, with parallel builders for the plan's tasks. Not yet: review thread checks in hygiene (no review bots yet), repo overrides of profiles. | A small real feature from ask to ready PR. |
 | 2 | The Auditor as a sub-workflow, PR-delta mode first. | A Solidity change with the review loop and the Auditor. |
-| 3 | The builder on Cloudflare, through a Container per run. | The phase 1 feature, run from `npm run remote`. |
+| 3 | The builder on Cloudflare, through a Container per run. Built: `DevelopmentRuns`, the build container, `/develop` on issues. | The phase 1 feature, run from `npm run remote`. |
 | 4 | The deploy workflow: dry run, Eric's `/go` for an exact scope, broadcast in chunks with a progress file, live verify, record. | A testnet deploy. |

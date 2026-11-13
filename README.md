@@ -207,11 +207,14 @@ journals, and a worktree for each branch under `branches/`. Each review pass is 
 
 - A Cloudflare account on **Workers Paid**. The Worker bundle is 5.3 MB gzipped (the Free plan allows 3 MB),
   and a run uses up to 5 minutes of CPU per alarm (`limits.cpu_ms`).
+- For development runs: Cloudflare Containers on the account, and Docker on the machine that deploys.
+  `wrangler deploy` builds the build image from `containers/build/Dockerfile` (Node 22, git, Foundry) and pushes it.
 - A GitHub fine-grained token for the target repositories with: Contents read and write, Pull requests read and
   write, Issues read and write, Actions read, Commit statuses read. Fine-grained tokens cannot call the Checks API,
   so the run reads CI from GitHub Actions workflow runs and commit statuses.
-- `.agent-factory.json` on each repository's base branch. On Cloudflare only `stack`, `protect` and
-  `answerers` matter; the checks are CI.
+- `.agent-factory.json` on each repository's base branch. Review runs use `stack`, `protect` and `answerers`, and
+  CI is their check. Development runs also use `checks`, `tests` and `setup`, on the build container. The
+  config's `env` list does not reach the container.
 - CI that runs on pushes to `factory/**` branches, for example `on: { push: { branches: ['factory/**'] } }`.
   That CI runs the PR's code and the patch agents' edits with the repository's secrets. A PR author in the same
   repository can already push such a branch, so this gives no new access. Fork PRs are refused for this reason.
@@ -231,15 +234,17 @@ Set `ALLOWED_USERS` in `wrangler.jsonc` to the GitHub logins that may start runs
 The webhook is optional. Without it, start runs with `npm run remote` (below); the run still picks up your
 `/answer` comments and CI results by polling. With it, `/review` comments start runs and answers take effect at
 once: add a webhook to each repository with payload URL `https://<worker>/github/webhook`, content type
-`application/json`, the `GITHUB_WEBHOOK_SECRET`, and the events Issue comments, Pull requests, Workflow runs
-and Statuses.
+`application/json`, the `GITHUB_WEBHOOK_SECRET`, and the events Issue comments, Issues, Pull requests, Workflow
+runs and Statuses.
 
 ### Use
 
 ```bash
 npm run remote -- start acme/app#123            # or a PR URL; --ship pushes the fixes and marks the PR ready on PASS
 npm run remote -- start acme/app#123 --full     # the full loop, also for a docs or tests only change
-npm run remote -- resume acme/app#123           # after you answer, instead of waiting for the next poll
+npm run remote -- develop acme/app#45           # a development run: the issue's title and body are the ask
+npm run remote -- develop acme/app#45 --base develop --parallel 2
+npm run remote -- resume acme/app#123           # a PR or an issue: after you answer, instead of waiting for the next poll
 npm run remote -- status acme/app#123
 npm run remote -- report acme/app#123
 ```
@@ -248,13 +253,18 @@ npm run remote -- report acme/app#123
 
 - With the webhook: comment `/review` on a PR, or add the `agent-review` label. `/review --ship` also pushes the
   fixes to the PR branch and marks it ready on PASS. `/review --full` forces the full loop.
+- With the webhook: comment `/develop` on an issue, or add the `agent-develop` label. `/develop` takes the options
+  `--base <branch>`, `--hotfix`, `--full` and `--parallel <n>`. The intake and spec questions and the final report
+  go to the issue. The review questions go to the new PR.
 - Answer questions with a `/answer` comment, as in [Your answers](#your-answers). The webhook resumes the run at
   once; without it, the run checks again every `PAUSE_POLL_SECONDS` (default 60). Only unedited comments from
   `ALLOWED_USERS` count. The config's `answerers` can narrow that list, never widen it.
 - The result is a PR comment with the criteria and the full report. The fixes are on `factory/<run>`.
-- The routes behind `Authorization: Bearer <ADMIN_TOKEN>`: `POST /runs/<owner>/<repo>/<pr>` starts a run
-  (body `{"ship": true}` to ship, `{"full": true}` for the full loop), `POST .../resume` wakes it, `GET /runs/<owner>/<repo>/<pr>` and `.../report`
-  return the status and the report. `npx wrangler tail` shows each agent's tool calls.
+- The routes behind `Authorization: Bearer <ADMIN_TOKEN>`: `POST /runs/<owner>/<repo>/<pr>` starts a review run
+  (body `{"ship": true}` to ship, `{"full": true}` for the full loop), `POST /develop/<owner>/<repo>/<issue>` starts
+  a development run (body `{"base", "hotfix", "full", "parallel"}`), `POST /runs/.../resume` wakes the run of a PR or
+  issue, and `GET /runs/<owner>/<repo>/<number>` and `.../report` return the status and the report.
+  `npx wrangler tail` shows each agent's tool calls.
 
 ### How it works
 
@@ -268,6 +278,16 @@ npm run remote -- report acme/app#123
 - Limits: a PR with 3,000 or more files stops (GitHub lists no more). Files over the tree's size limit are
   skipped. The whole tarball is held in memory during the freeze, so very large repositories can hit the 128 MB
   limit.
+- `DevelopmentRuns` is one Durable Object per issue, with one Cloudflare Container. The brain stays in the object:
+  the ledger, every agent session, the GitHub token, and each branch as a tree in SQL with in-process git. A new
+  branch copies its start tree, `.git` included, so commit IDs agree across branches. Builders read and write the
+  tree through the same rails as on the local platform.
+- The container only runs commands. Before a check or a test, the object copies the branch's tree into a
+  directory of the container: all of it the first time, then only the files that changed. After a full copy it
+  runs `setup`. The container gets no secret and no git remote, so code under development never runs beside a
+  token. It stops after 30 minutes without a command, and the next copy starts again from the full tree.
+- Pushes go through the Git Data API. The review loop runs as a review run of the new PR, in that PR's object,
+  as a `/review` would. The development run waits for it, then takes its fixes from GitHub.
 
 ## Layout
 
@@ -290,7 +310,9 @@ src/core/                  platform-neutral: it typechecks without Node types (t
 src/node/                  the CLIs: git worktrees and branches, local machine, terminal/file/gh channels, PRs and
                            CI through gh, nc plan login. develop.ts runs the development workflow, remote.ts
                            drives the deployed Worker
-src/cloudflare/            the Worker, the PullRequestRuns Durable Object, the GitHub repo, CI checker, webhooks
+src/cloudflare/            the Worker and webhooks; the PullRequestRuns and DevelopmentRuns Durable Objects on one base
+                           (runs.ts); the GitHub repo, branches, PRs and CI; the build container (box.ts)
+containers/build/          the build image of development runs
 scripts/smoke.ts           one live reviewer against the test fixture (npm run smoke, uses --claude-plan auth)
 ```
 
@@ -300,18 +322,20 @@ scripts/smoke.ts           one live reviewer against the test fixture (npm run s
   The skill runs it only after a step 2 patch, so step 1 fixes could skip a bugs review.
 - Step 2 has no diff to review when the step 1 patch changed nothing. The run records that and goes on.
 - Missing credentials stop the run before it starts; the host does not ask for them (A2 item 4).
-- On Cloudflare, agents cannot run tests during their turns (`run_tests` is local only); CI checks the result.
+- On Cloudflare, review agents cannot run tests during their turns; CI checks the result. Builders of development
+  runs can, on the build container.
 - On Cloudflare, in-process git reads a symlink as its target's content, so a PR that only retargets a symlink
   shows no change to the reviewers. The fixes never change a symlink.
 - Triage uses profile rules, not a Jev chore score (D1). The light reviewer also applies the host findings.
-- Not built yet: the review bot loop after the PR is ready, the Auditor workflow, and the development workflow
-  on Cloudflare (phase 3: builders need a real toolchain).
+- Not built yet: the review bot loop after the PR is ready, and the Auditor workflow.
 
 ## Development
 
 ```bash
 npm run check   # types: Node, the core without Node types, and Cloudflare
 npm test        # unit tests; the review loop and the development workflow on Node against scripted Claude and
-                # Codex models, a local git origin and fake PRs and CI; and the
-                # Worker under wrangler dev against local GitHub and model mocks
+                # Codex models, a local git origin and fake PRs and CI; and the Worker under wrangler dev
+                # against local GitHub, model and machine mocks
+FACTORY_CONTAINERS=1 node --test --test-name-pattern=develop test/cloudflare.test.ts
+                # the development run on the Worker with a real local build container (needs Docker)
 ```

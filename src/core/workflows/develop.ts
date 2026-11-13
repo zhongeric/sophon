@@ -192,10 +192,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
       })
   }
 
-  // Draft PR and CI. A red CI goes back to a builder, inside the budget (G6).
+  // Draft PR and CI. A red CI goes back to a builder, inside the budget (G6). CI and the review loop see the pushed commit.
   const publish = async () => {
-    const sha = await dev.head()
-    await step(ledger, `push.${sha}`, async () => (await branches.push(dev), sha))
+    const local = await dev.head()
+    const sha = await step(ledger, `push.${local}`, () => branches.push(dev))
     state.head = sha
     return sha
   }
@@ -241,11 +241,13 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
       return { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report }
     })
     state.reviews.push(review)
-    if (review.final !== at)
-      head = await step(ledger, `merge.review.${pass}`, async () => {
+    if (review.final !== at) {
+      await step(ledger, `merge.review.${pass}`, async () => {
         await dev.merge(review.final, `agent-factory: review loop fixes, pass ${pass} (${input.runId})`)
         return dev.head()
       })
+      head = await publish()
+    }
     if (!review.pass) break
   }
 
@@ -351,7 +353,7 @@ function renderTask(task: PlanTask, built: { task: PlanTask; log: BuildLog }[]):
 /** The PR description: the frozen package, written by the host (G7). */
 function prBody(input: DevelopInput, answers: Answer[], planText: string): string {
   return [
-    `agent-factory run \`${input.runId}\` opened this draft PR. It stays draft until the review loop passes and CI is green.`,
+    `agent-factory run \`${input.runId}\` (${input.source}) opened this draft PR. It stays draft until the review loop passes and CI is green.`,
     '',
     '# Ask',
     '',

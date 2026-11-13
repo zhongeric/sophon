@@ -130,6 +130,7 @@ export function gitBranches(repo: string, dir: string): Branches {
     exists: (name) => branchExists(repo, name),
     async push(branch) {
       await git(worktreePath(dir, branch.name), 'push', 'origin', `HEAD:refs/heads/${branch.name}`)
+      return branch.head()
     },
   }
 }

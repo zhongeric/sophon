@@ -46,8 +46,8 @@ export type Branches = {
   /** Creates a branch from a commit in a worktree of its own, or reopens it. */
   branch(name: string, from: string): Promise<Branch>
   exists(name: string): Promise<boolean>
-  /** Pushes the branch to origin, never with force. */
-  push(branch: Branch): Promise<void>
+  /** Pushes the branch to origin, never with force, and returns the commit ID that GitHub has for its head. */
+  push(branch: Branch): Promise<string>
 }
 
 /** The pull requests and the CI of the repository on GitHub. */

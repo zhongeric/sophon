@@ -12,8 +12,8 @@ import { loadRepoConfig, nodeDevelop } from '../../src/node/platform.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
 import type { Script } from './scripted-model.ts'
 
-/** A repository with add() on main, and a bare origin that the run pushes to. */
-export function developRepo(): { repo: string; origin: string } {
+/** A repository with add() on main, and a bare origin that the run pushes to. `config` replaces the checks config. */
+export function developRepo(config?: Record<string, unknown>): { repo: string; origin: string } {
   const dir = mkdtempSync(join(tmpdir(), 'factory-develop-'))
   const origin = join(dir, 'origin.git')
   const repo = join(dir, 'repo')
@@ -29,7 +29,7 @@ export function developRepo(): { repo: string; origin: string } {
   writeFileSync(join(repo, 'test/add.test.ts'), "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { add } from '../src/math.ts'\n\ntest('add', () => assert.equal(add(2, 3), 5))\n")
   writeFileSync(
     join(repo, '.agent-factory.json'),
-    JSON.stringify({ stack: 'TypeScript', checks: { smoke: 'node -e "process.exit(0)"' }, tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' } }),
+    JSON.stringify(config ?? { stack: 'TypeScript', checks: { smoke: 'node -e "process.exit(0)"' }, tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' } }),
   )
   run('add', '-A')
   run('commit', '-q', '-m', 'base')
@@ -59,14 +59,34 @@ const plan = {
 
 const log = (summary: string, path: string, tests: string[] = []) => `await tools.submit_build_log(${JSON.stringify({ summary, changes: [{ path, why: summary }], tests, blocked: '' })})`
 
+const wrongProduct = {
+  location: 'test/ops.test.ts:8',
+  title: 'Expect 6 from mul(2, 3)',
+  trigger: 'the test runs mul(2, 3)',
+  impact: 'the test fails on correct code',
+  severity: 'high',
+  evidence: 'assert.equal(mul(2, 3), 5)',
+  recommendation: 'expect 6',
+}
+
 /**
  * The scripted development agents. The sub builder tries to write outside its scope, the tests builder tries to
- * commit a log file and then commits a test with a wrong expectation, and the CI fixer corrects it. Reviewers find nothing.
+ * commit a log file and then commits a test with a wrong expectation, and the CI fixer corrects it. Reviewers find
+ * nothing, unless `reviewFix`: then the bugs reviewer finds the wrong expectation and the patch agent corrects it.
  */
-export function developScript(options: { blockSub?: boolean } = {}): Script {
+export function developScript(options: { blockSub?: boolean; reviewFix?: boolean } = {}): Script {
   return ({ role, output, request }) => {
     if (output !== null) return { text: 'done' }
     switch (role) {
+      case 'bugs':
+        return { cell: `await tools.submit_findings({ findings: ${JSON.stringify(options.reviewFix ? [wrongProduct] : [])} }); text('submitted')` }
+      case 'patch':
+        return {
+          cell: [
+            `await tools.Write({ file_path: '/repo/test/ops.test.ts', content: ${JSON.stringify(sources.test(6))} })`,
+            `await tools.submit_patch_log({ applied: [{ id: 'bugs-001', change: 'expect 6' }], skipped: [] })`,
+          ].join('\n'),
+        }
       case 'intake':
         return { cell: `await tools.submit_intake(${JSON.stringify(intake)})` }
       case 'planner':
@@ -88,6 +108,7 @@ export function developScript(options: { blockSub?: boolean } = {}): Script {
             cell: [
               `try { await tools.Write({ file_path: '/repo/src/${id === 'sub' ? 'mul' : 'sub'}.ts', content: 'x' }); text('SCOPE WRITE ALLOWED') } catch (error) { text('scope refused: ' + error) }`,
               `await tools.Write({ file_path: '/repo/src/${id}.ts', content: ${JSON.stringify(sources[id])} })`,
+              ...(id === 'sub' ? [`text('checks: ' + JSON.stringify(await tools.run_checks({})))`] : []),
               `text(JSON.stringify(await tools.checkpoint({ message: 'add ${id}' })))`,
               log(`${id} works`, `src/${id}.ts`),
             ].join('\n'),
