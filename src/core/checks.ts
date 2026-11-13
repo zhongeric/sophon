@@ -56,12 +56,15 @@ const toolOutputTailChars = 8_000
 const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
-async function exists(repo: Repo, path: string): Promise<boolean> {
+/** The parts of a repository that the checks read. */
+type Tree = Pick<Repo, 'tree' | 'committedFiles'>
+
+async function exists(repo: Tree, path: string): Promise<boolean> {
   return (await repo.tree.stat(`/${path}`)) !== null
 }
 
 /** The test files that the change touches, and the test files that mention a changed source file. */
-export async function targetedTests(repo: Repo, config: RepoConfig, changed: string[]): Promise<string[]> {
+export async function targetedTests(repo: Tree, config: RepoConfig, changed: string[]): Promise<string[]> {
   if (!config.tests) return []
   const pattern = new RegExp(config.tests.pattern)
   const tests = (await repo.committedFiles()).filter((path) => pattern.test(path))
@@ -79,7 +82,7 @@ export async function targetedTests(repo: Repo, config: RepoConfig, changed: str
 }
 
 /** Checks that run the configured commands on a machine. Commands come from the config only. */
-export function commandChecker(repo: Repo, config: RepoConfig, machine: Machine): Checker {
+export function commandChecker(repo: Tree, config: RepoConfig, machine: Machine): Checker {
   const env = [...checkEnv, ...(config.env ?? [])].filter((name) => !hostSecrets.includes(name))
   const run = async (name: string, command: string): Promise<CheckResult> => {
     const result = await machine.run(command, { env, timeoutMs: config.timeout_ms ?? defaultTimeoutMs })
@@ -131,7 +134,7 @@ export const runTestsTool: Contracts.HostTool = {
 }
 
 /** The run_tests tool: only committed files that match the test pattern. */
-export async function callRunTests(repo: Repo, config: RepoConfig, run: NonNullable<Checker['tests']>, input: unknown): Promise<unknown> {
+export async function callRunTests(repo: Pick<Repo, 'committedFiles'>, config: RepoConfig, run: NonNullable<Checker['tests']>, input: unknown): Promise<unknown> {
   if (!config.tests) throw new Error('this repository has no test command')
   const requested = ((input as { tests?: unknown }).tests ?? []) as unknown[]
   const pattern = new RegExp(config.tests.pattern)

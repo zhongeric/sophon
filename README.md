@@ -1,7 +1,11 @@
 # agent-factory
 
 A host for workflows of specialized agents, built on [nanocode-ts](https://github.com/nanocodexyz/nanocode-ts).
-The first workflow is the code review loop from `~/.claude/skills/code-review-loop`.
+It has two workflows:
+
+- the **code review loop** from `~/.claude/skills/code-review-loop`, and
+- the **development workflow** from `~/.claude/skills/ship-quality-code`: from an ask to a PR that is ready for
+  your review, with builder agents for the plan's tasks and the code review loop before the PR is ready.
 
 The host owns the flow and the hard rules. Each agent gets one role: its guidelines (`agents/*.md`),
 its workspace, its tools, and a submit tool whose input the host checks. No agent sees another agent's
@@ -154,6 +158,47 @@ Each run writes:
 `{ "step1": { "bugs": { "provider": "claude", "model": "claude-opus-5-5", "thinking": "high" } } }`.
 The light loop's model is `light`.
 
+## Development workflow
+
+```
+intake ─▶ your answers confirm the ask and the route (spec or not, one or two review passes)
+       ─▶ spec, for a larger change ─▶ your answers to its decisions
+       ─▶ plan: smallest change, goals, non-goals, done checks, profile sections, tasks
+       ─▶ build: one builder for each task, each on its own branch; a wave of tasks with separate files
+          runs at the same time; the host merges each wave into factory/dev-<slug>
+       ─▶ push, draft PR ─▶ CI, with two fix rounds
+       ─▶ code review loop, once or twice, on the frozen package (ask, decisions, plan)
+       ─▶ push the review fixes ─▶ CI ─▶ criteria ─▶ ready PR and a report comment. You merge.
+```
+
+Intake, spec, planner and builders run on Opus 5.5. The review loop uses its own models.
+
+| Rule | How the host enforces it |
+| --- | --- |
+| No plan and no code before you confirm the ask | The intake questions and the host's route questions are one batch. The run waits for your answer. `--hotfix` takes every recommendation without asking. |
+| One planner, four parts | `submit_plan` refuses a plan with an empty part, with no done check that has a command, without the sections of its profiles (Solidity: interfaces, deployment sequence), or with tasks that depend on unknown tasks or on each other. |
+| A builder stays in its task | A builder can write only the files and directories of its task, never protected paths. Parallel builders work in separate worktrees, so one builder's half-done work never breaks another's checks. |
+| Static rules and forbidden paths gate every commit | `checkpoint` checks the added lines and the paths before it commits, and returns each problem to the builder. Build output, logs and `.env` files never enter the history. |
+| Nothing uncommitted, every file explained | `submit_build_log` refuses uncommitted work, and needs each changed file with a reason. A builder that cannot finish says why, and the run stops with that blocker. |
+| CI budget | Two CI-fix rounds after the build, then a blocker. A single task's fixes go to the same builder session. |
+| Review before ready | The code review loop runs on the result, once or twice. A red CI after the review fails the run, because a fix there would skip the review. |
+| Ready only on PASS | The PR stays draft unless the review loop passed, CI is green, and no forbidden path is in the change. A change to Solidity `src/` stays draft, because the Auditor workflow is not built yet. |
+
+```bash
+npm run develop -- --repo ~/src/app --ask "Add a fee switch to the vault, off by default"
+npm run develop -- --repo ~/src/app --ask-file ask.md --base develop --parallel 2
+npm run develop -- --run dev-20261113-201500                # resume after a pause
+```
+
+The repository needs `.agent-factory.json` (as for the review loop), an origin on GitHub, and CI that runs on
+pull requests. The `gh` CLI must be logged in. Questions go to the terminal when it is interactive. Otherwise the
+intake and spec questions go to `runs/<run>/questions-<batch>.md`, and the review questions go to the PR. A run
+that waits for answers or for CI exits with status 3. Resume it with `--run <id>`.
+
+Each run writes `runs/<run>/`: `report.md`, `plan.md`, `spec.md` for a larger change, `state.json`, the agents'
+journals, and a worktree for each branch under `branches/`. Each review pass is a run of its own,
+`runs/<run>-review-<pass>/`. Remove the worktrees with `git worktree prune` after you delete a run directory.
+
 ## Cloudflare
 
 ### What it needs
@@ -229,16 +274,20 @@ agents/                    guidelines, one file per role, and shared rules (fact
 agents/profiles/           the guides of each profile (Solidity, TypeScript)
 agents/guides/ste/         the STE dictionary, mounted at /guides/ste
 src/core/                  platform-neutral: it typechecks without Node types (tsconfig.core.json)
-  workflows/               the code review loop
-  profiles.ts              profiles: triage, guides, forbidden paths and static rules for each stack
+  workflows/               the code review loop and the development workflow
+  profiles.ts              profiles: triage, guides, forbidden paths, plan sections and static rules for each stack
+  plan.ts                  intake, spec and plan: their submit tools, the host checks, and the build waves
+  develop-steps.ts         intake, spec, planner and builder steps; checkpoint, run_checks and the build log
+  ci.ts                    the CI of a commit on GitHub: Actions runs and commit statuses
   platform.ts              what a platform supplies: Repo, Checker, Files, AgentStore, Guides
   agent.ts                 one isolated nanocode agent: durable session, drive loop, host tools
   steps.ts                 reviewer, patch, light, intent and questions steps with their submit tools
   workspace.ts             the agent shell and the rails: read-only, protected paths, no symlink writes, .git hidden
   findings.ts gate.ts      the evidence check; the gate that holds findings for your decision
   questions.ts checks.ts   questions and /answer parsing; repository config and command checks
-src/node/                  the CLI: git worktree, local machine, terminal/file/gh channels, nc plan login;
-                           remote.ts drives the deployed Worker
+src/node/                  the CLIs: git worktrees and branches, local machine, terminal/file/gh channels, PRs and
+                           CI through gh, nc plan login. develop.ts runs the development workflow, remote.ts
+                           drives the deployed Worker
 src/cloudflare/            the Worker, the PullRequestRuns Durable Object, the GitHub repo, CI checker, webhooks
 scripts/smoke.ts           one live reviewer against the test fixture (npm run smoke, uses --claude-plan auth)
 ```
@@ -253,12 +302,14 @@ scripts/smoke.ts           one live reviewer against the test fixture (npm run s
 - On Cloudflare, in-process git reads a symlink as its target's content, so a PR that only retargets a symlink
   shows no change to the reviewers. The fixes never change a symlink.
 - Triage uses profile rules, not a Jev chore score (D1). The light reviewer also applies the host findings.
-- Not built yet: the review bot loop after the PR is ready, and the Auditor workflow.
+- Not built yet: the review bot loop after the PR is ready, the Auditor workflow, and the development workflow
+  on Cloudflare (phase 3: builders need a real toolchain).
 
 ## Development
 
 ```bash
 npm run check   # types: Node, the core without Node types, and Cloudflare
-npm test        # unit tests; the full loop on Node against scripted Claude and Codex models; and the
+npm test        # unit tests; the review loop and the development workflow on Node against scripted Claude and
+                # Codex models, a local git origin and fake PRs and CI; and the
                 # Worker under wrangler dev against local GitHub and model mocks
 ```
