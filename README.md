@@ -123,6 +123,8 @@ Each target repository needs `.agent-factory.json` at its root:
 - Targeted tests are the changed test files plus the test files that name a changed source file.
 - `guides` are mounted read-only at `/guides/<name>`. The STE dictionary is always at `/guides/ste`.
 - `env` lists extra environment variables that the checks need, for example `["ETH_RPC_URL", "FOUNDRY_PROFILE"]`.
+- `setup` runs one time in each new worktree before its first check, for example
+  `"npm ci --prefer-offline --no-audit --no-fund"` or `"forge install"`. Worktrees start without dependencies.
 
 ## Local usage
 
