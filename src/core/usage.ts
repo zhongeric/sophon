@@ -22,7 +22,7 @@ type UsageRecord = { agents: Record<string, AgentUsage>; total: Tokens }
 
 type BudgetState = { limit?: number; given?: number; round: number }
 
-/** The size of one container instance, as the platform rents it. `disk_gb` is the GB of disk. */
+/** The size of one container instance, as the platform rents it. */
 export type InstanceSpec = { type: string; vcpu: number; gib: number; disk_gb?: number }
 
 /**
@@ -97,7 +97,6 @@ export function parseContainerPrices(setting: string | undefined): ContainerPric
         throw new StopError(`CONTAINER_PRICES: ${prefix}${field} must be a non-negative number of USD per ${units[field]}-second`)
       return value
     }
-    // Settings from before the disk price stay valid.
     return { vcpu_second: price('vcpu_second'), gib_second: price('gib_second'), ...(entry.disk_gb_second === undefined ? {} : { disk_gb_second: price('disk_gb_second') }) }
   }
   unknown(parsed, ['vcpu_second', 'gib_second', 'disk_gb_second', 'instances'], '')

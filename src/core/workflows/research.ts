@@ -484,14 +484,7 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   }
   // The ledger keeps the notice, so that a resume does not post it again.
   if (uncounted && budget.limit() !== undefined && !ledger.get(uncountedKey)) {
-    const notice = 'The budget counts only the model cost. The compute cost is not counted, because CONTAINER_PRICES is not set.'
-    deps.log(`budget notice: ${notice}`)
-    // The notice only informs, and the run log has it, so a failed post does not stop the run.
-    try {
-      await deps.channel.notice?.(input.runId, notice)
-    } catch (error) {
-      deps.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    await postNotice(deps, input.runId, 'The budget counts only the model cost. The compute cost is not counted, because CONTAINER_PRICES is not set.')
     ledger.put(uncountedKey, true)
   }
 
@@ -902,6 +895,16 @@ async function keepOutputs(deps: ResearchDeps, box: ResearchBox, run: DomainRun,
   return files.problem === null ? { run, artifacts } : { run: { ...run, json: null, problem: files.problem }, artifacts }
 }
 
+/** Logs and posts a budget notice. The notice only informs, and the run log has it, so a failed post does not stop the run. */
+async function postNotice(deps: ResearchDeps, runId: string, notice: string): Promise<void> {
+  deps.log(`budget notice: ${notice}`)
+  try {
+    await deps.channel.notice?.(runId, notice)
+  } catch (error) {
+    deps.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /**
  * Runs a command on a run box under a compute entry of `step` and the box copy, when the platform meters run boxes. A
  * planned stop or a pause keeps the entry open, because the next call on the same copy continues the same job. A new
@@ -994,16 +997,8 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
     check: async () => {
       await context.host.beforeTurn?.()
     },
-    notice: async (seconds, units) => {
-      const notice = `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`
-      deps.log(`budget notice: ${notice}`)
-      // The notice only informs, and the run log has it, so a failed post does not stop the run.
-      try {
-        await deps.channel.notice?.(input.runId, notice)
-      } catch (error) {
-        deps.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    },
+    notice: (seconds, units) =>
+      postNotice(deps, input.runId, `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`),
     meter: (name, box, run) => metered(deps, name, box, run),
     log: deps.log,
   })
@@ -1043,14 +1038,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     }
     const { units } = planRun.json
     const seconds = units.reduce((sum, unit) => sum + unit.expected_seconds, 0)
-    const notice = `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`
-    deps.log(`budget notice: ${notice}`)
-    // The notice only informs, and the run log has it, so a failed post does not stop the run.
-    try {
-      await deps.channel.notice?.(input.runId, notice)
-    } catch (error) {
-      deps.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    await postNotice(deps, input.runId, `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`)
     return { plan, fetch, fetched, units, reason: '', tail: '' }
   })
   const fanout: FanOutRound = { plan: planned.plan, fetch: planned.fetch, units: [], retries: 0, conflicts: [] }
