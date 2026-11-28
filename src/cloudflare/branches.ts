@@ -361,18 +361,19 @@ export function sqlBranches(options: { gh: GitHub; owner: string; repo: string; 
   }
 
   return {
-    /** A view of a commit of a run branch comes from the SQL trees. A view of another commit comes from the GitHub tarball. */
     async view(commit) {
-      const recorded = ledger.get<string>(`view:${commit}`)
+      const recorded = ledger.get<string>(`view:${commit}`) ?? ledger.get<string>(`local-view:${commit}`)
       if (recorded) return open(recorded).tree
       // A crashed copy or download leaves a partial tree: each attempt writes a fresh scope.
       const scope = `view:${options.run}:${commit.slice(0, 12)}:${clock.now()}`
       // GitHub does not have a local commit before its push, and the pushed commit has a different ID.
-      if (!(await runCommitTree(options, commit, scope))) {
+      const local = await runCommitTree(options, commit, scope)
+      if (!local) {
         const { skipped } = await writeTarball(gh, api, open(scope).tree, commit)
         if (skipped.length > 0) options.log(`skipped ${skipped.length} files over the size limit: ${skipped.slice(0, 5).join(', ')}`)
       }
-      ledger.put(`view:${commit}`, scope)
+      // branch() takes a `view:` commit as a GitHub commit, so the view of a local commit gets a different key.
+      ledger.put(`${local ? 'local-view' : 'view'}:${commit}`, scope)
       return open(scope).tree
     },
     async branch(name, from) {
@@ -381,12 +382,15 @@ export function sqlBranches(options: { gh: GitHub; owner: string; repo: string; 
       const scope = `branch:${options.run}:${name}:${clock.now()}`
       const target = open(scope)
       const view = ledger.get<string>(`view:${from}`)
+      const localView = ledger.get<string>(`local-view:${from}`)
       if (view) {
         await copyTree(open(view).tree, target.tree, { git: false })
         await target.git('init', '-q')
         await target.git('add', '-A')
         await target.git('commit', '-q', '-m', `base ${from}`)
         remember(await headOf(scope), from)
+      } else if (localView) {
+        await checkoutCommit(open(localView).tree, target.tree, from)
       } else {
         const local = localOf(from)
         // The first tree at the commit: the run's dev branch comes before its task branches, and holds no uncommitted builder work.
