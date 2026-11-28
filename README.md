@@ -123,7 +123,7 @@ npm run review -- --run <id>                     # resume a run, also with npm r
 - **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
   status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
   times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). `CONTAINER_PRICES` is `{"vcpu_second": <usd>, "gib_second": <usd>, "disk_gb_second": <usd>, "instances": {"<type>": <override>}}`. The Worker has default standard-4 prices. A local run without it counts only the model cost. Reports show the usage.
+  `cache_write`, `output`). `CONTAINER_PRICES` is `{"vcpu_second": <usd>, "gib_second": <usd>, "disk_gb_second": <usd>, "instances": {"<type>": <override>}}`. The Worker has default prices. A local run without `CONTAINER_PRICES` counts only the model cost. Reports show the usage.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
