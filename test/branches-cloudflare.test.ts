@@ -60,14 +60,16 @@ async function changedBranch(t: { after(fn: () => Promise<void>): void }) {
     },
   })
   t.after(() => mock.close())
-  const branches = sqlBranches({ gh: github('token', mock.url), ledger: memoryLedger(), log: () => {}, owner: 'acme', repo: 'app', run: 'run-1', sql: sqlHost() })
+  const [ledger, sql] = [memoryLedger(), sqlHost()]
+  const restart = () => sqlBranches({ gh: github('token', mock.url), ledger, log: () => {}, owner: 'acme', repo: 'app', run: 'run-1', sql })
+  const branches = restart()
   const start = (await git(origin, 'rev-parse', 'main')).trim()
   await branches.view(start)
   const branch = await branches.branch('factory/dev-x', start)
   await write(branch.tree, '/src/math.ts', 'export const add = (a: number, b: number) => a + b\n')
   await branch.commit('change add')
   const before = await branches.push(branch)
-  return { repo, origin, branches, branch, start, before }
+  return { repo, origin, mock, restart, branches, branch, start, before }
 }
 
 test('Cloudflare branches: the view and branch scopes take the time of the injected clock', async (t) => {
@@ -89,6 +91,19 @@ test('Cloudflare branches: the view and branch scopes take the time of the injec
   await branches.branch('factory/dev-x', start)
   assert.equal(ledger.get<string>(`view:${start}`), `view:run-1:${start.slice(0, 12)}:1234`)
   assert.equal(ledger.get<Record<string, { scope: string }>>('trees')?.['factory/dev-x']?.scope, 'branch:run-1:factory/dev-x:1234')
+})
+
+test('Cloudflare branches: the view of a local commit comes from the SQL trees, also after a restart, and not from a GitHub tarball', async (t) => {
+  const { mock, restart, branches, branch } = await changedBranch(t)
+  const mul = 'export const mul = (a: number, b: number) => a * b\n'
+  await write(branch.tree, '/src/mul.ts', mul)
+  await branch.commit('add mul')
+  const head = await branch.head()
+  for (const view of [await branches.view(head), await restart().view(head)]) {
+    assert.equal(await read(view, '/src/mul.ts'), mul)
+    assert.equal(await read(view, '/src/math.ts'), 'export const add = (a: number, b: number) => a + b\n')
+  }
+  assert.deepEqual(mock.state.requests.filter((route) => route.includes(`tarball/${head}`)), [])
 })
 
 test('Cloudflare branches: a clean base merge makes a merge commit with two parents on GitHub', async (t) => {
