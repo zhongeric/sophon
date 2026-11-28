@@ -53,7 +53,7 @@ go to the PR. A paused run exits with status 3; resume it with --run <id>.
 
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, the secrets that the research config names, ALLOWED_MODELS (model
 IDs, comma-separated), MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md), CONTAINER_PRICES
-(JSON: USD per vCPU second and GiB second of the scan containers).`
+(JSON: USD per vCPU second, GiB second and optional disk GB second of the scan containers).`
 
 async function main(): Promise<number> {
   const { values } = parseArgs({

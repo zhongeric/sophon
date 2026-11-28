@@ -22,12 +22,15 @@ type UsageRecord = { agents: Record<string, AgentUsage>; total: Tokens }
 
 type BudgetState = { limit?: number; given?: number; round: number }
 
-/** The size of one container instance, as the platform rents it. */
-export type InstanceSpec = { type: string; vcpu: number; gib: number }
+/** The size of one container instance, as the platform rents it. `disk_gb` is the GB of disk. */
+export type InstanceSpec = { type: string; vcpu: number; gib: number; disk_gb?: number }
 
-/** USD per vCPU-second and per GiB-second. An `instances` entry replaces both prices for that instance type. */
-export type ContainerPrices = { vcpu_second: number; gib_second: number; instances?: Record<string, ContainerPrice> }
-type ContainerPrice = { vcpu_second: number; gib_second: number }
+/**
+ * USD per vCPU-second, per GiB-second of memory and, optionally, per GB-second of disk. An `instances` entry replaces
+ * all the prices for that instance type.
+ */
+export type ContainerPrices = ContainerPrice & { instances?: Record<string, ContainerPrice> }
+type ContainerPrice = { vcpu_second: number; gib_second: number; disk_gb_second?: number }
 
 /** One metered command. A null instance is the local machine, which costs nothing. Times are epoch milliseconds. */
 type ComputeEntry = { step: string; instance: InstanceSpec | null; startedAt: number; endedAt?: number }
@@ -81,28 +84,30 @@ export function parseContainerPrices(setting: string | undefined): ContainerPric
   } catch (error) {
     throw new StopError(`CONTAINER_PRICES is not valid JSON: ${(error as Error).message}`)
   }
-  if (!isObject(parsed)) throw new StopError('CONTAINER_PRICES must be a JSON object with vcpu_second, gib_second and optional instances')
+  if (!isObject(parsed)) throw new StopError('CONTAINER_PRICES must be a JSON object with vcpu_second, gib_second, optional disk_gb_second and optional instances')
   const unknown = (entry: Record<string, unknown>, allowed: string[], prefix: string) => {
     const extra = Object.keys(entry).find((key) => !allowed.includes(key))
     if (extra !== undefined) throw new StopError(`CONTAINER_PRICES: ${prefix}${extra} is not a known key`)
   }
+  const units = { vcpu_second: 'vCPU', gib_second: 'GiB', disk_gb_second: 'GB' } as const
   const pair = (entry: Record<string, unknown>, prefix: string): ContainerPrice => {
-    const price = (field: 'vcpu_second' | 'gib_second'): number => {
+    const price = (field: keyof typeof units): number => {
       const value = entry[field]
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
-        throw new StopError(`CONTAINER_PRICES: ${prefix}${field} must be a non-negative number of USD per ${field === 'vcpu_second' ? 'vCPU' : 'GiB'}-second`)
+        throw new StopError(`CONTAINER_PRICES: ${prefix}${field} must be a non-negative number of USD per ${units[field]}-second`)
       return value
     }
-    return { vcpu_second: price('vcpu_second'), gib_second: price('gib_second') }
+    // Settings from before the disk price stay valid.
+    return { vcpu_second: price('vcpu_second'), gib_second: price('gib_second'), ...(entry.disk_gb_second === undefined ? {} : { disk_gb_second: price('disk_gb_second') }) }
   }
-  unknown(parsed, ['vcpu_second', 'gib_second', 'instances'], '')
+  unknown(parsed, ['vcpu_second', 'gib_second', 'disk_gb_second', 'instances'], '')
   const prices: ContainerPrices = pair(parsed, '')
   if (parsed.instances === undefined) return prices
   if (!isObject(parsed.instances)) throw new StopError('CONTAINER_PRICES: instances must be an object of instance types')
   const instances: Record<string, ContainerPrice> = {}
   for (const [type, entry] of Object.entries(parsed.instances)) {
-    if (!isObject(entry)) throw new StopError(`CONTAINER_PRICES: instances.${type} must be an object with vcpu_second and gib_second`)
-    unknown(entry, ['vcpu_second', 'gib_second'], `instances.${type}.`)
+    if (!isObject(entry)) throw new StopError(`CONTAINER_PRICES: instances.${type} must be an object with vcpu_second, gib_second and optional disk_gb_second`)
+    unknown(entry, ['vcpu_second', 'gib_second', 'disk_gb_second'], `instances.${type}.`)
     instances[type] = pair(entry, `instances.${type}.`)
   }
   return { ...prices, instances }
@@ -121,11 +126,11 @@ export function checkPriced(models: string[], prices: Prices): void {
   if (missing.length > 0) throw new StopError(`the run has a budget, but MODEL_PRICES has no price for: ${missing.join(', ')}`)
 }
 
-/** The USD of `seconds` of wall time on `instance`. The local machine (null) costs nothing. */
+/** The USD of `seconds` of wall time on `instance`. The local machine (null) costs nothing, and so does disk without a size or a price. */
 export function computeCost(seconds: number, instance: InstanceSpec | null, prices: ContainerPrices): number {
   if (instance === null) return 0
   const price = prices.instances?.[instance.type] ?? prices
-  return seconds * (instance.vcpu * price.vcpu_second + instance.gib * price.gib_second)
+  return seconds * (instance.vcpu * price.vcpu_second + instance.gib * price.gib_second + (instance.disk_gb ?? 0) * (price.disk_gb_second ?? 0))
 }
 
 /**
@@ -287,7 +292,7 @@ function computeTable(rows: ComputeRow[], prices: ContainerPrices | undefined): 
   return [
     '',
     prices
-      ? 'The compute USD values are estimates from the wall seconds and the prices in CONTAINER_PRICES. The local machine costs nothing.'
+      ? 'The compute USD values are estimates from the wall seconds and the container prices. The local machine costs nothing.'
       : 'CONTAINER_PRICES is not set, so the compute rows show only the wall seconds.',
     '',
     '| Step | Instance | Seconds | USD |',

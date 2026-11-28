@@ -54,7 +54,7 @@ export type Env = {
   MODELS?: string
   /** JSON with the USD per million tokens of each model ID, for the Usage section and the cost budget. See README.md. */
   MODEL_PRICES?: string
-  /** JSON with the USD per vCPU second and GiB second of the containers, for the Usage section and the cost budget. See README.md. */
+  /** JSON that overrides the default container prices (defaultContainerPrices), for the Usage section and the cost budget. See README.md. */
   CONTAINER_PRICES?: string
   CI_TIMEOUT_MINUTES?: string
   PAUSE_POLL_SECONDS?: string

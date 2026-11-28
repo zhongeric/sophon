@@ -1,10 +1,16 @@
 import type { ScanBoxes } from '../core/fanout.ts'
-import type { InstanceSpec } from '../core/usage.ts'
+import { parseContainerPrices, type ContainerPrices, type InstanceSpec } from '../core/usage.ts'
 import type { JobState } from './box.ts'
 import { maxUnitMs, type Unit } from './scan-slot.ts'
 
 /** The instance type of the run boxes and the scan boxes in wrangler.jsonc. */
-export const standard4: InstanceSpec = { type: 'standard-4', vcpu: 4, gib: 12 }
+export const standard4: InstanceSpec = { type: 'standard-4', vcpu: 4, gib: 12, disk_gb: 20 }
+
+/** The published prices of Cloudflare Containers. The free allowance and the active-CPU billing are not in the estimate. */
+export const defaultContainerPrices: ContainerPrices = { vcpu_second: 0.00002, gib_second: 0.0000025, disk_gb_second: 0.00000007 }
+
+/** The container prices of the Worker: CONTAINER_PRICES when it is set, else the default prices. An invalid setting stops the run. */
+export const workerContainerPrices = (setting: string | undefined): ContainerPrices => parseContainerPrices(setting) ?? defaultContainerPrices
 
 /** The RPC methods of one ScanBoxes object (scan.ts). */
 export type ScanSlotStub = {

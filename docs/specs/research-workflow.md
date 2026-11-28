@@ -295,7 +295,7 @@ as profile guides do today.
 | # | Gap | Default |
 | --- | --- | --- |
 | RG1 | The box's own network access | The box reaches the network through the host egress, after setup. Until then, the report says that the holdout lock binds agents only, and that box commands can send data out of the run. |
-| RG2 | Cost (G6) | A budget per program, set at intake, for the models and the containers (`CONTAINER_PRICES`), with the rule of G6: a notice at the budget, and a pause with one question at two times the budget. No pause at 80%, and no stop of the fan-out. |
+| RG2 | Cost (G6) | A budget per program, set at intake, for the models and the containers, with the rule of G6: a notice at the budget, and a pause with one question at two times the budget. No pause at 80%, and no stop of the fan-out. The container prices come from `CONTAINER_PRICES`, with a disk price as an option. The Worker has the Cloudflare prices of standard-4 as default prices, and `CONTAINER_PRICES` overrides them. Without container prices, the budget counts only the model cost, and the host posts one notice. |
 | RG3 | Data volume | No mirrors. Artifacts over a size limit stay on the box and are named by hash. The sweep data files go to the data store by SHA-256: R2 on Cloudflare, a directory locally. Their provenance records stay in the run artifacts (SQLite on Cloudflare). |
 | RG4 | Archives change | Each fetch records its hash and time. `reproduce` reports a drift. |
 | RG5 | Many trials in one program | The host counts the trials of the sweep: the targets and the `tls_passes` of each done unit. The dossier shows this count in place of the count of the writer. |

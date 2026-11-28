@@ -508,6 +508,30 @@ test('CONTAINER_PRICES needs both non-negative prices, and an instance entry nee
   stops(JSON.stringify({ ...containerPrices, instances: { big: { vcpu_second: 1 } } }), /instances\.big\.gib_second must be a non-negative number/)
 })
 
+test('CONTAINER_PRICES takes an optional non-negative disk price, at the top and in an instance entry', () => {
+  const disk = { ...containerPrices, disk_gb_second: 0.00000007, instances: { 'standard-4': { vcpu_second: 0.00001, gib_second: 0, disk_gb_second: 0 } } }
+  assert.deepEqual(parseContainerPrices(JSON.stringify(disk)), disk)
+  const stops = (setting: unknown, message: RegExp) =>
+    assert.throws(() => parseContainerPrices(JSON.stringify(setting)), (error) => error instanceof StopError && message.test(error.message))
+  stops({ ...containerPrices, disk_gb_second: -1 }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number of USD per GB-second$/)
+  stops({ ...containerPrices, disk_gb_second: '1' }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number/)
+  stops({ ...containerPrices, disk_gb_second: null }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number/)
+  stops({ ...containerPrices, instances: { big: { vcpu_second: 1, gib_second: 1, disk_gb_second: -1 } } }, /instances\.big\.disk_gb_second must be a non-negative number/)
+  stops({ ...containerPrices, disk: 1 }, /^CONTAINER_PRICES: disk is not a known key$/)
+})
+
+test('computeCost adds the disk seconds only when the instance has a disk and the prices have a disk price', () => {
+  const disked = { ...standard4, disk_gb: 20 }
+  const disk = { ...containerPrices, disk_gb_second: 0.00000007 }
+  const base = 100 * (4 * 0.00002 + 12 * 0.0000025)
+  assert.ok(Math.abs(computeCost(100, disked, disk) - (base + 100 * 20 * 0.00000007)) < 1e-15)
+  assert.ok(Math.abs(computeCost(100, disked, containerPrices) - base) < 1e-15)
+  assert.ok(Math.abs(computeCost(100, standard4, disk) - base) < 1e-15)
+  // An instance entry replaces the disk price too.
+  const override = { ...disk, instances: { 'standard-4': { vcpu_second: 0.001, gib_second: 0 } } }
+  assert.ok(Math.abs(computeCost(100, disked, override) - 0.4) < 1e-15)
+})
+
 test('computeCost bills vCPU and GiB seconds, with the price of the instance type when it has one, and nothing for the local machine', () => {
   assert.ok(Math.abs(computeCost(100, standard4, containerPrices) - 100 * (4 * 0.00002 + 12 * 0.0000025)) < 1e-15)
   const override = { ...containerPrices, instances: { 'standard-4': { vcpu_second: 0.001, gib_second: 0 } } }

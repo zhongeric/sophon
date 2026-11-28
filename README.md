@@ -123,7 +123,7 @@ npm run review -- --run <id>                     # resume a run, also with npm r
 - **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
   status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
   times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). `CONTAINER_PRICES` is `{"vcpu_second": <usd>, "gib_second": <usd>, "instances": {"<type>": <override of both>}}`. Reports show the usage.
+  `cache_write`, `output`). `CONTAINER_PRICES` is `{"vcpu_second": <usd>, "gib_second": <usd>, "disk_gb_second": <usd>, "instances": {"<type>": <override>}}`, with an optional disk price and `instances`. Without container prices, a budget counts only the model cost, and the run posts one notice. Reports show the usage.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
@@ -144,8 +144,8 @@ for name in GITHUB_TOKEN GITHUB_WEBHOOK_SECRET ANTHROPIC_API_KEY OPENAI_API_KEY 
 done
 ```
 
-`ALLOWED_USERS` is the GitHub logins, comma-separated, that can start runs and answer questions. Set `MODEL_PRICES`,
-and `CONTAINER_PRICES` for a fan-out config, as secrets to use budgets. The `secret` of a research credential is the
+`ALLOWED_USERS` is the GitHub logins, comma-separated, that can start runs and answer questions. Set `MODEL_PRICES` as a
+secret to use budgets. The Worker uses the Cloudflare prices of standard-4 (vCPU, memory and disk) for the containers, and a `CONTAINER_PRICES` secret overrides them. The `secret` of a research credential is the
 name of a Worker secret that you set with `npx wrangler secret put <NAME>`. It cannot be a host secret or a Worker setting.
 
 `npm run remote` starts and follows runs. It reads `FACTORY_URL` and `ADMIN_TOKEN` from the environment or from

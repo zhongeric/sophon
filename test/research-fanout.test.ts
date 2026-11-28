@@ -6,7 +6,6 @@ import { test } from 'node:test'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { runDomainCommand } from '../src/core/research-commands.ts'
-import { StopError } from '../src/core/stop.ts'
 import { research } from '../src/core/workflows/research.ts'
 import { nodeResearch } from '../src/node/platform.ts'
 import { fakePulls } from './support/develop.ts'
@@ -76,14 +75,24 @@ test('research fan-out: a lost unit starts again, and merge gives the hashes of 
   assert.ok(notices.some((text) => /has 3 units of 180 expected seconds\. The expected compute cost is unknown/.test(text)), notices.join('\n'))
 })
 
-test('research fan-out: a budget without CONTAINER_PRICES stops before any work', { timeout: 120_000 }, async () => {
+test('research fan-out: a budget without CONTAINER_PRICES runs, counts only the model cost, and posts one notice', { timeout: 120_000 }, async () => {
   const { repo, base } = notebook({ config })
+  const runs = runsDir()
+  const input = researchInput(base, 'f2', { budget: 40 })
+  const { channel, notices, posted } = memoryChannel({ pick: '/answer\nQ1: None' })
   const turns: Turn[] = []
-  await assert.rejects(
-    runResearch(repo, runsDir(), researchInput(base, 'f2', { budget: 40 }), { channel: memoryChannel().channel, dispatch: scriptedDispatch(researchScript(), turns) }),
-    (error) => error instanceof StopError && /CONTAINER_PRICES is not set/.test(error.message),
-  )
-  assert.equal(turns.length, 0)
+  const { result } = await runResearch(repo, runs, input, { channel, dispatch: scriptedDispatch(researchScript(), turns) })
+  // The run goes past intake to the pick, where the user picks no hypothesis.
+  assert.equal(result.status, 'stopped', result.report)
+  assert.ok(turns.some((turn) => turn.role === 'surveyor'))
+  const cap = posted.find((post) => post.batch === 'intake')?.questions.find((question) => question.rule === 'spend')
+  assert.match(cap?.why ?? '', /CONTAINER_PRICES is not set, so the cap counts only the model cost\./)
+  const uncounted = () => notices.filter((text) => /compute cost is not counted/.test(text))
+  assert.equal(uncounted().length, 1, notices.join('\n'))
+  assert.match(uncounted()[0] ?? '', /CONTAINER_PRICES is not set/)
+  // A resume does not post the notice again.
+  await runResearch(repo, runs, input, { channel, dispatch: scriptedDispatch(researchScript(), []) })
+  assert.equal(uncounted().length, 1, notices.join('\n'))
 })
 
 test('research fan-out: a plan that runs again on a new copy adds its seconds to the compute meter', { timeout: 300_000 }, async () => {
