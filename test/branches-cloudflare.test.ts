@@ -60,14 +60,16 @@ async function changedBranch(t: { after(fn: () => Promise<void>): void }) {
     },
   })
   t.after(() => mock.close())
-  const branches = sqlBranches({ gh: github('token', mock.url), ledger: memoryLedger(), log: () => {}, owner: 'acme', repo: 'app', run: 'run-1', sql: sqlHost() })
+  const [ledger, sql] = [memoryLedger(), sqlHost()]
+  const restart = () => sqlBranches({ gh: github('token', mock.url), ledger, log: () => {}, owner: 'acme', repo: 'app', run: 'run-1', sql })
+  const branches = restart()
   const start = (await git(origin, 'rev-parse', 'main')).trim()
   await branches.view(start)
   const branch = await branches.branch('factory/dev-x', start)
   await write(branch.tree, '/src/math.ts', 'export const add = (a: number, b: number) => a + b\n')
   await branch.commit('change add')
   const before = await branches.push(branch)
-  return { repo, origin, branches, branch, start, before }
+  return { repo, origin, mock, ledger, restart, branches, branch, start, before }
 }
 
 test('Cloudflare branches: the view and branch scopes take the time of the injected clock', async (t) => {
@@ -89,6 +91,42 @@ test('Cloudflare branches: the view and branch scopes take the time of the injec
   await branches.branch('factory/dev-x', start)
   assert.equal(ledger.get<string>(`view:${start}`), `view:run-1:${start.slice(0, 12)}:1234`)
   assert.equal(ledger.get<Record<string, { scope: string }>>('trees')?.['factory/dev-x']?.scope, 'branch:run-1:factory/dev-x:1234')
+})
+
+test('Cloudflare branches: the view of a local commit comes from the SQL trees, also after a restart, and not from a GitHub tarball', async (t) => {
+  const { mock, ledger, restart, branches, branch } = await changedBranch(t)
+  const mul = 'export const mul = (a: number, b: number) => a * b\n'
+  await write(branch.tree, '/src/mul.ts', mul)
+  await branch.commit('add mul')
+  const head = await branch.head()
+  // The restart comes before any view of the head, so the ledger has no view to give back.
+  assert.equal(ledger.get<string>(`view:${head}`), undefined)
+  for (const view of [await restart().view(head), await branches.view(head)]) {
+    assert.equal(await read(view, '/src/mul.ts'), mul)
+    assert.equal(await read(view, '/src/math.ts'), 'export const add = (a: number, b: number) => a + b\n')
+  }
+  assert.deepEqual(mock.state.requests.filter((route) => route.includes(`tarball/${head}`)), [])
+})
+
+test('Cloudflare branches: a branch from a viewed local commit retains its history after the source advances and a restart', async (t) => {
+  const { origin, mock, restart, branches, branch, before } = await changedBranch(t)
+  const mul = 'export const mul = (a: number, b: number) => a * b\n'
+  await write(branch.tree, '/src/mul.ts', mul)
+  await branch.commit('add mul')
+  const head = await branch.head()
+  await branches.view(head)
+  await write(branch.tree, '/src/mul.ts', 'export const mul = (a: number, b: number) => b * a\n')
+  await branch.commit('change mul')
+  assert.notEqual(await branch.head(), head)
+  const resumed = restart()
+  const task = await resumed.branch('factory/task-y', head)
+  assert.equal(await task.head(), head)
+  assert.equal(await read(task.tree, '/src/mul.ts'), mul)
+  const pushed = await resumed.push(task)
+  assert.deepEqual(parents(origin, pushed), [before])
+  assert.equal(await git(origin, 'show', `${pushed}:src/mul.ts`), mul)
+  assert.deepEqual(mock.state.requests.filter((route) => route.includes(`tarball/${head}`)), [])
+  assert.deepEqual(mock.state.requests.filter((route) => route.includes(`git/commits/${head}`)), [])
 })
 
 test('Cloudflare branches: a clean base merge makes a merge commit with two parents on GitHub', async (t) => {

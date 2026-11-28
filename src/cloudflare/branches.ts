@@ -50,6 +50,18 @@ export async function checkoutCommit(from: FileSystem.FileSystem, to: FileSystem
   await treeGit(to)('reset', '-q', '--hard', commit)
 }
 
+/** Writes the files of a local commit to `scope`, from the first branch tree that has the commit. Null when no branch tree has it. */
+async function runCommitTree(options: { sql: Contracts.SqlHost; ledger: Ledger }, commit: string, scope: string): Promise<FileSystem.FileSystem | null> {
+  for (const entry of Object.values(options.ledger.get<Record<string, Tree>>('trees') ?? {})) {
+    const from = SqlFileSystem.create(options.sql, { scope: entry.scope })
+    if (!(await treeGit(from)('log', '--format=%H')).split('\n').includes(commit)) continue
+    const tree = SqlFileSystem.create(options.sql, { scope })
+    await checkoutCommit(from, tree, commit)
+    return tree
+  }
+  return null
+}
+
 /**
  * A tree of the files of a local commit of a run branch, from the first branch tree that has the commit. The ledger
  * keeps the scope of each complete tree, so a resume does not copy again.
@@ -59,17 +71,12 @@ export async function commitTree(options: { sql: Contracts.SqlHost; ledger: Ledg
   const key = `commit-tree:${commit}`
   const recorded = ledger.get<string>(key)
   if (recorded) return SqlFileSystem.create(options.sql, { scope: recorded })
-  for (const entry of Object.values(ledger.get<Record<string, Tree>>('trees') ?? {})) {
-    const from = SqlFileSystem.create(options.sql, { scope: entry.scope })
-    if (!(await treeGit(from)('log', '--format=%H')).split('\n').includes(commit)) continue
-    // A crashed copy leaves a partial tree: each attempt writes a fresh scope.
-    const scope = `commit:${options.run}:${commit.slice(0, 12)}:${Date.now()}`
-    const tree = SqlFileSystem.create(options.sql, { scope })
-    await checkoutCommit(from, tree, commit)
-    ledger.put(key, scope)
-    return tree
-  }
-  throw new Error(`no branch of the run has the commit ${commit}`)
+  // A crashed copy leaves a partial tree: each attempt writes a fresh scope.
+  const scope = `commit:${options.run}:${commit.slice(0, 12)}:${Date.now()}`
+  const tree = await runCommitTree(options, commit, scope)
+  if (!tree) throw new Error(`no branch of the run has the commit ${commit}`)
+  ledger.put(key, scope)
+  return tree
 }
 
 /**
@@ -355,13 +362,18 @@ export function sqlBranches(options: { gh: GitHub; owner: string; repo: string; 
 
   return {
     async view(commit) {
-      const recorded = ledger.get<string>(`view:${commit}`)
+      const recorded = ledger.get<string>(`view:${commit}`) ?? ledger.get<string>(`local-view:${commit}`)
       if (recorded) return open(recorded).tree
-      // A crashed download leaves a partial tree: each attempt writes a fresh scope.
+      // A crashed copy or download leaves a partial tree: each attempt writes a fresh scope.
       const scope = `view:${options.run}:${commit.slice(0, 12)}:${clock.now()}`
-      const { skipped } = await writeTarball(gh, api, open(scope).tree, commit)
-      if (skipped.length > 0) options.log(`skipped ${skipped.length} files over the size limit: ${skipped.slice(0, 5).join(', ')}`)
-      ledger.put(`view:${commit}`, scope)
+      // GitHub does not have a local commit before its push, and the pushed commit has a different ID.
+      const local = await runCommitTree(options, commit, scope)
+      if (!local) {
+        const { skipped } = await writeTarball(gh, api, open(scope).tree, commit)
+        if (skipped.length > 0) options.log(`skipped ${skipped.length} files over the size limit: ${skipped.slice(0, 5).join(', ')}`)
+      }
+      // branch() takes a `view:` commit as a GitHub commit, so the view of a local commit gets a different key.
+      ledger.put(`${local ? 'local-view' : 'view'}:${commit}`, scope)
       return open(scope).tree
     },
     async branch(name, from) {
@@ -370,12 +382,15 @@ export function sqlBranches(options: { gh: GitHub; owner: string; repo: string; 
       const scope = `branch:${options.run}:${name}:${clock.now()}`
       const target = open(scope)
       const view = ledger.get<string>(`view:${from}`)
+      const localView = ledger.get<string>(`local-view:${from}`)
       if (view) {
         await copyTree(open(view).tree, target.tree, { git: false })
         await target.git('init', '-q')
         await target.git('add', '-A')
         await target.git('commit', '-q', '-m', `base ${from}`)
         remember(await headOf(scope), from)
+      } else if (localView) {
+        await checkoutCommit(open(localView).tree, target.tree, from)
       } else {
         const local = localOf(from)
         // The first tree at the commit: the run's dev branch comes before its task branches, and holds no uncommitted builder work.
