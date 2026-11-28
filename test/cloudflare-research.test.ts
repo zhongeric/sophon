@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { mockServices } from './support/mock-services.ts'
-import { holdoutPrefix, notebook, pageText, researchConfig, researchScript } from './support/research.ts'
+import { fanOutConfig, holdoutPrefix, notebook, pageText, researchConfig, researchScript } from './support/research.ts'
 import { sendWebhook, startWorker, until } from './support/wrangler.ts'
 
 const secret = 'webhook-secret'
@@ -40,7 +40,8 @@ before(async () => {
   // A notebook config whose credential names a setting of the Worker.
   branch('admin-credential', { checks: { smoke: 'true' }, research: { ...researchConfig, credentials: { 'archive.example.org': { header: 'x-api-key', secret: 'ADMIN_TOKEN' } } } })
   branch('no-checks', {})
-  const issues = { 5: program, 9: program, 10: program, 11: program }
+  branch('fan-out', { checks: { smoke: 'true' }, research: fanOutConfig })
+  const issues = { 5: program, 9: program, 10: program, 11: program, 12: program }
   mock = await mockServices(repo, { botLogin: 'factory-bot', issues, name: 'app', owner: 'acme', pages: pageText, pr: 7, script: researchScript() })
   try {
     worker = await startWorker({
@@ -139,4 +140,23 @@ test('on Cloudflare, the research route checks its input, and status shows the i
   assert.equal(fromLabel.started, true)
   assert.match(fromLabel.run, /^research-9-/)
   assert.equal((await status(9)).runs[0]?.run, fromLabel.run)
+})
+
+test('on Cloudflare, a research run with a budget and a fan-out config uses the default container prices', { timeout: 120_000 }, async () => {
+  // The Worker has no CONTAINER_PRICES, so the run must use the default prices and not stop.
+  assert.equal((await fetch(`${worker.url}/research/acme/app/12`, { body: JSON.stringify({ base: 'fan-out', budget: 30 }), headers, method: 'POST' })).status, 202)
+  await until(
+    async () => {
+      const run = (await status(12)).runs[0]
+      if (run?.state === 'error') assert.fail(`the run stopped: ${run.note}\n${describe()}`)
+      return on(12).find((entry) => entry.user.login === 'factory-bot' && entry.body.includes('agent-factory:questions') && entry.body.includes('batch=intake'))
+    },
+    60_000,
+    describe,
+  )
+  const run = (await status(12)).runs[0]
+  assert.notEqual(run?.state, 'error', run?.note)
+  const uncounted = /CONTAINER_PRICES is not set|compute cost is not counted/
+  assert.ok(!on(12).some((entry) => uncounted.test(entry.body)), describe())
+  assert.ok(!(await status(12)).runs.some((entry) => uncounted.test(entry.note)), JSON.stringify(await status(12)))
 })
