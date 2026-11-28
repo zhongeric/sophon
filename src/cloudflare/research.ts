@@ -7,7 +7,7 @@ import type { Branch } from '../core/platform.ts'
 import { commentChannel, type Comments } from '../core/questions.ts'
 import type { ResearchDomain } from '../core/research.ts'
 import { StopError } from '../core/stop.ts'
-import { parseContainerPrices, parsePrices } from '../core/usage.ts'
+import { parsePrices } from '../core/usage.ts'
 import { allowedModelsFrom, mergeModels, type LoopModels } from '../core/workflows/code-review-loop.ts'
 import { cutReport } from '../core/workflows/develop.ts'
 import { defaultResearchModels, research, researchProviders, type ResearchInput, type ResearchModels } from '../core/workflows/research.ts'
@@ -25,7 +25,7 @@ import { githubPulls } from './pulls.ts'
 import { r2DataStore } from './r2.ts'
 import { reviewPass } from './review.ts'
 import { answerersOf, credentialsFor, Runs, setupTimeoutMs, type Call } from './runs.ts'
-import { scanPool, standard4 } from './scan-pool.ts'
+import { scanPool, standard4, workerContainerPrices } from './scan-pool.ts'
 import { sqlFiles } from './storage.ts'
 import { encodePath } from './trees.ts'
 
@@ -96,7 +96,7 @@ export class ResearchRuns extends Runs<ResearchRequest> {
       },
       compute: { runBox: standard4 },
       config,
-      containerPrices: parseContainerPrices(this.env.CONTAINER_PRICES),
+      containerPrices: workerContainerPrices(this.env.CONTAINER_PRICES),
       credentials: credentialsFor(this.env, researchProviders(input.models)),
       ...(this.env.SWEEP_DATA ? { data: r2DataStore(this.env.SWEEP_DATA) } : {}),
       domain,
