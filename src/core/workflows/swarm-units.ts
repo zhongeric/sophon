@@ -1,0 +1,992 @@
+import type { Contracts } from 'nanocode-ts'
+import type { FileSystem } from 'nanocode-ts/bash'
+import { runTurn, type AgentHost, type AgentSpec, type HostTools } from '../agent.ts'
+import { checkTails, failureText, isProtected, quote, type CheckResult, type RepoConfig } from '../checks.ts'
+import { systemClock } from '../clock.ts'
+import type { Ledger } from '../ledger.ts'
+import { overlayFileSystem, unionOverlays, type Overlay, type OverlayState } from '../overlay.ts'
+import { inScope } from '../plan.ts'
+import { isStrictPath } from '../profiles.ts'
+import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
+import { instructions, swarmRoles, type ModelChoice, type Role } from '../roles.ts'
+import { checkShards, checkUnits, namedFiles, oracleCommands, oracleProblems, providerOf, unitInputSchema, unitLimits, type Oracle, type OracleMode, type Unit, type UnitContext } from '../units.ts'
+import { BudgetStop } from '../usage.ts'
+import { allowFiles, createWorkspace, guard, readOnly } from '../workspace.ts'
+import type { SwarmDeps, SwarmInput } from './swarm.ts'
+
+/**
+ * What every agent of one swarm run shares. `slots` runs at most `parallel` agent turns at the same time. `priced`
+ * refuses a model without a price in a run with a budget. `questions` asks the user.
+ */
+export type SwarmContext = {
+  input: SwarmInput
+  deps: SwarmDeps
+  host: AgentHost
+  stackGuides: string[]
+  rails: UnitContext
+  slots: <T>(run: () => Promise<T>) => Promise<T>
+  priced(models: string[]): void
+  questions: ReturnType<typeof asker>
+  /** A manager gets a turn for the reports of its children at most one time in each wakeMs (section 4.3). */
+  wakeMs: number
+}
+
+export const rootId = 'r'
+
+/** The directory of the script of a program unit. The jobs of the script get it, and delivery does not. */
+const programDir = '.program'
+
+/** The result that a unit sends to its manager (section 4.3). The root also gives the title of the PR with done. */
+export type UnitReport = { status: 'done' | 'failed' | 'blocked'; summary: string; questions: Question[]; title?: string }
+
+/** One agent turn of a unit. The record keeps its prompt, so that a resumed run gives the turn the same prompt. */
+type TurnRecord = { request: string; prompt: string; at: number; done: boolean }
+
+/**
+ * The state of one unit in the ledger, under unit:<id>. Each change is one put of the whole record, so a reset never
+ * keeps half of a change. A manager gets each report of a child one time: `delivered` counts the reports that its
+ * turns got. A child is in the tree when its manager lists it.
+ */
+export type UnitRecord = {
+  unit: Unit
+  parent: string | null
+  depth: number
+  /** running: a turn runs or must start. idle: the unit waits for a message, an answer or a report. */
+  state: 'running' | 'idle' | 'ended'
+  ended?: 'cancelled' | 'replaced'
+  turns: TurnRecord[]
+  reports: UnitReport[]
+  /** Messages and answers for the next turn. */
+  inbox: string[]
+  children: string[]
+  delivered: Record<string, number>
+  /** A plan unit: the files that it froze at its first start, or null before that start. */
+  frozen: string[] | null
+  /** The changes of the siblings that were done when the unit started. It reads them, for example to fix a union. */
+  siblings: Overlay
+}
+
+/** How a turn ends: the agent waits for reports, or reports to its manager. */
+type TurnEnd = { wait: true } | { report: UnitReport }
+
+/** One shard of a program run: its files, the changes of the script to them, and why the shard failed. */
+type ShardRun = { files: string[]; status: 'passed' | 'failed'; output: Overlay; failure: string }
+
+/** The last script run of a program unit. `failure` is a failure of the oracle that names no file of a shard. It fails the run. */
+export type ProgramRun = { number: number; command: string; mode: OracleMode; shards: ShardRun[]; failure: string }
+
+/** A user question of the run, with each unit that asked it. The host asks it one time (section 10.1). */
+type UserQuestion = {
+  question: Omit<Question, 'id'>
+  askers: { unit: string; report: number; id: string; delivered: boolean }[]
+  batch: string | null
+  id: string | null
+  answer: string | null
+}
+
+export const unitRecord = (ledger: Ledger, id: string) => ledger.get<UnitRecord>(`unit:${id}`)
+export const programRun = (ledger: Ledger, id: string) => ledger.get<ProgramRun>(`program-run:${id}`)
+const endKey = (id: string, request: string) => `end:${id}:${request}`
+
+export const overlayState = (ledger: Ledger, id: string): OverlayState => ({
+  get: () => ledger.get<Overlay>(`overlay:${id}`) ?? {},
+  set: (overlay) => ledger.put(`overlay:${id}`, overlay),
+})
+
+/** The changes of a unit for its manager: the overlay of a build unit, or the union of a manager at its done report. */
+export const unionOf = (ledger: Ledger, record: UnitRecord): Overlay =>
+  record.unit.kind === 'build' ? overlayState(ledger, record.unit.id).get() : (ledger.get<Overlay>(`union:${record.unit.id}`) ?? {})
+
+/** Each unit of the tree, the root first, each manager before its children. */
+export function treeOf(ledger: Ledger): UnitRecord[] {
+  const walk = (id: string): UnitRecord[] => {
+    const record = unitRecord(ledger, id)
+    return record ? [record, ...record.children.flatMap(walk)] : []
+  }
+  return walk(rootId)
+}
+
+/** The paths that an overlay writes, for the commands with {files}. Removed paths are not files. */
+export const written = (overlay: Overlay) => Object.keys(overlay).filter((path) => overlay[path] !== null)
+
+/** A path that an agent gives, relative to the repository root. */
+const repoPath = (path: string) => path.replace(/^\/repo\//, '').replace(/^\/+/, '')
+
+const strings = { type: 'array', items: { type: 'string' } }
+const unitRef = { type: 'string', description: 'The ID of one of your units, for example r.2' }
+const noInput = { type: 'object', properties: {}, additionalProperties: false }
+const failures = (results: CheckResult[]) => failureText(results.filter((result) => result.status === 'fail')).join('\n')
+const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!
+
+const reportQuestions = {
+  ...questionsSchema,
+  items: {
+    ...questionsSchema.items,
+    properties: {
+      ...questionsSchema.items.properties,
+      level: { ...questionsSchema.items.properties.level, description: 'D11: user only for a choice that only the user can make (its rule). Your manager answers a run question.' },
+    },
+  },
+}
+
+const startTool: Contracts.HostTool = {
+  name: 'start',
+  description:
+    'Start units as your children. The host checks the rails of each unit, and runs each oracle on the start tree of the unit to compare it with its base value. It refuses the call and lists each problem when one fails. ' +
+    'The first start of a plan unit freezes the files that it wrote: give them in frozen. After it, the plan cannot write. The first start of the root also gives the root oracle.',
+  parameters: {
+    type: 'object',
+    properties: {
+      units: { type: 'array', items: unitInputSchema },
+      frozen: { ...strings, description: 'A plan unit, at its first start: each file that you wrote in /repo for your units, relative to the repository root' },
+      oracle: { ...unitInputSchema.properties.oracle, description: 'The root only, at its first start: the checks that show that the whole change works' },
+    },
+    required: ['units'],
+    additionalProperties: false,
+  },
+}
+
+const messageTool: Contracts.HostTool = {
+  name: 'message',
+  description: 'Give one of your units a new turn with your text. A unit that runs gets the text when its turn ends.',
+  parameters: { type: 'object', properties: { unit: unitRef, text: { type: 'string' } }, required: ['unit', 'text'], additionalProperties: false },
+}
+
+const replaceTool: Contracts.HostTool = {
+  name: 'replace',
+  description:
+    'Stop one of your units and its children, and start a new unit in its place: the same kind, scope and oracle, with a new ID. ' +
+    'Give a model or a task to change them. With keep, a build unit starts from the changes of the unit that it replaces.',
+  parameters: {
+    type: 'object',
+    properties: { unit: unitRef, model: { type: 'string' }, task: { type: 'string' }, keep: { type: 'boolean' } },
+    required: ['unit', 'keep'],
+    additionalProperties: false,
+  },
+}
+
+const cancelTool: Contracts.HostTool = {
+  name: 'cancel',
+  description: 'Stop one of your units and its children. Their changes do not go into your union.',
+  parameters: { type: 'object', properties: { unit: unitRef }, required: ['unit'], additionalProperties: false },
+}
+
+const answerTool: Contracts.HostTool = {
+  name: 'answer',
+  description: 'Answer the run questions of the last report of one of your units. The unit gets a new turn with the answers. The host asks the user each user question.',
+  parameters: {
+    type: 'object',
+    properties: {
+      unit: unitRef,
+      answers: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, answer: { type: 'string' } }, required: ['id', 'answer'], additionalProperties: false } },
+    },
+    required: ['unit', 'answers'],
+    additionalProperties: false,
+  },
+}
+
+const waitTool: Contracts.HostTool = {
+  name: 'wait_reports',
+  description: 'End this turn. The host starts your next turn with the reports of your units, at most one time in each minute, or with a message.',
+  parameters: noInput,
+}
+
+const reportTool: Contracts.HostTool = {
+  name: 'report',
+  description:
+    'End this turn and send your result to your manager. With done, the host first runs your oracle: on your changes, or for a manager on the union of the changes of its units. It refuses the report while the oracle fails. ' +
+    'With blocked, give the questions that you need answered. With failed, give the reason in summary. The root gives the title of the PR with done.',
+  parameters: {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: ['done', 'failed', 'blocked'] },
+      summary: { type: 'string', description: 'What you did, or why you failed or are blocked' },
+      questions: reportQuestions,
+      title: { type: 'string', description: 'The root only, with done: the title of the PR' },
+    },
+    required: ['status', 'summary'],
+    additionalProperties: false,
+  },
+}
+
+const runOracleTool: Contracts.HostTool = {
+  name: 'run_oracle',
+  description: 'Run the oracle of your unit on its start tree with your changes. It gives the name, the status and the end of the output of each command.',
+  parameters: noInput,
+}
+
+const runProgramTool: Contracts.HostTool = {
+  name: 'run_program',
+  description:
+    'Run your script on each shard, then your oracle, and get the failed shards in one report. Each run starts from the base tree with the frozen files and your files in .program/. ' +
+    'The command runs at the repository root, and {files} gets the files of the shard. The host keeps only the changes of the script to the files of each shard. ' +
+    'With mode shard, the oracle runs on each shard, with the files of the shard in {files}. With mode unit, it runs one time on the output of all shards, and a shard fails when the output of a failed command names one of its files. ' +
+    'After the run, /repo shows its output. The host refuses a run while one of your units is not cancelled.',
+  parameters: {
+    type: 'object',
+    properties: {
+      command: { type: 'string', description: 'For example: node .program/codemod.mjs {files}' },
+      shards: { type: 'array', items: strings, description: 'Lists of files in your scope, relative to the repository root. Each file is in one shard' },
+      mode: { type: 'string', enum: ['shard', 'unit'] },
+    },
+    required: ['command', 'shards', 'mode'],
+    additionalProperties: false,
+  },
+}
+
+/** Runs at most `size` calls at the same time. The others wait in order. */
+export function limiter(size: number): <T>(run: () => Promise<T>) => Promise<T> {
+  if (!Number.isInteger(size) || size < 1) throw new Error(`the limit must be an integer of 1 or more, not ${size}`)
+  let active = 0
+  const waiting: (() => void)[] = []
+  return async (run) => {
+    if (active < size) active += 1
+    else await new Promise<void>((resolve) => waiting.push(resolve))
+    try {
+      return await run()
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else active -= 1
+    }
+  }
+}
+
+/** The oracle commands of the config, for the agents that write oracles. */
+function oracleCommandList(config: RepoConfig): string {
+  const command = (check: RepoConfig['checks'][string]) => (typeof check === 'string' ? check : check.command)
+  return [
+    ...Object.entries(config.checks).map(([name, check]) => `check:${name}  ${command(check)}`),
+    ...Object.entries(config.ci ?? {}).map(([name, check]) => `ci:${name}  ${command(check)}`),
+    ...(config.tests ? [`tests  ${config.tests.command} (on the files of the oracle)`] : []),
+  ].join('\n')
+}
+
+/** An oracle and the tree that it starts on: its layers, and the files of {files}. Same `tree` names give same layers. */
+type StartTree = { name: string; oracle: Oracle; tree: string; layers: Overlay[]; changed: string[] }
+
+/**
+ * The units of one swarm run and their scheduler (section 4.3). Each agent directs only its own children with tools
+ * that the host checks (SD1). The host starts the turns: the first turn of each new unit, a turn for each message or
+ * answer, and for a manager one turn with all reports that wait. `run` ends when the root ends with a report.
+ */
+export function unitTree(context: SwarmContext) {
+  const { input, deps } = context
+  const { ledger, blobs } = deps
+  const clock = context.host.clock ?? systemClock
+  const get = (id: string): UnitRecord => {
+    const record = unitRecord(ledger, id)
+    if (!record) throw new Error(`no unit ${id}`)
+    return record
+  }
+  const put = (record: UnitRecord) => ledger.put(`unit:${record.unit.id}`, record)
+  const update = (id: string, change: (record: UnitRecord) => UnitRecord) => put(change(get(id)))
+  const live = (record: UnitRecord) => record.children.map(get).filter((child) => child.state !== 'ended')
+
+  // The scheduler waits on `changed`. Each change of the tree resolves it, and a new one takes its place.
+  let resolveChanged = () => {}
+  let changed = new Promise<void>((resolve) => (resolveChanged = resolve))
+  const kick = () => {
+    const resolve = resolveChanged
+    changed = new Promise<void>((next) => (resolveChanged = next))
+    resolve()
+  }
+  const aborts = new Map<string, AbortController>()
+  const serials = new Map<string, <T>(run: () => Promise<T>) => Promise<T>>()
+  /** The tools of one unit run one at a time, so that two calls in one cell never see the same siblings. */
+  const serial = <T>(id: string, run: () => Promise<T>) => {
+    if (!serials.has(id)) serials.set(id, limiter(1))
+    return serials.get(id)!(run)
+  }
+
+  // Layers and unions
+
+  const passedOutside = (programId: string, scope: string[]): Overlay =>
+    Object.fromEntries(
+      (programRun(ledger, programId)?.shards ?? [])
+        .filter((shard) => shard.status === 'passed')
+        .flatMap((shard) => Object.entries(shard.output))
+        .filter(([path]) => !inScope(path, scope)),
+    )
+  /** What a manager gives a child under its overlay: the frozen files of a plan, or the passed shards of a program outside the scope of the child. */
+  const childLayer = (parent: UnitRecord, scope: string[]): Overlay =>
+    parent.unit.kind === 'program' ? passedOutside(parent.unit.id, scope) : overlayState(ledger, parent.unit.id).get()
+  const layersOf = (record: UnitRecord): Overlay[] => {
+    if (!record.parent) return []
+    const parent = get(record.parent)
+    return [...layersOf(parent), childLayer(parent, record.unit.scope), record.siblings]
+  }
+  /** The changes of the children that reported done: a new child starts on them. */
+  const doneChildren = (record: UnitRecord): Overlay =>
+    unionOverlays(live(record).filter((child) => child.state === 'idle' && child.reports.at(-1)?.status === 'done').map((child) => unionOf(ledger, child))).overlay
+  /** The output of the last run of a program for the files of `scope`: the start of a build unit there. */
+  const outputIn = (programId: string, scope: string[]): Overlay =>
+    Object.fromEntries((programRun(ledger, programId)?.shards ?? []).flatMap((shard) => Object.entries(shard.output)).filter(([path]) => inScope(path, scope)))
+  const layered = (layers: Overlay[]) =>
+    readOnly(layers.reduce((tree: FileSystem.FileSystem, layer) => overlayFileSystem(tree, blobs, { get: () => layer, set: () => {} }), deps.base))
+
+  async function runOracle(oracle: Oracle, layers: Overlay[], changed: string[]) {
+    const results = await deps.jobs.run(layers, oracleCommands(oracle, input.config, changed))
+    return { passed: results.every((result) => result.status !== 'fail'), results }
+  }
+
+  /**
+   * The oracles that do not give their base value on their start trees, one line each. An oracle that passes on its
+   * start tree cannot show the work of a unit, and one that fails cannot show that nothing broke. Same command lines on
+   * the same tree run one time.
+   */
+  async function baseProblems(starts: StartTree[]): Promise<string[]> {
+    const lines = new Map<string, Promise<boolean>>()
+    const passes = async ({ oracle, tree, layers, changed }: StartTree) => {
+      for (const { name, command } of oracleCommands(oracle, input.config, changed)) {
+        const key = `${tree}\n${command}`
+        let result = lines.get(key)
+        if (!result) lines.set(key, (result = deps.jobs.run(layers, [{ name, command }]).then((results) => results.every((entry) => entry.status !== 'fail'))))
+        if (!(await result)) return false
+      }
+      return true
+    }
+    const actual = await Promise.all(starts.map(passes))
+    return starts
+      .filter(({ oracle }, index) => (actual[index] ? 'passes' : 'fails') !== oracle.base)
+      .map(({ name, oracle }) => `${name}: the oracle ${oracle.base === 'fails' ? 'passes' : 'fails'} on its start tree, but base says ${oracle.base}`)
+  }
+
+  /**
+   * The union of a manager (section 4.4): its own overlay or the passed shards of its program, and the changes of each
+   * child that is not cancelled. Each such child must be done. A program needs a child for each file of a failed shard.
+   */
+  function unionFor(record: UnitRecord): { union: Overlay; problems: string[] } {
+    const children = live(record)
+    const problems: string[] = []
+    if (record.unit.kind === 'plan' && record.frozen === null) problems.push('start your units first')
+    for (const child of children) {
+      const last = child.reports.at(-1)
+      if (child.state === 'running' || !last) problems.push(`${child.unit.id} still runs. Wait for its report, or cancel it`)
+      else if (last.status !== 'done') problems.push(`${child.unit.id} reported ${last.status}. Message it, replace it or cancel it`)
+    }
+    let own = overlayState(ledger, record.unit.id).get()
+    if (record.unit.kind === 'program') {
+      const run = programRun(ledger, record.unit.id)
+      if (!run) problems.push('call run_program first')
+      else if (run.failure) problems.push('your last run fails with an oracle output that names no file of a shard')
+      const failed = (run?.shards ?? []).filter((shard) => shard.status === 'failed').flatMap((shard) => shard.files)
+      const missing = failed.filter((file) => !children.some((child) => inScope(file, child.unit.scope)))
+      if (missing.length > 0) problems.push(`these files of failed shards are in the scope of no unit: ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? `, and ${missing.length - 20} more` : ''}`)
+      own = passedOutside(record.unit.id, children.flatMap((child) => child.unit.scope))
+    }
+    const { overlay, conflicts } = unionOverlays([own, ...children.map((child) => unionOf(ledger, child))])
+    if (conflicts.length > 0) problems.push(`the changes of your units share paths: ${conflicts.join(', ')}`)
+    return { union: overlay, problems }
+  }
+
+  // Questions
+
+  const userQuestions = () => ledger.get<UserQuestion[]>('user-questions') ?? []
+  const waitsForUser = (id: string) => userQuestions().some((entry) => entry.answer === null && entry.askers.some((asker) => asker.unit === id))
+  /** A child that can still send a report: it runs, has a turn to start, waits for the user, or has a child that can. */
+  const active = (record: UnitRecord): boolean =>
+    record.state === 'running' || record.inbox.length > 0 || pending(record).length > 0 || waitsForUser(record.unit.id) || live(record).some(active)
+
+  /** Puts the user questions of the last reports in the queue, one time each, and gives each answer to each unit that asked. */
+  function syncQuestions() {
+    const queue = userQuestions().map((entry) => ({ ...entry, askers: [...entry.askers] }))
+    let dirty = false
+    for (const record of treeOf(ledger)) {
+      const index = record.reports.length - 1
+      const last = record.reports[index]
+      if (record.state === 'ended' || last?.status !== 'blocked') continue
+      for (const question of last.questions.filter((entry) => entry.level === 'user')) {
+        if (queue.some((entry) => entry.askers.some((asker) => asker.unit === record.unit.id && asker.report === index && asker.id === question.id))) continue
+        const { id, ...text } = question
+        const asker = { unit: record.unit.id, report: index, id, delivered: false }
+        const same = queue.find((entry) => entry.question.rule === question.rule && entry.question.question.trim() === question.question.trim())
+        if (same) same.askers.push(asker)
+        else queue.push({ question: text, askers: [asker], batch: null, id: null, answer: null })
+        dirty = true
+      }
+    }
+    // A reset between the inbox and the queue gives a unit the answer two times, which does no harm.
+    for (const entry of queue) {
+      if (entry.answer === null) continue
+      entry.askers = entry.askers.map((asker) => {
+        if (asker.delivered) return asker
+        const record = get(asker.unit)
+        if (record.state !== 'ended') put({ ...record, inbox: [...record.inbox, `The user answered your question ${asker.id} ("${entry.question.question}"): ${entry.answer}`] })
+        dirty = true
+        return { ...asker, delivered: true }
+      })
+    }
+    if (dirty) ledger.put('user-questions', queue)
+  }
+
+  let asking: Promise<void> | null = null
+  let paused: string | null = null
+  let failure: { error: unknown } | undefined
+  // After a poll without answers, the next poll waits until a turn ends, so that the scheduler does not spin.
+  let turnsEnded = 0
+  let polledAt = -1
+  /** Posts the new user questions as one batch, then waits for the answers of each open batch, one batch at a time. */
+  function askUser() {
+    if (asking || (paused && turnsEnded === polledAt)) return
+    const queue = userQuestions()
+    const open = queue.filter((entry) => entry.answer === null)
+    if (open.length === 0) return
+    asking = (async () => {
+      if (open.some((entry) => entry.batch === null)) {
+        const batch = `swarm-${new Set(queue.map((entry) => entry.batch).filter(Boolean)).size + 1}`
+        let count = 0
+        ledger.put('user-questions', queue.map((entry) => (entry.batch === null ? { ...entry, batch, id: `Q${++count}` } : entry)))
+        const posted = userQuestions().filter((entry) => entry.batch === batch)
+        await context.questions.post(batch, posted.map((entry) => ({ ...entry.question, id: entry.id! })))
+      }
+      for (const batch of [...new Set(userQuestions().filter((entry) => entry.answer === null).map((entry) => entry.batch!))]) {
+        const answers = await context.questions.wait(batch)
+        ledger.put('user-questions', userQuestions().map((entry) => (entry.batch === batch ? { ...entry, answer: answers.find((answer) => answer.id === entry.id)?.answer ?? entry.question.recommendation } : entry)))
+      }
+      paused = null
+    })()
+      .catch((error) => {
+        if (error instanceof PausedError) {
+          paused = error.message
+          polledAt = turnsEnded
+        } else failure ??= { error }
+      })
+      .finally(() => {
+        asking = null
+        kick()
+      })
+  }
+
+  // Turns
+
+  /** The reports of the children that the turns of a manager did not get yet. */
+  function pending(record: UnitRecord): { child: UnitRecord; report: UnitReport }[] {
+    return live(record).flatMap((child) => child.reports.slice(record.delivered[child.unit.id] ?? 0).map((report) => ({ child, report })))
+  }
+
+  const roleOf = (record: UnitRecord): Role => (record.parent === null ? swarmRoles.root : swarmRoles[record.unit.kind])
+  const isManager = (record: UnitRecord) => record.unit.kind !== 'build'
+
+  function unitText(record: UnitRecord): string {
+    const { unit } = record
+    const parent = record.parent ? get(record.parent) : null
+    const write = { plan: 'you can write before your first start', program: 'your script can change', build: 'you can write' }[unit.kind]
+    return [
+      `# Unit ${unit.id}`,
+      '',
+      unit.task,
+      '',
+      `- Your scope, the only files that ${write}: ${unit.scope.join(', ')}`,
+      `- Your oracle: ${unit.oracle.commands.join(', ')}${unit.oracle.files.length > 0 ? `, on ${unit.oracle.files.join(', ')}` : ''}`,
+      `- Your manager: ${parent?.unit.id ?? 'none'}. You can read the files that it froze, and cannot change them: ${parent?.frozen?.join(', ') || 'none'}`,
+      ...(parent?.unit.kind === 'program' ? [`- Your scope starts with the output of the script of ${parent.unit.id}. It did not pass the oracle of the program.`] : []),
+      ...(parent ? ['', `## The task of ${parent.unit.id}`, '', parent.unit.task] : []),
+    ].join('\n')
+  }
+
+  function firstPrompt(record: UnitRecord): string {
+    const { unit } = record
+    const models = `- The models for units: ${context.rails.allowedModels.join(', ')}`
+    if (record.parent === null)
+      return [
+        'Plan and direct this swarm run. Nobody has planned or written code yet.',
+        '',
+        '- The ask: /review/ask.md',
+        '- The repository: /repo, at the base commit. Before your first start, write here only the files that the units share.',
+        '- The oracle commands: /review/oracle-commands.txt',
+        models,
+        '',
+        'Call start with the root oracle, the files that you froze and your units, then call wait_reports. Later turns give you the reports of your units. When the work is done, call report with done and the title of the PR.',
+      ].join('\n')
+    const head = [`Do your ${unit.kind} unit ${unit.id} of this swarm run.`, '', '- Your unit: /review/unit.md', '- The ask: /review/ask.md']
+    if (unit.kind === 'plan')
+      return [
+        ...head,
+        '- The repository: /repo. Before your first start, write in your scope only the files that your units share.',
+        '- The oracle commands: /review/oracle-commands.txt',
+        models,
+        '',
+        'Call start with the files that you froze and your units, then call wait_reports. When your units are done, call report.',
+      ].join('\n')
+    if (unit.kind === 'program')
+      return [
+        ...head,
+        `- The repository: /repo, with the frozen files and the output of your last run. You can write only in /repo/${programDir}/.`,
+        '- The oracle commands: /review/oracle-commands.txt',
+        models,
+        '',
+        `Write your script in /repo/${programDir}/. Use run_program to run it on your shards. Start build units for the failed shards, then call wait_reports. When the work is done, call report.`,
+      ].join('\n')
+    return [...head, '', 'Edit the files of your scope in /repo. Use run_oracle while you work. Then call report.'].join('\n')
+  }
+
+  function reportLines(child: UnitRecord, report: UnitReport): string[] {
+    return [
+      `- ${child.unit.id} (${child.unit.kind}, ${child.unit.model}, ${child.unit.scope.join(', ')}): ${report.status}. ${report.summary}`,
+      ...report.questions.map(
+        (question) =>
+          `  - ${question.id} (${question.level}): ${question.question} Options: ${question.options.join(' | ')}. Recommendation: ${question.recommendation}.${question.level === 'user' ? ' The host asks the user.' : ''}`,
+      ),
+    ]
+  }
+
+  function nextPrompt(record: UnitRecord, reports: { child: UnitRecord; report: UnitReport }[]): string {
+    const end = isManager(record) ? 'Direct your units, then call wait_reports, or call report.' : 'Then call report.'
+    return [
+      ...(record.inbox.length > 0 ? ['## Messages', '', ...record.inbox.map((text) => `- ${text}`), ''] : []),
+      ...(reports.length > 0 ? ['## Reports of your units', '', ...reports.flatMap(({ child, report }) => reportLines(child, report)), ''] : []),
+      end,
+    ].join('\n')
+  }
+
+  /** The turn that the unit must run now: an unfinished turn, or a new one. Null when the unit waits. */
+  function nextTurn(id: string, now: number): TurnRecord | null {
+    const record = get(id)
+    if (record.state === 'ended') return null
+    const last = record.turns.at(-1)
+    if (last && !last.done) return last
+    if (!last) {
+      const turn = { request: 'task', prompt: firstPrompt(record), at: now, done: false }
+      put({ ...record, state: 'running', turns: [turn] })
+      return turn
+    }
+    const reports = pending(record)
+    const due = reports.length > 0 && now >= last.at + context.wakeMs
+    if (record.inbox.length === 0 && !due) return null
+    const delivered = { ...record.delivered }
+    for (const { child } of reports) delivered[child.unit.id] = child.reports.length
+    const turn = { request: `turn-${record.turns.length + 1}`, prompt: nextPrompt(record, reports), at: now, done: false }
+    put({ ...record, state: 'running', inbox: [], delivered, turns: [...record.turns, turn] })
+    return turn
+  }
+
+  /** When an idle manager gets its next turn for the reports that wait, or Infinity. */
+  function wakeAt(id: string): number {
+    const record = get(id)
+    if (record.state !== 'idle' || pending(record).length === 0) return Infinity
+    return (record.turns.at(-1)?.at ?? 0) + context.wakeMs
+  }
+
+  /** Records the end of a turn. The root takes the recommendation of each of its run questions at once (D11). */
+  function finishTurn(id: string, request: string, end: TurnEnd) {
+    const record = get(id)
+    if (record.turns.find((turn) => turn.request === request)?.done !== false) return
+    const turns = record.turns.map((turn) => (turn.request === request ? { ...turn, done: true } : turn))
+    if (record.state === 'ended' || !('report' in end)) {
+      put({ ...record, turns, state: record.state === 'ended' ? 'ended' : 'idle' })
+      return
+    }
+    const { report } = end
+    const answers =
+      record.parent === null && report.status === 'blocked'
+        ? report.questions.filter((question) => question.level === 'run').map((question) => `The host took the recommendation of ${question.id} ("${question.question}"): ${question.recommendation}`)
+        : []
+    put({ ...record, turns, state: 'idle', reports: [...record.reports, report], inbox: [...record.inbox, ...answers] })
+  }
+
+  /** Stops a unit and its subtree. A turn that runs stops at its next step, and its tools refuse each call. */
+  function endSubtree(id: string, reason: 'cancelled' | 'replaced') {
+    const record = get(id)
+    for (const child of record.children) if (get(child).state !== 'ended') endSubtree(child, 'cancelled')
+    put({ ...record, state: 'ended', ended: reason })
+    aborts.get(id)?.abort()
+  }
+
+
+  // Tools
+
+  /** The unit of a tool call. Only the agent of the unit directs or reports, never its subagents (SD14). */
+  function caller(id: string, call: Contracts.ToolCallContext, direction = true): UnitRecord {
+    if (direction && call.subagent) throw new Error('only the agent of the unit calls this tool, not its subagents (SD14)')
+    const record = get(id)
+    if (record.state === 'ended') throw new Error(`the manager of ${id} ${record.ended === 'replaced' ? 'replaced' : 'cancelled'} it. Stop your work`)
+    return record
+  }
+  function childOf(record: UnitRecord, child: unknown): UnitRecord {
+    if (typeof child !== 'string' || !record.children.includes(child)) throw new Error(`${String(child)} is not one of your units: ${record.children.join(', ') || 'none'}`)
+    const found = get(child)
+    if (found.state === 'ended') throw new Error(`${child} is ${found.ended}`)
+    return found
+  }
+  /** Ends the current turn of the unit, one time. The key is the key of runTurn, so a resumed turn returns it. */
+  function endTurn(record: UnitRecord, end: TurnEnd) {
+    const turn = record.turns.at(-1)
+    if (!turn || turn.done || ledger.get(endKey(record.unit.id, turn.request)) !== undefined) throw new Error('this turn already ended')
+    ledger.put(endKey(record.unit.id, turn.request), end)
+    return { accepted: true }
+  }
+
+  async function start(record: UnitRecord, args: { units?: unknown; frozen?: unknown; oracle?: unknown }) {
+    const { unit } = record
+    const problems: string[] = []
+    const overlay = overlayState(ledger, unit.id).get()
+    const first = unit.kind === 'plan' && record.frozen === null
+    const given = Array.isArray(args.frozen) ? args.frozen.filter((path): path is string => typeof path === 'string').map(repoPath) : null
+    let frozen = record.frozen ?? []
+    if (first) {
+      if (!given) problems.push('frozen is required at your first start: each file that you wrote, or an empty list')
+      for (const path of given ?? []) if (!written(overlay).includes(path)) problems.push(`frozen: ${path} is not a file that you wrote`)
+      for (const path of Object.keys(overlay)) if (!given?.includes(path)) problems.push(`you changed ${path}, which is not in frozen. A plan writes only the files that its units share`)
+      frozen = given ?? []
+    } else if (given && given.length > 0 && (unit.kind !== 'plan' || given.some((path) => !frozen.includes(path)))) {
+      problems.push(unit.kind === 'plan' ? `you froze your files at your first start: ${frozen.join(', ') || 'none'}` : 'only a plan unit freezes files')
+    }
+    const rootOracle = record.parent === null && first ? (args.oracle as Oracle) : undefined
+    if (rootOracle) problems.push(...oracleProblems(rootOracle, input.config, []).map((problem) => `root ${problem}`))
+    else if (record.parent === null && first) problems.push('oracle is required at the first start of the root')
+    else if (args.oracle !== undefined) problems.push('only the root gives an oracle, at its first start')
+    const run = programRun(ledger, unit.id)
+    if (unit.kind === 'program' && !run) problems.push('call run_program before you start units')
+    let units: Unit[] = []
+    try {
+      units = checkUnits({ id: unit.id, scope: unit.scope, depth: record.depth, frozen, siblings: live(record).map((child) => child.unit.scope), count: record.children.length }, args.units, context.rails)
+    } catch (error) {
+      problems.push(...(error as Error).message.split('\n'))
+    }
+    if (unit.kind === 'program')
+      units.forEach((child, index) => {
+        if (child.kind !== 'build') problems.push(`unit ${index + 1}: a program unit starts only build units`)
+      })
+    if (problems.length > 0) throw new Error(problems.join('\n'))
+    context.priced(units.map((child) => child.model))
+    // Each child starts on the layers of the manager, with the output of the script as its first overlay under a program.
+    const siblings = doneChildren(record)
+    const below = [...layersOf(record), ...(unit.kind === 'program' ? [] : [overlay])]
+    const layersFor = (child: Unit) => [...below, ...(unit.kind === 'program' ? [passedOutside(unit.id, child.scope)] : []), siblings]
+    const startOf = (child: Unit) => (unit.kind === 'program' ? outputIn(unit.id, child.scope) : {})
+    for (const file of new Set([...(rootOracle?.files ?? []), ...units.flatMap((child) => child.oracle.files)]))
+      if (!(await layered(below).stat(`/${file}`))) problems.push(`the oracle file ${file} is not in the base tree or in the frozen files`)
+    if (problems.length > 0) throw new Error(problems.join('\n'))
+    const wrong = await baseProblems([
+      ...(rootOracle ? [{ name: 'the root oracle', oracle: rootOracle, tree: unit.id, layers: below, changed: [] }] : []),
+      ...units.map((child, index) => {
+        const begin = startOf(child)
+        return { name: `unit ${index + 1}`, oracle: child.oracle, tree: unit.kind === 'program' ? child.id : unit.id, layers: [...layersFor(child), begin], changed: written(begin) }
+      }),
+    ])
+    if (wrong.length > 0) throw new Error(wrong.join('\n'))
+    // The children first: until the manager lists them, they are not in the tree.
+    for (const child of units) {
+      const begin = startOf(child)
+      if (Object.keys(begin).length > 0) overlayState(ledger, child.id).set(begin)
+      put({ unit: child, parent: unit.id, depth: record.depth + 1, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings })
+    }
+    update(unit.id, (current) => ({
+      ...current,
+      unit: rootOracle ? { ...current.unit, oracle: rootOracle } : current.unit,
+      frozen: unit.kind === 'plan' ? frozen : current.frozen,
+      children: [...current.children, ...units.map((child) => child.id)],
+    }))
+    kick()
+    return { started: units.map((child) => ({ id: child.id, kind: child.kind, scope: child.scope })) }
+  }
+
+  function replace(record: UnitRecord, args: { unit?: unknown; model?: unknown; task?: unknown; keep?: unknown }) {
+    const old = childOf(record, args.unit)
+    const model = typeof args.model === 'string' && args.model ? args.model : old.unit.model
+    const task = typeof args.task === 'string' && args.task.trim() ? args.task : old.unit.task
+    if (!context.rails.allowedModels.includes(model)) throw new Error(`the model ${model} is not in the allowed list (${context.rails.allowedModels.join(', ')})`)
+    if (args.keep === true && old.unit.kind !== 'build') throw new Error('only a build unit keeps the changes of the unit that it replaces')
+    if (record.children.length >= unitLimits.children) throw new Error(`a unit has at most ${unitLimits.children} children`)
+    context.priced([model])
+    const unit: Unit = { ...old.unit, id: `${record.unit.id}.${record.children.length + 1}`, task, model }
+    const begin = args.keep === true ? overlayState(ledger, old.unit.id).get() : record.unit.kind === 'program' ? outputIn(record.unit.id, unit.scope) : {}
+    endSubtree(old.unit.id, 'replaced')
+    if (Object.keys(begin).length > 0) overlayState(ledger, unit.id).set(begin)
+    put({ unit, parent: record.unit.id, depth: old.depth, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings: doneChildren(record) })
+    update(record.unit.id, (current) => ({ ...current, children: [...current.children, unit.id] }))
+    kick()
+    return { replaced: old.unit.id, started: unit.id }
+  }
+
+  function answer(record: UnitRecord, args: { unit?: unknown; answers?: unknown }) {
+    const child = childOf(record, args.unit)
+    const last = child.reports.at(-1)
+    const asked = last?.status === 'blocked' ? last.questions.filter((question) => question.level === 'run') : []
+    const answers = (Array.isArray(args.answers) ? args.answers : []) as { id?: unknown; answer?: unknown }[]
+    if (answers.length === 0) throw new Error('give at least one answer')
+    const lines = answers.map((entry) => {
+      const question = asked.find((each) => each.id === entry.id)
+      if (!question) throw new Error(`${String(entry.id)} is not a run question of the last report of ${child.unit.id}: ${asked.map((each) => each.id).join(', ') || 'none'}`)
+      if (typeof entry.answer !== 'string' || !entry.answer.trim()) throw new Error(`the answer of ${question.id} is empty`)
+      return `Your manager answered ${question.id} ("${question.question}"): ${entry.answer}`
+    })
+    update(child.unit.id, (current) => ({ ...current, inbox: [...current.inbox, ...lines] }))
+    kick()
+    return { answered: answers.length }
+  }
+
+  async function report(record: UnitRecord, args: { status?: unknown; summary?: unknown; questions?: unknown; title?: unknown }) {
+    const status = args.status
+    if (status !== 'done' && status !== 'failed' && status !== 'blocked') throw new Error('status must be done, failed or blocked')
+    if (typeof args.summary !== 'string' || !args.summary.trim()) throw new Error('summary is empty')
+    const questions = args.questions === undefined ? [] : checkQuestions({ questions: args.questions })
+    if (questions.length > 0 && status !== 'blocked') throw new Error('only a blocked report has questions')
+    const title = typeof args.title === 'string' ? args.title.trim() : ''
+    if (record.parent === null && status === 'done' && !title) throw new Error('the root gives the title of the PR with done')
+    if (status === 'done') {
+      const own = overlayState(ledger, record.unit.id).get()
+      const { union, problems } = isManager(record) ? unionFor(record) : { union: own, problems: [] }
+      if (problems.length > 0) throw new Error(['your union is not ready:', ...problems].join('\n'))
+      const { passed, results } = await runOracle(record.unit.oracle, [...layersOf(record), union], written(isManager(record) ? union : own))
+      if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
+      if (isManager(record)) ledger.put(`union:${record.unit.id}`, union)
+    }
+    return endTurn(record, { report: { status, summary: args.summary.trim(), questions, ...(title ? { title } : {}) } })
+  }
+
+
+  /** Runs the script on each shard, then the oracle of the program on the output (section 4.2). */
+  async function runScript(record: UnitRecord, request: { command: string; mode: OracleMode; shards: string[][] }): Promise<Omit<ProgramRun, 'number'>> {
+    const { command, mode } = request
+    const { oracle } = record.unit
+    const below = layersOf(record)
+    const script = overlayState(ledger, `${record.unit.id}/script`).get()
+    const scripted = await Promise.all(
+      request.shards.map(async (files): Promise<ShardRun> => {
+        const { result, overlay } = await deps.jobs.transform([...below, script], { name: 'script', command: command.replaceAll('{files}', files.map(quote).join(' ')) }, files)
+        const failed = result.status === 'fail'
+        return { files, status: failed ? 'failed' : 'passed', output: overlay, failure: failed ? `the script failed\n${failures([result])}` : '' }
+      }),
+    )
+    // The files of {files}: each file of the shard that the script did not remove.
+    const present = (shard: ShardRun) => shard.files.filter((file) => shard.output[file] !== null)
+    if (mode === 'shard') {
+      const shards = await Promise.all(
+        scripted.map(async (shard): Promise<ShardRun> => {
+          if (shard.status === 'failed') return shard
+          const { passed, results } = await runOracle(oracle, [...below, shard.output], present(shard))
+          return passed ? shard : { ...shard, status: 'failed', failure: `the oracle failed\n${failures(results)}` }
+        }),
+      )
+      return { command, mode, shards, failure: '' }
+    }
+    // Mode unit: one oracle run on the output of all shards. A failed command fails the shards whose files its output names.
+    const ran = scripted.filter((shard) => shard.status === 'passed')
+    if (ran.length === 0) return { command, mode, shards: scripted, failure: '' }
+    const files = ran.flatMap((shard) => shard.files)
+    const { results } = await runOracle(oracle, [...below, unionOverlays(ran.map((shard) => shard.output)).overlay], ran.flatMap(present))
+    const failed = results.filter((result) => result.status === 'fail')
+    const named = failed.map((result) => new Set(namedFiles(result.output, files)))
+    const shards = scripted.map((shard): ShardRun => {
+      if (shard.status === 'failed') return shard
+      const lines = failed.flatMap((result, index) =>
+        shard.files.some((file) => named[index]!.has(file)) ? [`--- ${result.name} ---`, ...result.output.split('\n').filter((line) => namedFiles(line, shard.files).length > 0).slice(0, 20)] : [],
+      )
+      return lines.length > 0 ? { ...shard, status: 'failed', failure: `the oracle failed\n${lines.join('\n')}` } : shard
+    })
+    return { command, mode, shards, failure: failures(failed.filter((_, index) => named[index]!.size === 0)) }
+  }
+
+  async function runProgram(record: UnitRecord, args: { command?: unknown; shards?: unknown; mode?: unknown }) {
+    const problems: string[] = []
+    if (live(record).length > 0) problems.push(`cancel your units first: ${live(record).map((child) => child.unit.id).join(', ')}`)
+    if (typeof args.command !== 'string' || !args.command.includes('{files}')) problems.push('command must be a command line with {files}, which gets the files of each shard')
+    if (args.mode !== 'shard' && args.mode !== 'unit') problems.push('mode must be shard or unit')
+    const given = Array.isArray(args.shards) ? args.shards.map((shard) => (Array.isArray(shard) ? shard.map((file) => (typeof file === 'string' ? repoPath(file) : file)) : shard)) : args.shards
+    let shards: string[][] = []
+    try {
+      shards = checkShards(record.unit, given, context.rails)
+    } catch (error) {
+      problems.push(...(error as Error).message.split('\n'))
+    }
+    const tree = layered(layersOf(record))
+    for (const file of shards.flat()) if ((await tree.stat(`/${file}`))?.kind === 'directory') problems.push(`${file} is a directory, and a shard lists files`)
+    if (problems.length > 0) throw new Error(problems.slice(0, 20).join('\n'))
+    const run: ProgramRun = { number: (programRun(ledger, record.unit.id)?.number ?? 0) + 1, ...(await runScript(record, { command: args.command as string, mode: args.mode as OracleMode, shards })) }
+    ledger.put(`program-run:${record.unit.id}`, run)
+    return programReport(run)
+  }
+
+  function toolsOf(id: string): HostTools {
+    const record = get(id)
+    const tool = (definition: Contracts.HostTool, call: (record: UnitRecord, input: never) => unknown, direction = true): HostTools => ({
+      [definition.name]: { definition, call: (input, info) => serial(id, async () => call(caller(id, info, direction), input as never)) },
+    })
+    if (record.unit.kind === 'build')
+      return {
+        ...tool(
+          runOracleTool,
+          async (current) => {
+            const own = overlayState(ledger, id).get()
+            return checkTails((await runOracle(current.unit.oracle, [...layersOf(current), own], written(own))).results)
+          },
+          false,
+        ),
+        ...tool(reportTool, report),
+      }
+    return {
+      ...(record.unit.kind === 'program' ? tool(runProgramTool, runProgram, false) : {}),
+      ...tool(startTool, start),
+      ...tool(messageTool, (current, args: { unit?: unknown; text?: unknown }) => {
+        const child = childOf(current, args.unit)
+        if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('text is empty')
+        update(child.unit.id, (each) => ({ ...each, inbox: [...each.inbox, `Message from your manager ${id}: ${args.text}`] }))
+        kick()
+        return { sent: child.unit.id }
+      }),
+      ...tool(replaceTool, replace),
+      ...tool(cancelTool, (current, args: { unit?: unknown }) => {
+        const child = childOf(current, args.unit)
+        endSubtree(child.unit.id, 'cancelled')
+        kick()
+        return { cancelled: child.unit.id }
+      }),
+      ...tool(answerTool, answer),
+      ...tool(waitTool, (current) => {
+        if (!live(current).some(active)) throw new Error('none of your units runs or waits for an answer, so no report will come. Start, message or replace a unit, or call report')
+        return endTurn(current, { wait: true })
+      }),
+      ...tool(reportTool, report),
+    }
+  }
+
+  // Workspaces
+
+  const workspaces = new Map<string, Promise<Contracts.WorkspaceHost>>()
+  /** The workspace of a unit, the same for each of its turns. Its writes stop when the unit ends. */
+  function workspaceOf(record: UnitRecord): Promise<Contracts.WorkspaceHost> {
+    const { unit } = record
+    let workspace = workspaces.get(unit.id)
+    if (workspace) return workspace
+    const writable = (allow: (path: string) => boolean) => (path: string) => get(unit.id).state !== 'ended' && !isStrictPath(path) && allow(path)
+    const below = layered(layersOf(record))
+    let repo: FileSystem.FileSystem
+    if (unit.kind === 'program') {
+      // The agent reads the output of its last run on the layers, and writes only its script.
+      let cache: { number: number; overlay: Overlay } = { number: 0, overlay: {} }
+      const output = () => {
+        const run = programRun(ledger, unit.id)
+        if (run && run.number !== cache.number) cache = { number: run.number, overlay: unionOverlays(run.shards.map((shard) => shard.output)).overlay }
+        return cache.overlay
+      }
+      const view = overlayFileSystem(below, blobs, { get: output, set: () => {} })
+      repo = allowFiles(guard(overlayFileSystem(view, blobs, overlayState(ledger, `${unit.id}/script`)), (path) => isProtected(input.config, path)), writable((path) => path.startsWith(`${programDir}/`)))
+    } else {
+      const allow = unit.kind === 'plan' ? (path: string) => get(unit.id).frozen === null && (unit.scope.includes('') || inScope(path, unit.scope)) : (path: string) => inScope(path, unit.scope)
+      repo = allowFiles(guard(overlayFileSystem(below, blobs, overlayState(ledger, unit.id)), (path) => isProtected(input.config, path)), writable(allow))
+    }
+    const review: Record<string, string> =
+      record.parent === null ? { '/ask.md': input.ask, '/oracle-commands.txt': oracleCommandList(input.config) } : { '/ask.md': input.ask, '/unit.md': unitText(record), ...(isManager(record) ? { '/oracle-commands.txt': oracleCommandList(input.config) } : {}) }
+    workspace = createWorkspace({ repo, review, guides: deps.guides.mounts })
+    workspaces.set(unit.id, workspace)
+    return workspace
+  }
+
+  async function specOf(record: UnitRecord): Promise<AgentSpec> {
+    const role = roleOf(record)
+    const model: ModelChoice = record.parent === null ? input.models.root : { provider: providerOf(record.unit.model), model: record.unit.model, thinking: 'high' }
+    return {
+      id: record.unit.id,
+      ...model,
+      instructions: instructions(role, { read: deps.guides.read, stackGuides: context.stackGuides }),
+      tools: toolsOf(record.unit.id),
+      workspace: await workspaceOf(record),
+      subagents: role.subagents,
+      turnMs: role.turnMs,
+    }
+  }
+
+  // The scheduler
+
+  let stopping = false
+  /** Runs one turn. A turn that ends with an error is a failed report, except for the root, a budget stop and a pause. */
+  async function runOne(id: string, turn: TurnRecord) {
+    const controller = new AbortController()
+    aborts.set(id, controller)
+    try {
+      const record = get(id)
+      // The nudge of runTurn names the tool that ends the turn.
+      const tool = isManager(record) && live(record).some(active) ? 'wait_reports' : 'report'
+      const spec = await specOf(record)
+      const end = await context.slots(() => runTurn<TurnEnd>(context.host, spec, turn.prompt, tool, { request: turn.request, key: endKey(id, turn.request), signal: controller.signal }))
+      finishTurn(id, turn.request, end)
+    } catch (error) {
+      if (error instanceof BudgetStop || error instanceof PausedError || stopping) throw error
+      if (get(id).state === 'ended') return finishTurn(id, turn.request, { wait: true })
+      if (id === rootId) throw error
+      context.host.log(`${id}: the turn ended with an error: ${firstLine(error)}`)
+      finishTurn(id, turn.request, { report: { status: 'failed', summary: `the turn ended with an error: ${firstLine(error)}`, questions: [] } })
+    } finally {
+      aborts.delete(id)
+      turnsEnded += 1
+    }
+  }
+
+  /** The root ends with done, failed, or blocked without a question. Blocked with questions waits for the answers. */
+  const rootEnd = (): UnitReport | null => {
+    const root = get(rootId)
+    const last = root.reports.at(-1)
+    if (root.state !== 'idle' || !last || root.inbox.length > 0) return null
+    return last.status === 'blocked' && last.questions.length > 0 ? null : last
+  }
+
+  /** Runs the tree until the root ends. A resumed run starts again from the records in the ledger. */
+  async function run(): Promise<UnitReport> {
+    if (!unitRecord(ledger, rootId)) {
+      const unit: Unit = { id: rootId, kind: 'plan', task: input.ask, scope: [''], oracle: { commands: [], files: [], base: 'fails' }, model: input.models.root.model }
+      put({ unit, parent: null, depth: 0, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings: {} })
+    }
+    const running = new Map<string, Promise<void>>()
+    for (;;) {
+      const next = changed
+      if (failure || rootEnd()) break
+      syncQuestions()
+      const now = clock.now()
+      let wake = Infinity
+      for (const record of treeOf(ledger)) {
+        const id = record.unit.id
+        if (running.has(id)) continue
+        const turn = nextTurn(id, now)
+        if (turn)
+          running.set(
+            id,
+            runOne(id, turn)
+              .catch((error) => {
+                failure ??= { error }
+              })
+              .finally(() => {
+                running.delete(id)
+                kick()
+              }),
+          )
+        else wake = Math.min(wake, wakeAt(id))
+      }
+      askUser()
+      if (running.size === 0 && !asking && wake === Infinity) {
+        if (paused) failure = { error: new PausedError(paused) }
+        else failure = { error: new Error('the run is stuck: no unit runs, no report waits, and no question is open') }
+        break
+      }
+      const stop = wake === Infinity ? () => {} : clock.every(Math.max(wake - now, 1), kick)
+      await next
+      stop()
+    }
+    stopping = failure !== undefined
+    const end = rootEnd()
+    // A failed root stops the units that still run. They cannot change the result.
+    if (end && end.status !== 'done') for (const child of live(get(rootId))) endSubtree(child.unit.id, 'cancelled')
+    await Promise.allSettled(running.values())
+    if (failure) throw failure.error
+    return end!
+  }
+
+  return { run }
+}
+
+/** The report of a run to the program agent: the counts, and the failed shards with the end of their output. */
+function programReport(run: ProgramRun) {
+  const failed = run.shards.flatMap((shard, index) => (shard.status === 'failed' ? [{ shard: index + 1, files: shard.files, failure: shard.failure }] : []))
+  const shown = 50
+  return {
+    run: run.number,
+    shards: run.shards.length,
+    passed: run.shards.length - failed.length,
+    failed: failed.length,
+    ...(run.failure ? { failure: `The oracle fails, and its output names no file of a shard, so the whole run fails. Change the script or the shards, and run again.\n${run.failure}` } : {}),
+    failed_shards: failed.slice(0, shown).map(({ shard, files, failure }) => ({ shard, files: files.slice(0, 20), failure: failure.slice(-2_000) })),
+    ...(failed.length > shown ? { more_failed_shards: failed.slice(shown, shown + 1_000).map(({ shard }) => shard) } : {}),
+  }
+}
+

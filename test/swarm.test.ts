@@ -4,7 +4,10 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { Ledger } from '../src/core/ledger.ts'
+import { PausedError, type Channel } from '../src/core/questions.ts'
 import { defaultAllowedModels } from '../src/core/workflows/code-review-loop.ts'
+import { unitRecord, type UnitRecord } from '../src/core/workflows/swarm-units.ts'
 import { defaultSwarmModels, swarm, type SwarmInput } from '../src/core/workflows/swarm.ts'
 import { loadRepoConfig, nodeSwarm } from '../src/node/platform.ts'
 import { developRepo, fakePulls } from './support/develop.ts'
@@ -16,25 +19,26 @@ const sources: Record<string, string> = {
   mul: 'export function mul(a: number, b: number): number {\n  return a * b\n}\n',
   wrongMul: 'export function mul(a: number, b: number): number {\n  return a + b\n}\n',
   ops: "export { sub } from './sub.ts'\nexport { mul } from './mul.ts'\n",
+  div: 'export function div(a: number, b: number): number {\n  return a / b\n}\n',
 }
 const testOf = (name: string, call: string, expected: number, from: string) =>
   `import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { ${name} } from '../src/${from}.ts'\n\ntest('${name}', () => assert.equal(${call}, ${expected}))\n`
-const tests = { mul: testOf('mul', 'mul(2, 3)', 6, 'mul'), ops: testOf('mul', 'mul(2, 4)', 8, 'ops'), sub: testOf('sub', 'sub(5, 3)', 2, 'sub') }
+const tests: Record<string, string> = { div: testOf('div', 'div(6, 3)', 2, 'div'), mul: testOf('mul', 'mul(2, 3)', 6, 'mul'), ops: testOf('mul', 'mul(2, 4)', 8, 'ops'), sub: testOf('sub', 'sub(5, 3)', 2, 'sub') }
 
-const unitOf = (op: string, model: string, base = 'fails') => ({
+const unitOf = (op: string, model = 'claude-opus-5-5', base = 'fails') => ({
   kind: 'build',
   model,
   oracle: { base, commands: ['tests'], files: [`test/${op}.test.ts`] },
   scope: [`src/${op}.ts`],
-  task: `Add ${op}(a, b) in src/${op}.ts.`,
+  task: `Add ${op} in src/${op}.ts.`,
 })
-const plan = (options: { units?: unknown[]; ops?: boolean } = {}) => ({
-  frozen: ['test/sub.test.ts', 'test/mul.test.ts', ...(options.ops ? ['test/ops.test.ts'] : [])],
-  oracle: { base: 'fails', commands: ['tests'], files: ['test/sub.test.ts', 'test/mul.test.ts', ...(options.ops ? ['test/ops.test.ts'] : [])] },
-  summary: 'Adds sub() and mul(), one unit each.',
-  title: 'Add sub and mul',
-  units: options.units ?? [unitOf('sub', 'claude-opus-5-5'), unitOf('mul', 'gpt-6.2-sol')],
-})
+/** The first start of the root: the root oracle, the frozen test files and the units. */
+const plan = (options: { units?: unknown[]; extra?: string } = {}) => {
+  const files = ['test/sub.test.ts', 'test/mul.test.ts', ...(options.extra ? [`test/${options.extra}.test.ts`] : [])]
+  return { frozen: files, oracle: { base: 'fails', commands: ['tests'], files }, units: options.units ?? [unitOf('sub'), unitOf('mul', 'gpt-6.2-sol')] }
+}
+const frozenFiles = (extra?: string) => ({ 'test/mul.test.ts': tests.mul!, 'test/sub.test.ts': tests.sub!, ...(extra ? { [`test/${extra}.test.ts`]: tests[extra]! } : {}) })
+
 /** Cell lines that add files: Claude sessions have Write, Codex sessions have apply_patch. */
 const write = (files: Record<string, string>, provider: Turn['provider'] = 'claude') =>
   Object.entries(files).map(([path, content]) =>
@@ -42,22 +46,63 @@ const write = (files: Record<string, string>, provider: Turn['provider'] = 'clau
       ? `await tools.Write({ file_path: '/repo/${path}', content: ${JSON.stringify(content)} })`
       : `await tools.apply_patch(${JSON.stringify(['*** Begin Patch', `*** Add File: ${path}`, ...content.replace(/\n$/, '').split('\n').map((line) => `+${line}`), '*** End Patch'].join('\n'))})`,
   )
-const rootCell = (submitted: unknown, files: Record<string, string>): Reply => ({ cell: [...write(files), `text(JSON.stringify(await tools.submit_swarm_plan(${JSON.stringify(submitted)})))`].join('\n') })
-const submit = (blocked = '') => `text(JSON.stringify(await tools.submit_unit({ summary: 'done', blocked: ${JSON.stringify(blocked)} })))`
-const unitId = (turn: Turn) => /Do your unit (r(?:\.\d+)+)/.exec(turn.request)?.[1] ?? (/root oracle fails on the union/.test(turn.request) ? 'r.repair' : '?')
-const frozenFiles = (ops = false) => ({ 'test/mul.test.ts': tests.mul, 'test/sub.test.ts': tests.sub, ...(ops ? { 'test/ops.test.ts': tests.ops } : {}) })
+/** A cell line that calls a tool and shows its result. */
+const call = (tool: string, input: unknown = {}) => `text(JSON.stringify(await tools.${tool}(${JSON.stringify(input)})))`
+/** A cell line that calls a tool and shows whether the host refused it. */
+const attempt = (label: string, tool: string, input: unknown = {}) =>
+  `try { await tools.${tool}(${JSON.stringify(input)}); text('${label} ACCEPTED\\n') } catch (error) { text('${label} REFUSED ' + error + '\\n') }`
+const done = (summary = 'done', title?: string) => call('report', { status: 'done', summary, ...(title ? { title } : {}) })
+const rootStart = (input: unknown, files: Record<string, string>): Reply => ({ cell: [...write(files), call('start', input), call('wait_reports')].join('\n') })
 
-/** A build unit that writes the right source of its operation and submits. */
-const builds: Script = (turn) => {
-  const op = unitId(turn) === 'r.1' ? 'sub' : 'mul'
-  return turn.output === null ? { cell: [...write({ [`src/${op}.ts`]: sources[op]! }, turn.provider), submit()].join('\n') } : { text: 'done' }
+/** The unit of a model request: the root, or the unit that its first prompt names. */
+const idOf = (turn: Turn) => (turn.role === 'root' ? 'r' : (/Do your \w+ unit (r(?:\.\d+)+)/.exec(turn.request)?.[1] ?? '?'))
+
+type View = { record(id: string): UnitRecord | undefined }
+/** The number of the current turn of a unit: 1 for its first turn. */
+const turnOf = (view: View, turn: Turn) => view.record(idOf(turn))?.turns.length ?? 0
+/** True when each unit is idle after at least `count` reports. */
+const reported = (view: View, ids: string[], count = 1) => () =>
+  ids.every((id) => {
+    const record = view.record(id)
+    return record?.state === 'idle' && record.reports.length >= count
+  })
+const isDone = (view: View, ids: string[]) => () => ids.every((id) => view.record(id)?.state === 'idle' && view.record(id)?.reports.at(-1)?.status === 'done')
+
+async function until(condition: () => boolean, ms = 60_000) {
+  const end = Date.now() + ms
+  while (!condition()) {
+    if (Date.now() > end) throw new Error('the condition did not hold in time')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
 }
 
-async function runSwarm(script: Script, config?: Record<string, unknown>) {
-  const { repo, origin } = developRepo(config)
+/** A build unit that writes the right source of its operation, and reports done. */
+const builds =
+  (ops: Record<string, string>): Script =>
+  (turn) => {
+    const op = ops[idOf(turn)] ?? 'mul'
+    return turn.output === null ? { cell: [...write({ [`src/${op}.ts`]: sources[op]! }, turn.provider), done(`wrote ${op}`)].join('\n') } : { text: 'done' }
+  }
+const ops = { 'r.1': 'sub', 'r.2': 'mul', 'r.3': 'ops' }
+const divs = { 'r.1': 'sub', 'r.2': 'mul', 'r.3': 'div' }
+
+/** The text of the cell outputs of the turns that `pick` selects. */
+const outputs = (turns: Turn[], pick: (turn: Turn) => boolean) =>
+  turns
+    .filter((turn) => pick(turn) && turn.output !== null)
+    .flatMap((turn) => {
+      const parsed = JSON.parse(turn.output!) as { text?: string }[] | string
+      return typeof parsed === 'string' ? [parsed] : parsed.map((block) => block.text ?? '')
+    })
+    .join('\n')
+
+async function runSwarm(script: (view: View) => Script, options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel } = {}) {
+  const { repo, origin } = developRepo(options.config)
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const turns: Turn[] = []
   const pulls = fakePulls()
+  let ledger: Ledger | undefined
+  const view: View = { record: (id) => (ledger ? unitRecord(ledger, id) : undefined) }
   const input: SwarmInput = {
     allowedModels: defaultAllowedModels,
     ask: 'Add sub and mul next to add.',
@@ -68,97 +113,270 @@ async function runSwarm(script: Script, config?: Record<string, unknown>) {
     runId: 'swarm-1',
     source: repo,
   }
-  const deps = await nodeSwarm({ channel: memoryChannel().channel, credentials, dispatch: scriptedDispatch(script, turns), input, log: () => {}, module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
-  const result = await swarm(input, deps)
+  const channel = options.channel ?? memoryChannel().channel
+  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: () => {}, module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
+  const deps = { ...made, wakeMs: options.wakeMs ?? 0 }
+  ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
-  return { deps, input, pulls, result, show, turns }
+  const result = await swarm(input, deps).catch((error: unknown) => error as Error)
+  return { deps, input, pulls, result, show, turns, view }
+}
+const ready = (result: Awaited<ReturnType<typeof runSwarm>>['result']) => {
+  assert.ok(!(result instanceof Error), String(result))
+  assert.equal(result.status, 'ready', result.report)
+  return result
 }
 
-test('a swarm run plans units, runs them at the same time, checks their union and opens one draft PR', async () => {
-  const run = await runSwarm((turn) => (turn.role === 'root' ? (turn.output === null ? rootCell(plan(), frozenFiles()) : { text: 'planned' }) : builds(turn)))
-  assert.equal(run.result.status, 'ready', run.result.report)
-  assert.equal(run.result.pr?.url, 'https://github.com/acme/app/pull/9')
+test('the root starts units, gets their reports in one turn, and reports done when the union passes the root oracle', async () => {
+  const run = await runSwarm((view) => async (turn) => {
+    if (idOf(turn) !== 'r') return builds(ops)(turn)
+    const step = turnOf(view, turn)
+    if (turn.output !== null) {
+      if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+      return { text: 'ok' }
+    }
+    return step === 1 ? rootStart(plan(), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+  })
+  const result = ready(run.result)
+  assert.equal(result.pr?.url, 'https://github.com/acme/app/pull/9')
   assert.equal(run.pulls.state.opened[0]?.head, 'factory/swarm-1')
+  assert.equal(run.pulls.state.opened[0]?.title, 'Add sub and mul')
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
   assert.equal(run.show('test/mul.test.ts'), tests.mul)
-  assert.match(run.result.report, /^\| r\.1 \| claude-opus-5-5 \| src\/sub\.ts \| passed \| 1 \| 1 \|$/m)
-  assert.match(run.result.report, /^\| r\.2 \| gpt-6\.2-sol \| src\/mul\.ts \| passed \| 1 \| 1 \|$/m)
-  assert.match(run.result.report, /Passed on the union of the units/)
+  const root = run.view.record('r')!
+  assert.equal(root.turns.length, 2)
+  assert.match(root.turns[1]!.prompt, /^- r\.1 \(build, claude-opus-5-5, src\/sub\.ts\): done\. wrote sub$/m)
+  assert.match(root.turns[1]!.prompt, /^- r\.2 \(build, gpt-6\.2-sol, src\/mul\.ts\): done\. wrote mul$/m)
+  assert.match(result.report, /^\| r\.1 \| build \| claude-opus-5-5 \| src\/sub\.ts \| done: wrote sub \| 1 \| 1 \|$/m)
+  assert.match(result.report, /^\| r \| plan \| claude-opus-5-5 \| all \| done: Adds sub and mul\. \| 2 \| 4 \|$/m)
   // The run of a ledger that finished ends again without a model turn.
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
   assert.equal(run.turns.length, turns)
 })
 
-test('the host refuses a root plan that breaks a rail or whose oracle does not give its base value, and the root fixes it', async () => {
-  const plans = [
-    plan({ units: [unitOf('sub', 'claude-opus-5-5'), { ...unitOf('mul', 'gpt-6.2-sol'), scope: ['src'] }] }),
-    plan({ units: [unitOf('sub', 'claude-opus-5-5'), unitOf('mul', 'gpt-6.2-sol', 'passes')] }),
-    plan(),
-  ]
-  let submits = 0
-  const run = await runSwarm((turn) => {
-    if (turn.role !== 'root') return builds(turn)
-    if (turn.output !== null && !/not accepted|refused|Error/i.test(turn.output) && submits > 0) return { text: 'planned' }
-    return rootCell(plans[Math.min(submits++, plans.length - 1)], frozenFiles())
-  })
-  assert.equal(run.result.status, 'ready', run.result.report)
-  const outputs = run.turns.filter((turn) => turn.role === 'root').map((turn) => turn.output ?? '').join('\n')
-  assert.match(outputs, /unit 2: its scope shares a path with the scope of a sibling/)
-  assert.match(outputs, /unit 2: the oracle fails on the base tree with your files, but base says passes/)
-})
-
-test('a unit that cannot write outside its scope and fails its oracle gets a second session on the other model family', async () => {
-  // The scripted model gives a Codex turn the first tool output of the turn, so the first session counts its calls.
+test('the root replaces a failed unit on another model, and the new unit starts from its changes', async () => {
   let calls = 0
-  const run = await runSwarm((turn) => {
-    if (turn.role === 'root') return turn.output === null ? rootCell(plan(), frozenFiles()) : { text: 'planned' }
-    if (unitId(turn) !== 'r.2' || /An earlier session of this unit did not finish/.test(turn.request)) return builds(turn)
-    calls += 1
-    if (calls === 1)
+  const run = await runSwarm((view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+        if (step === 2) await until(reported(view, ['r.3']))
+        return { text: 'ok' }
+      }
+      if (step === 1) return rootStart(plan(), frozenFiles())
+      if (step === 2) return { cell: [call('replace', { unit: 'r.2', model: 'claude-opus-5-5', keep: true }), call('wait_reports')].join('\n') }
+      return { cell: done('Adds sub and mul.', 'Add sub and mul') }
+    }
+    if (id === 'r.2') {
+      // The scripted model gives a Codex turn the first tool output of the turn, so the unit counts its calls.
+      if (calls++ > 0) return { text: 'failed' }
       return {
         cell: [
           `try { ${write({ 'src/sub.ts': 'x' }, 'codex')[0]}; text('SCOPE WRITE ALLOWED') } catch (error) { text('scope refused: ' + error) }`,
           ...write({ 'src/mul.ts': sources.wrongMul! }, 'codex'),
-          submit(),
+          attempt('DONE', 'report', { status: 'done', summary: 'mul' }),
+          call('report', { status: 'failed', summary: 'mul gives the wrong product' }),
         ].join('\n'),
       }
-    if (calls === 2) return { cell: submit('mul gives the wrong product') }
-    return { text: 'done' }
+    }
+    if (id === 'r.3' && turn.output === null) return { cell: [`text('KEPT ' + JSON.stringify(await tools.Read({ file_path: '/repo/src/mul.ts' })))`, ...write({ 'src/mul.ts': sources.mul! }), done('fixed mul')].join('\n') }
+    return builds(ops)(turn)
   })
-  assert.equal(run.result.status, 'ready', run.result.report)
-  assert.match(run.result.report, /^\| r\.2 \| gpt-6\.2-sol \| src\/mul\.ts \| passed \| 2 \| 1 \|$/m)
-  const first = run.turns.filter((turn) => turn.provider === 'codex').map((turn) => turn.output ?? '').join('\n')
-  assert.match(first, /scope refused: .*(EACCES|permission denied)/i)
-  assert.doesNotMatch(first, /SCOPE WRITE ALLOWED/)
-  const second = run.turns.filter((turn) => /An earlier session of this unit did not finish/.test(turn.request))
-  assert.ok(second.length > 0 && second.every((turn) => turn.provider === 'claude'))
+  const result = ready(run.result)
+  const second = outputs(run.turns, (turn) => idOf(turn) === 'r.2')
+  assert.match(second, /scope refused: .*(EACCES|permission denied)/i)
+  assert.doesNotMatch(second, /SCOPE WRITE ALLOWED/)
+  assert.match(second, /DONE REFUSED .*the oracle fails/)
+  assert.match(run.view.record('r')!.turns[1]!.prompt, /- r\.2 \(build, gpt-6\.2-sol, src\/mul\.ts\): failed\. mul gives the wrong product/)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r.3'), /KEPT .*return a \+ b/)
+  assert.ok(run.turns.filter((turn) => idOf(turn) === 'r.3').every((turn) => turn.provider === 'claude'))
+  assert.match(result.report, /^\| r\.2 \| build \| gpt-6\.2-sol \| src\/mul\.ts \| replaced \| 1 \| 1 \|$/m)
+  assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: fixed mul \| 1 \| 1 \|$/m)
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
 
-test('when the root oracle fails on the union, a repair unit fixes it before the PR', async () => {
-  const run = await runSwarm((turn) => {
-    if (turn.role === 'root') return turn.output === null ? rootCell(plan({ ops: true }), frozenFiles(true)) : { text: 'planned' }
-    if (unitId(turn) === 'r.repair') return turn.output === null ? { cell: [...write({ 'src/ops.ts': sources.ops! }), submit()].join('\n') } : { text: 'done' }
-    return builds(turn)
+test('the host refuses the done report of the root while its union fails the root oracle, and the root starts a unit for the fix', async () => {
+  const run = await runSwarm((view) => async (turn) => {
+    if (idOf(turn) !== 'r') return builds(ops)(turn)
+    const step = turnOf(view, turn)
+    if (turn.output !== null) {
+      if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+      if (step === 2) await until(reported(view, ['r.3']))
+      return { text: 'ok' }
+    }
+    if (step === 1) return rootStart(plan({ extra: 'ops' }), frozenFiles('ops'))
+    if (step === 2) return { cell: [attempt('DONE', 'report', { status: 'done', summary: 'x', title: 'x' }), call('start', { units: [unitOf('ops')] }), call('wait_reports')].join('\n') }
+    return { cell: done('Adds sub, mul and ops.', 'Add sub and mul') }
   })
-  assert.equal(run.result.status, 'ready', run.result.report)
-  assert.match(run.result.report, /Failed on the union of the units\. The repair unit passed\./)
+  const result = ready(run.result)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r'), /DONE REFUSED Error: the oracle fails[^]*test\/ops\.test\.ts/)
   assert.equal(run.show('src/ops.ts'), sources.ops)
+  assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/ops\.ts \| done: wrote ops \| 1 \| 1 \|$/m)
 })
 
-test('a unit that fails in both sessions fails the run, with no PR', async () => {
-  const run = await runSwarm((turn) => {
-    if (turn.role === 'root') return turn.output === null ? rootCell(plan(), frozenFiles()) : { text: 'planned' }
-    if (unitId(turn) === 'r.2') return turn.output === null ? { cell: submit('mul needs a package that is not installed') } : { text: 'blocked' }
-    return builds(turn)
+const userQuestion = { question: 'Keep the old export names?', why: 'The ask does not say.', options: ['Keep them', 'Rename them'], recommendation: 'Keep them', level: 'user', rule: 'scope' }
+const runQuestion = { question: 'Use a loop or reduce?', why: 'Both work.', options: ['A loop', 'reduce'], recommendation: 'A loop', level: 'run' }
+
+test('a manager answers the run questions of its units, and the host asks the user each user question one time', async () => {
+  const memory = memoryChannel()
+  const run = await runSwarm(
+    (view) => async (turn) => {
+      const id = idOf(turn)
+      const step = turnOf(view, turn)
+      if (id === 'r') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1', 'r.2', 'r.3']))
+          if (step === 2) await until(isDone(view, ['r.1', 'r.2', 'r.3']))
+          return { text: 'ok' }
+        }
+        if (step === 1) return rootStart(plan({ extra: 'div', units: [unitOf('sub'), unitOf('mul'), unitOf('div')] }), frozenFiles('div'))
+        if (step === 2) return { cell: [call('answer', { unit: 'r.2', answers: [{ id: 'Q1', answer: 'A loop' }] }), call('wait_reports')].join('\n') }
+        return { cell: done('Adds sub, mul and ops.', 'Add sub and mul') }
+      }
+      if (step === 1 && turn.output === null) {
+        const question = id === 'r.2' ? runQuestion : userQuestion
+        return { cell: call('report', { status: 'blocked', summary: 'I need an answer.', questions: [question] }) }
+      }
+      return builds(divs)(turn)
+    },
+    { channel: memory.channel },
+  )
+  ready(run.result)
+  assert.equal(memory.posted.length, 1)
+  assert.deepEqual(memory.posted[0]!.questions.map((question) => question.question), ['Keep the old export names?'])
+  for (const id of ['r.1', 'r.3']) assert.match(run.view.record(id)!.turns[1]!.prompt, /The user answered your question Q1 \("Keep the old export names\?"\): Keep them/)
+  assert.match(run.view.record('r.2')!.turns[1]!.prompt, /Your manager answered Q1 \("Use a loop or reduce\?"\): A loop/)
+  const reports = run.view.record('r')!.turns[1]!.prompt
+  assert.match(reports, /- Q1 \(user\): Keep the old export names\? .*The host asks the user\./)
+  assert.match(reports, /- Q1 \(run\): Use a loop or reduce\?/)
+})
+
+test('a run waits for the answer of the user, and a resumed run goes on from its ledger', async () => {
+  const memory = memoryChannel({ 'swarm-1': null })
+  const script = (view: View): Script => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) return { text: 'ok' }
+      if (step === 1) return rootStart(plan(), frozenFiles())
+      return { cell: isDone(view, ['r.1', 'r.2'])() ? done('Adds sub and mul.', 'Add sub and mul') : call('wait_reports') }
+    }
+    if (id === 'r.1' && step === 1 && turn.output === null) return { cell: call('report', { status: 'blocked', summary: 'I need an answer.', questions: [userQuestion] }) }
+    return builds(ops)(turn)
+  }
+  const run = await runSwarm(script, { channel: memory.channel })
+  assert.ok(run.result instanceof PausedError, String(run.result))
+  const r2 = run.turns.filter((turn) => idOf(turn) === 'r.2').length
+  memory.replies['swarm-1'] = '/answer recommended'
+  assert.equal((await swarm(run.input, run.deps)).status, 'ready')
+  assert.equal(run.turns.filter((turn) => idOf(turn) === 'r.2').length, r2)
+  assert.equal(memory.posted.length, 1)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+})
+
+test('a manager gets the reports of its units at most one time in each wake interval', async () => {
+  const wakeMs = 1_500
+  const run = await runSwarm(
+    (view) => async (turn) => {
+      if (idOf(turn) !== 'r') return builds(ops)(turn)
+      if (turn.output !== null) return { text: 'ok' }
+      if (turnOf(view, turn) === 1) return rootStart(plan(), frozenFiles())
+      return { cell: isDone(view, ['r.1', 'r.2'])() ? done('Adds sub and mul.', 'Add sub and mul') : call('wait_reports') }
+    },
+    { wakeMs },
+  )
+  ready(run.result)
+  const starts = run.view.record('r')!.turns.map((turn) => turn.at)
+  assert.ok(starts.length >= 2)
+  for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= wakeMs, JSON.stringify(starts))
+})
+
+test('the root cancels a unit, starts another in its scope, and a message gives a unit a new turn', async () => {
+  const run = await runSwarm((view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+        if (step === 2) await until(() => isDone(view, ['r.3'])() && reported(view, ['r.1'], 2)())
+        return { text: 'ok' }
+      }
+      if (step === 1) return rootStart(plan(), frozenFiles())
+      if (step === 2) return { cell: [call('cancel', { unit: 'r.2' }), call('start', { units: [unitOf('mul')] }), call('message', { unit: 'r.1', text: 'Check the name of sub.' }), call('wait_reports')].join('\n') }
+      return { cell: done('Adds sub and mul.', 'Add sub and mul') }
+    }
+    if (id === 'r.2' && turn.output === null) return { cell: call('report', { status: 'failed', summary: 'no time' }) }
+    if (id === 'r.1' && step === 2) return turn.output === null ? { cell: done('the name is right') } : { text: 'ok' }
+    return builds({ ...ops, 'r.3': 'mul' })(turn)
   })
+  const result = ready(run.result)
+  assert.match(run.view.record('r.1')!.turns[1]!.prompt, /Message from your manager r: Check the name of sub\./)
+  assert.match(result.report, /^\| r\.1 \| build \| claude-opus-5-5 \| src\/sub\.ts \| done: the name is right \| 2 \| 1 \|$/m)
+  assert.match(result.report, /^\| r\.2 \| build \| gpt-6\.2-sol \| src\/mul\.ts \| cancelled \| 1 \| 0 \|$/m)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+})
+
+test('a plan unit directs its own build units, and neither its subagents nor a build unit can direct units', async () => {
+  const subagent = `{ const agent = await tools.spawn_agent({ harness: null, model: null, output_contract: { kind: 'string' }, reasoning_mode: null, role: 'scout', task: 'Survey the scope.', thinking: null }); const s = (await tools.wait_agent({ agent_ids: [agent.agent_id], timeout_ms: 20000 })).agents[0].status; text('SUBAGENT ' + s.state + ':' + (s.output ?? s.error) + '\\n') }`
+  const children = [unitOf('sub'), unitOf('mul')]
+  const run = await runSwarm((view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (turn.subagent) {
+      if (turn.output !== null) return { text: 'scouted' }
+      return { cell: [attempt('SUB REPORT', 'report', { status: 'done', summary: 'x' }), attempt('SUB START', 'start', { units: [] }), "await tools.submit_result({ output: 'scouted' })"].join('\n') }
+    }
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1']))
+        return { text: 'ok' }
+      }
+      const unit = { kind: 'plan', model: 'claude-opus-5-5', oracle: plan().oracle, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul.' }
+      return step === 1 ? rootStart(plan({ units: [unit] }), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+    }
+    if (id === 'r.1') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1.1', 'r.1.2']))
+        return { text: 'ok' }
+      }
+      if (step > 1) return { cell: done('sub and mul') }
+      return {
+        cell: [
+          subagent,
+          attempt('DEEP PLAN', 'start', { frozen: [], units: [{ ...unitOf('sub'), kind: 'plan' }] }),
+          call('start', { frozen: [], units: children }),
+          attempt('PLAN WRITE', 'Write', { file_path: '/repo/src/sub.ts', content: 'x' }),
+          call('wait_reports'),
+        ].join('\n'),
+      }
+    }
+    if (turn.output === null && id === 'r.1.1') return { cell: [attempt('BUILD START', 'start', { units: [] }), ...write({ 'src/sub.ts': sources.sub! }), done('wrote sub')].join('\n') }
+    return builds({ 'r.1.1': 'sub', 'r.1.2': 'mul' })(turn)
+  })
+  const result = ready(run.result)
+  const sub = outputs(run.turns, (turn) => turn.subagent !== null)
+  assert.match(sub, /SUB REPORT REFUSED .*SD14/)
+  assert.match(sub, /SUB START REFUSED .*SD14/)
+  const planned = outputs(run.turns, (turn) => idOf(turn) === 'r.1' && !turn.subagent)
+  assert.match(planned, /SUBAGENT completed:scouted/)
+  assert.match(planned, /DEEP PLAN REFUSED .*a plan unit at depth 2 cannot have children/)
+  assert.match(planned, /PLAN WRITE REFUSED .*(EACCES|permission denied)/i)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r.1.1'), /BUILD START REFUSED .*not available/)
+  assert.match(result.report, /^\| r\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: sub and mul \| 2 \| 2 \|$/m)
+  assert.match(result.report, /^\| r\.1\.2 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+})
+
+test('a root that reports failed ends the run with no PR', async () => {
+  const run = await runSwarm(() => (turn) => (turn.output === null ? { cell: call('report', { status: 'failed', summary: 'The ask needs a database.' }) } : { text: 'ok' }))
+  assert.ok(!(run.result instanceof Error))
   assert.equal(run.result.status, 'failed')
-  assert.equal(run.result.pr, null)
+  assert.match(run.result.report, /The root reported failed: The ask needs a database\./)
   assert.equal(run.pulls.state.opened.length, 0)
-  assert.match(run.result.report, /1 of 2 units failed: r\.2/)
-  assert.match(run.result.report, /^\| r\.2 \| gpt-6\.2-sol \| src\/mul\.ts \| failed: blocked: mul needs a package that is not installed \| 2 \| 0 \|$/m)
 })
 
 /** A config whose todo check fails on each file with a TODO, and names the file in its output. */
@@ -178,31 +396,48 @@ const generator = [
   '}',
 ].join('\n')
 
-test('a program unit runs its script on its shards, and a build unit does the failed shard before the union', async () => {
+test('a program unit runs its script on its shards, and directs a build unit for the failed shard before its union', async () => {
   const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:todo'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
   const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:todo', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
-  const run_program = (mode: string) => `await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: '${mode}' })`
-  const cell = [
+  const runProgram = (mode: string) => `await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: '${mode}' })`
+  const first = [
     ...write({ '.program/gen.mjs': generator }),
-    `try { ${write({ 'src/sub.ts': 'x' })[0]}; text('PROGRAM WRITE ALLOWED') } catch (error) { text('program write refused: ' + error) }`,
-    `text('SHARD ' + JSON.stringify(${run_program('shard')}))`,
-    `text('UNIT ' + JSON.stringify(${run_program('unit')}))`,
-    "text('VIEW ' + JSON.stringify(await tools.Read({ file_path: '/repo/src/mul.ts' })))",
-    "try { await tools.submit_program({ summary: 'gen', blocked: '', units: [] }) } catch (error) { text('REFUSED ' + error) }",
-    `text(JSON.stringify(await tools.submit_program({ summary: 'A generator writes sub, and mul is residue.', blocked: '', units: [${JSON.stringify(residue)}] })))`,
+    attempt('PROGRAM WRITE', 'Write', { file_path: '/repo/src/sub.ts', content: 'x' }),
+    `text('SHARD ' + JSON.stringify(${runProgram('shard')}) + '\\n')`,
+    `text('UNIT ' + JSON.stringify(${runProgram('unit')}) + '\\n')`,
+    "text('VIEW ' + JSON.stringify(await tools.Read({ file_path: '/repo/src/mul.ts' })) + '\\n')",
+    attempt('EARLY DONE', 'report', { status: 'done', summary: 'gen' }),
+    attempt('DEEP PLAN', 'start', { units: [{ ...residue, kind: 'plan' }] }),
+    call('start', { units: [residue] }),
+    attempt('RERUN', 'run_program', { command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts']], mode: 'unit' }),
+    call('wait_reports'),
   ].join('\n')
-  const run = await runSwarm((turn) => {
-    if (turn.role === 'root') return turn.output === null ? rootCell(plan({ units: [program] }), frozenFiles()) : { text: 'planned' }
-    if (turn.role === 'program') return turn.output === null ? { cell } : { text: 'done' }
-    return builds(turn)
-  }, todoConfig)
-  assert.equal(run.result.status, 'ready', run.result.report)
-  const output = run.turns
-    .filter((turn) => turn.role === 'program' && turn.output !== null)
-    .flatMap((turn) => (JSON.parse(turn.output!) as { text: string }[]).map((block) => block.text))
-    .join('\n')
+  const run = await runSwarm(
+    (view) => async (turn) => {
+      const id = idOf(turn)
+      const step = turnOf(view, turn)
+      if (id === 'r') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1']))
+          return { text: 'ok' }
+        }
+        return step === 1 ? rootStart(plan({ units: [program] }), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+      }
+      if (id === 'r.1') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1.1']))
+          return { text: 'ok' }
+        }
+        return { cell: step === 1 ? first : done('A generator writes sub, and mul is residue.') }
+      }
+      return builds({ 'r.1.1': 'mul' })(turn)
+    },
+    { config: todoConfig },
+  )
+  const result = ready(run.result)
+  const output = outputs(run.turns, (turn) => idOf(turn) === 'r.1')
   const report = (name: string) => JSON.parse(new RegExp(`^${name} (.*)$`, 'm').exec(output)?.[1] ?? 'null')
-  assert.match(output, /program write refused: .*EACCES/)
+  assert.match(output, /PROGRAM WRITE REFUSED .*EACCES/)
   for (const [name, failure] of [
     ['SHARD', /^the oracle failed\n--- check:todo \(exit code 1\) ---\nsrc\/mul\.ts:2: +return 0 \/\/ TODO\n$/],
     ['UNIT', /^the oracle failed\n--- check:todo ---\nsrc\/mul\.ts:2: +return 0 \/\/ TODO$/],
@@ -213,14 +448,13 @@ test('a program unit runs its script on its shards, and a build unit does the fa
     assert.match(shards[0].failure, failure)
   }
   assert.match(output, /VIEW .*return 0 \/\/ TODO/)
-  assert.match(output, /REFUSED Error: these files of failed shards are in the scope of no unit: src\/mul\.ts$/m)
+  assert.match(output, /EARLY DONE REFUSED [^]*?these files of failed shards are in the scope of no unit: src\/mul\.ts/)
+  assert.match(output, /DEEP PLAN REFUSED .*a plan unit at depth 2 cannot have children/)
+  assert.match(output, /RERUN REFUSED .*cancel your units first: r\.1\.1/)
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
   assert.throws(() => run.show('.program/gen.mjs'))
-  assert.match(run.result.report, /^\| r\.1 \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| passed \| 1 \| 2 \|$/m)
-  assert.match(run.result.report, /^\| r\.1\.1 \| claude-opus-5-5 \| src\/mul\.ts \| passed \| 1 \| 1 \|$/m)
-  assert.match(run.result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
-  const turns = run.turns.length
-  assert.equal((await swarm(run.input, run.deps)).status, 'ready')
-  assert.equal(run.turns.length, turns)
+  assert.match(result.report, /^\| r\.1 \| program \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: A generator writes sub, and mul is residue\. \| 2 \| 2 \|$/m)
+  assert.match(result.report, /^\| r\.1\.1 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
+  assert.match(result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
 })

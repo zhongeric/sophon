@@ -14,7 +14,8 @@ export type Turn = {
   subagent: Contracts.Subagent | null
 }
 
-export type Script = (turn: Turn) => Reply
+/** A script can wait, for example until other agents of the run reach a state. */
+export type Script = (turn: Turn) => Reply | Promise<Reply>
 
 /** The web search tool in a model request: a nested Code Mode tool, or a provider tool. */
 export const webSearch = /`WebSearch`|"type":"web_search/
@@ -27,8 +28,8 @@ const networkProbe = [
 
 /** The script, with the network probe before the first cell of each turn of `role`. */
 export function probeNetwork(script: Script, role: string): Script {
-  return (turn) => {
-    const reply = script(turn)
+  return async (turn) => {
+    const reply = await script(turn)
     return turn.role === role && turn.output === null && 'cell' in reply ? { cell: `${networkProbe}\n${reply.cell}` } : reply
   }
 }
@@ -53,8 +54,8 @@ export function scriptedDispatch(script: Script, turns: Turn[]): Contracts.Runti
     const role = /Agent role: ([a-z-]+)/.exec(text)?.[1] ?? 'unknown'
     const turn: Turn = { provider, role, output: provider === 'claude' ? claudeOutput(body) : codexOutput(body), request: text, subagent: request.subagent }
     turns.push(turn)
-    const reply = script(turn)
     const call = calls++
+    const reply = await script(turn)
     return provider === 'claude' ? claudeReply(body.model, reply, call) : codexReply(body.model, reply, call)
   }
 }

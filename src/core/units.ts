@@ -27,9 +27,10 @@ export type OracleMode = 'shard' | 'unit'
 
 /**
  * The unit that gets new children: its ID, its scope, its depth (the root is 0), the files that it froze for its
- * children, and the scopes of the children that it has. The scope [''] is the whole repository, as for the root.
+ * children, and the scopes of the children that run. The scope [''] is the whole repository, as for the root.
+ * `count` counts all children that it started, also the ended ones. Default: the count of siblings.
  */
-export type Parent = { id: string; scope: string[]; depth: number; frozen: string[]; siblings: string[][] }
+export type Parent = { id: string; scope: string[]; depth: number; frozen: string[]; siblings: string[][]; count?: number }
 
 /** What the rails read from the run. */
 export type UnitContext = {
@@ -82,7 +83,8 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
   const units = (Array.isArray(input) ? input : []) as UnitInput[]
   const problems: string[] = []
   if (units.length === 0) problems.push('give at least one unit')
-  if (parent.siblings.length + units.length > unitLimits.children) problems.push(`a unit has at most ${unitLimits.children} children`)
+  const count = parent.count ?? parent.siblings.length
+  if (count + units.length > unitLimits.children) problems.push(`a unit has at most ${unitLimits.children} children`)
   const depth = parent.depth + 1
   if (depth > unitLimits.depth) problems.push(`this unit is at the depth limit of ${unitLimits.depth}, so it cannot start units`)
   const scopes = [...parent.siblings]
@@ -112,7 +114,7 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
   })
   if (problems.length > 0) throw new Error(problems.join('\n'))
   return units.map((unit, index) => ({
-    id: `${parent.id}.${parent.siblings.length + index + 1}`,
+    id: `${parent.id}.${count + index + 1}`,
     kind: unit.kind,
     task: unit.task,
     scope: unit.scope,

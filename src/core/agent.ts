@@ -49,7 +49,8 @@ export type AgentHost = {
 }
 
 export type Agent = {
-  ask(requestId: string, prompt: string): Promise<Contracts.TurnReport>
+  /** Runs one turn to its end. When `signal` aborts, the runtime cancels the turn at its next step. */
+  ask(requestId: string, prompt: string, signal?: AbortSignal): Promise<Contracts.TurnReport>
   close(): Promise<void>
 }
 
@@ -141,7 +142,7 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
 
   let runtime = await connect()
   return {
-    async ask(requestId, prompt) {
+    async ask(requestId, prompt, signal) {
       limits?.begin(requestId)
       const submitted = await runtime.submit(scope, { metadata: { agent: spec.id }, prompt, request_id: requestId })
       if (submitted.submitted === 'too_large') throw new Error(`${spec.id}: prompt of ${submitted.bytes} bytes is too large`)
@@ -150,7 +151,12 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
         if (!(await runtime.turn(scope, requestId))) throw new Error(`${spec.id}: turn ${requestId} exists with another prompt`)
         host.log(`${spec.id}: the prompt of turn ${requestId} changed, so the turn continues with the prompt of its journal`)
       }
+      let cancelled = false
       for (let reconnects = 0; ; ) {
+        if (signal?.aborted && !cancelled) {
+          cancelled = true
+          await runtime.cancel(scope, requestId, { reason: 'the host stopped the turn' })
+        }
         const view = await runtime.turn(scope, requestId)
         if (view && finished.has(view.report.status)) {
           host.ledger.put(`report:${spec.id}:${requestId}`, view.report)
@@ -179,17 +185,19 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
  * same session uses another request ID and key. A failed turn stays failed in the journal under its request ID, so
  * the next call asks again under a new request ID. Thus a model error, such as an empty credit balance, does not
  * come back on every resume. A turn that ends without the submit, also after its nudge, asks again in the same way,
- * because a replay of its journal ends without the submit too. The second such turn stops the run.
+ * because a replay of its journal ends without the submit too. The second such turn stops the run. When `turn.signal`
+ * aborts, the runtime cancels the turn, and runTurn throws.
  */
 export async function runTurn<T>(
   host: AgentHost,
   spec: AgentSpec,
   prompt: string,
   tool: string,
-  turn: { request: string; key: string } = { request: 'task', key: `output:${spec.id}` },
+  turn: { request: string; key: string; signal?: AbortSignal } = { request: 'task', key: `output:${spec.id}` },
 ): Promise<T> {
   const recorded = host.ledger.get<T>(turn.key)
   if (recorded !== undefined) return recorded
+  if (turn.signal?.aborted) throw new Error(`${spec.id}: the host stopped the turn`)
   host.ledger.safePoint?.(spec.turnMs)
   await host.beforeTurn?.()
   const retriesKey = `retries:${spec.id}:${turn.request}`
@@ -203,7 +211,7 @@ export async function runTurn<T>(
   const ask = async (id: string, text: string) => {
     const started = clock.now()
     try {
-      return await agent.ask(id, text)
+      return await agent.ask(id, text, turn.signal)
     } finally {
       const used = clock.now() - started
       if (spec.turnMs !== undefined && used > spec.turnMs)
@@ -217,6 +225,7 @@ export async function runTurn<T>(
     failed = report.status === 'failed'
     if (host.ledger.get(turn.key) === undefined) {
       if (report.status !== 'completed') throw new Error(`${spec.id}: turn ${report.status}: ${JSON.stringify(report.error ?? null)}`)
+      if (turn.signal?.aborted) throw new Error(`${spec.id}: the host stopped the turn`)
       // The first turn keeps the nudge request ID of earlier runs, so that their journals resume.
       const nudge = request === 'task' ? 'nudge' : `${request}-nudge`
       // The nudge is a new agent turn, so the safe point and the budget check apply to it too.

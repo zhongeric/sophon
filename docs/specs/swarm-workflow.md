@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1.1 to S1.4 are built, on Node. Section 16 is the build plan.
+Status: S1.1 to S1.5 are built, on Node, without `interfaces` (S3). Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -122,11 +122,15 @@ the children of the caller.
 | `answer` | Answers the `run` questions of the children. A `user` question goes up (D11) |
 | `interfaces` | Gives a new version of the interfaces that the unit froze (section 4.6) |
 | `report` | Sends the result of the unit to its manager: `done`, `failed` or `blocked`. `done` needs the union (section 4.4) |
+| `wait_reports` | Ends the turn of the manager. Its next turn gets the reports of its children. The host refuses it when no child can send a report |
 
 - **Wake-ups.** Between turns, a manager session waits and costs nothing. When reports of its children wait, the host
   starts one turn with all of them, at most one time in each 60 s.
 - **The host keeps these steps at all levels:** the job retries, the oracle gates, the union check, the sample and the
   limits. A manager cannot change or skip them.
+- A plan writes only before its first `start`. Its files at that start are its frozen files. A new child also reads
+  the changes of the siblings that reported `done`, for example to fix a union that failed.
+- A turn that ends with an error is a `failed` report to the manager of the unit. For the root, the run fails.
 - **nanocode subagents** work inside a unit, for example scouts that survey a scope, or helpers for a few files. They
   share the workspace, the scope and the oracle of the unit, and they can send messages to each other. They cannot call
   the direction tools or `report`, so they never reach another unit (SD14). The guidelines tell an agent when to use
