@@ -35,9 +35,9 @@ test('research CLI: a bad --models file or a bad --wait stops with status 2 and 
 })
 
 test('research CLI: researchModels refuses a models file with another shape', () => {
-  const astra = { provider: 'codex' as const, model: 'gpt-6.2-astra' }
-  assert.deepEqual(researchModels(JSON.stringify({ surveyor: astra }), 'm.json'), { ...defaultResearchModels, surveyor: astra })
-  const stages = { builder: astra, skeptic: astra, lateSkeptic: defaultResearchModels.intake, analyst: astra, writer: astra }
+  const sol = { provider: 'codex' as const, model: 'gpt-6.2-sol' }
+  assert.deepEqual(researchModels(JSON.stringify({ surveyor: sol }), 'm.json'), { ...defaultResearchModels, surveyor: sol })
+  const stages = { builder: sol, skeptic: sol, lateSkeptic: defaultResearchModels.intake, analyst: sol, writer: sol }
   assert.deepEqual(researchModels(JSON.stringify(stages), 'm.json'), { ...defaultResearchModels, ...stages })
   const refused: [string, RegExp][] = [
     ['{"generators":null}', /generators must be a list of two models/],
@@ -87,14 +87,14 @@ test('research CLI: parseWait refuses a wait that is not a number of 0 or more m
 
 test('research CLI: a resume of a part 1 run fills in the new roles with the default models', () => {
   const dir = runsDir()
-  const astra = { provider: 'codex' as const, model: 'gpt-6.2-astra' }
+  const sol = { provider: 'codex' as const, model: 'gpt-6.2-sol' }
   const { intake, generators, preregistrar } = defaultResearchModels
-  const models = { intake, surveyor: astra, generators, preregistrar }
+  const models = { intake, surveyor: sol, generators, preregistrar }
   mkdirSync(join(dir, 'r1'))
   writeFileSync(join(dir, 'r1', 'state.json'), JSON.stringify({ input: { runId: 'r1', program: 'p', base: 'b', baseRef: 'main', source: 's', models }, repo: '/notebook' }))
   const { input, repo } = resumeInput(dir, 'r1')
   assert.equal(repo, '/notebook')
-  assert.deepEqual(input.models, { ...defaultResearchModels, surveyor: astra })
+  assert.deepEqual(input.models, { ...defaultResearchModels, surveyor: sol })
 })
 
 test('research CLI: a resume fills a missing step1.cleanup model and keeps the recorded review models', () => {

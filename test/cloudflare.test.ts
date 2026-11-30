@@ -80,7 +80,7 @@ test('on Cloudflare, development collects a stopped review before a budget raise
   const worker = await startFor(mock, {
     ...vars(mock),
     MACHINE_URL: `${mock.url}/machine`,
-    MODEL_PRICES: JSON.stringify({ 'claude-opus-5-5': free, 'gpt-6.2-astra': { ...free, output: 1_000_000 } }),
+    MODEL_PRICES: JSON.stringify({ 'claude-opus-5-5': free, 'gpt-6.2-sol': { ...free, output: 1_000_000 } }),
   })
   const headers = { authorization: 'Bearer admin', 'content-type': 'application/json' }
   const on = (issue: number) => mock.state.comments.filter((entry) => entry.issue === issue)

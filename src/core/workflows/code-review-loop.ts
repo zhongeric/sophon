@@ -27,11 +27,11 @@ export type LoopModels = {
 }
 
 /**
- * The models that a run accepts when the host sets no ALLOWED_MODELS. The default models use only Opus 5.5 and Astra 6.2.
+ * The models that a run accepts when the host sets no ALLOWED_MODELS. The default models use only Opus 5.5 and Sol 6.2.
  * Fable costs more for each token, thus it gets a role only from a models file or MODELS. Opus 5.6 waits for a
  * nanocode-ts build that lists it (SG14 of the swarm spec).
  */
-export const defaultAllowedModels = ['claude-opus-5-5', 'claude-opus-5-6', 'gpt-6-astra', 'gpt-6.2-astra', 'claude-fable-5-2']
+export const defaultAllowedModels = ['claude-opus-5-5', 'claude-opus-5-6', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'claude-fable-5-2']
 
 /** The ALLOWED_MODELS setting: model IDs, comma-separated. When it is empty, the default list applies. */
 export function allowedModelsFrom(setting: string | undefined): string[] {
@@ -43,13 +43,13 @@ export function allowedModelsFrom(setting: string | undefined): string[] {
 }
 
 const opus: ModelChoice = { provider: 'claude', model: 'claude-opus-5-5' }
-const astra: ModelChoice = { provider: 'codex', model: 'gpt-6.2-astra' }
+const sol: ModelChoice = { provider: 'codex', model: 'gpt-6.2-sol' }
 
 /** Step 1 spreads the tracks over the two families for variance. Each step 2 role swaps the family of its step 1 counterpart. */
 export const defaultModels: LoopModels = {
   step1: {
     minimize: opus,
-    rules: astra,
+    rules: sol,
     bugs: { ...opus, thinking: 'high' },
     'anti-slop': opus,
     cleanup: opus,
@@ -57,10 +57,10 @@ export const defaultModels: LoopModels = {
     questions: opus,
   },
   step2: {
-    'late-minimize': astra,
+    'late-minimize': sol,
     'late-rules': opus,
-    'late-bugs': { ...astra, thinking: 'high' },
-    patch: { ...astra, thinking: 'high' },
+    'late-bugs': { ...sol, thinking: 'high' },
+    patch: { ...sol, thinking: 'high' },
     intent: opus,
   },
   light: opus,

@@ -117,16 +117,16 @@ export type ResearchModels = {
 }
 
 const opus: ModelChoice = { provider: 'claude', model: 'claude-opus-5-5' }
-const astra: ModelChoice = { provider: 'codex', model: 'gpt-6.2-astra' }
+const sol: ModelChoice = { provider: 'codex', model: 'gpt-6.2-sol' }
 
 export const defaultResearchModels: ResearchModels = {
   intake: opus,
   surveyor: opus,
-  generators: [opus, astra],
+  generators: [opus, sol],
   preregistrar: opus,
   builder: opus,
   skeptic: opus,
-  lateSkeptic: astra,
+  lateSkeptic: sol,
   analyst: opus,
   writer: opus,
   review: defaultModels,
