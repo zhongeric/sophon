@@ -21,6 +21,8 @@ export type DevelopRoleId = 'spec' | 'planner' | 'builder'
 
 export type ResearchRoleId = 'intake' | 'surveyor' | 'generator' | 'preregistrar' | 'skeptic' | 'late-skeptic' | 'analyst' | 'writer' | 'builder'
 
+export type SwarmRoleId = 'root' | 'build'
+
 /** What one specialized agent reads (its guidelines) and may do (its rails). */
 export type Role<Id extends string = string> = {
   id: Id
@@ -192,10 +194,16 @@ export const researchRoles: RoleTable<ResearchRoleId> = {
   builder: developRoles.builder,
 }
 
+/** The roles of a swarm run. A repair unit is a build unit with a wider scope. */
+export const swarmRoles: RoleTable<SwarmRoleId> = {
+  root: { id: 'root', guides: ['shared/factory.md', 'swarm/root.md', 'shared/ste.md'], stackGuides: true, tests: false, egress: false, turnMs: minutes(12) },
+  build: { id: 'build', guides: ['shared/factory.md', 'swarm/build.md', 'shared/ste.md'], stackGuides: true, tests: false, egress: false, turnMs: minutes(12) },
+}
+
 /** Every guideline file that some role or profile reads, relative to agents/. */
 export const guideFiles = [
   ...new Set([
-    ...[reviewRoles, developRoles, researchRoles].flatMap((table) => Object.values<Role>(table).flatMap((role) => role.guides)),
+    ...[reviewRoles, developRoles, researchRoles, swarmRoles].flatMap((table) => Object.values<Role>(table).flatMap((role) => role.guides)),
     ...profiles.flatMap((profile) => profile.guides),
   ]),
 ]

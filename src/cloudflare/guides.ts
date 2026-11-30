@@ -26,6 +26,8 @@ import shared_factory from '../../agents/shared/factory.md'
 import shared_reviewer from '../../agents/shared/reviewer.md'
 import shared_ste from '../../agents/shared/ste.md'
 import spec from '../../agents/spec.md'
+import swarm_build from '../../agents/swarm/build.md'
+import swarm_root from '../../agents/swarm/root.md'
 import type { Guides } from '../core/platform.ts'
 
 /** The guideline files, bundled into the Worker by Wrangler's Text rules. */
@@ -57,6 +59,8 @@ const texts: Record<string, string> = {
   'shared/reviewer.md': shared_reviewer,
   'shared/ste.md': shared_ste,
   'spec.md': spec,
+  'swarm/build.md': swarm_build,
+  'swarm/root.md': swarm_root,
 }
 
 const steFile = 'asd-ste100-issue-9.txt'

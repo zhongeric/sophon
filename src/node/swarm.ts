@@ -1,0 +1,152 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { parseParallel } from '../core/plan.ts'
+import { MissingCredentialError, type Credentials, type Provider } from '../core/providers.ts'
+import { PausedError } from '../core/questions.ts'
+import { StopError } from '../core/stop.ts'
+import { providerOf } from '../core/units.ts'
+import { parseBudget, parsePrices } from '../core/usage.ts'
+import { allowedModelsFrom } from '../core/workflows/code-review-loop.ts'
+import { defaultSwarmModels, swarm, type SwarmInput, type SwarmModels } from '../core/workflows/swarm.ts'
+import { fileChannel, terminalChannel } from './channels.ts'
+import { credential } from './credentials.ts'
+import { git } from './git.ts'
+import { ghPullRequests } from './github.ts'
+import { fileLedger } from './ledger.ts'
+import { cliMachine } from './machine.ts'
+import { loadRepoConfig, nodeSwarm } from './platform.ts'
+
+const pausedExitCode = 3
+
+const usage = `Usage: npm run swarm -- --ask <text> [options]
+
+Runs a swarm: a root session plans build units that work at the same time, each in its own scope and checked by an
+oracle that it cannot change. The host checks the union of their changes with the root oracle, and opens a draft PR.
+
+Options:
+  --repo <path>          Repository (default: current directory). It needs an origin on GitHub.
+  --ask <text>           The ask, verbatim
+  --ask-file <path>      Read the ask from a file
+  --base <branch>        The branch to build on and to open the PR against (default: main)
+  --run <id>             Resume a run; the other options come from its ledger
+  --runs-dir <path>      Where runs live (default: <agent-factory>/runs)
+  --parallel <n>         At most n units at the same time (default 4)
+  --slots <n>            Checkouts that run oracles at the same time (default 2)
+  --models <path>        JSON that overrides models: { "root": ..., "repair": ..., "second": { "claude": ..., "codex": ... } }
+  --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
+  --budget <usd>         Cost budget in USD. At two times the budget, the run asks you to raise it or to stop.
+  --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
+
+The units can use each allowed model of a provider that has a credential.
+
+Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD
+per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
+
+async function main(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      ask: { type: 'string' },
+      'ask-file': { type: 'string' },
+      base: { type: 'string' },
+      budget: { type: 'string' },
+      'claude-plan': { type: 'boolean' },
+      help: { short: 'h', type: 'boolean' },
+      'host-machine': { type: 'boolean' },
+      models: { type: 'string' },
+      parallel: { type: 'string' },
+      repo: { type: 'string' },
+      run: { type: 'string' },
+      'runs-dir': { type: 'string' },
+      slots: { type: 'string' },
+    },
+  })
+  if (values.help) {
+    console.log(usage)
+    return 0
+  }
+  const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
+  const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
+  const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
+  const { repo } = started
+  const credentials: Credentials = {}
+  for (const provider of ['claude', 'codex'] as Provider[])
+    try {
+      credentials[provider] = credential(provider, { claudePlan: values['claude-plan'] })
+    } catch (error) {
+      if (!(error instanceof MissingCredentialError)) throw error
+    }
+  // The root can give a unit only a model that the run can sign.
+  const allowedModels = (started.input.allowedModels ?? []).filter((model) => credentials[providerOf(model)])
+  const input: SwarmInput = { ...started.input, allowedModels, ...(budget !== undefined ? { budgetOverride: budget } : {}) }
+  const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
+  const deps = await nodeSwarm({
+    channel: process.stdin.isTTY === true ? terminalChannel(process.stdin, process.stderr) : fileChannel(resolve(runsDir, input.runId)),
+    credentials,
+    input,
+    log,
+    machine: cliMachine(values['host-machine'], log),
+    module: await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm')))),
+    prices: parsePrices(process.env.MODEL_PRICES),
+    pulls: ghPullRequests(repo, input.baseRef),
+    repo,
+    runsDir,
+    ...(values.slots !== undefined ? { slots: parseParallel(String(values.slots)) } : {}),
+  })
+  deps.ledger.put('repo', repo)
+  try {
+    const result = await swarm(input, deps)
+    console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.pr ? `\n${result.pr.url}` : ''}`)
+    return result.status === 'ready' ? 0 : 1
+  } catch (error) {
+    if (!(error instanceof PausedError)) throw error
+    console.log(`paused: ${error.message}`)
+    console.log(`Resume with: npm run swarm -- --run ${input.runId}`)
+    return pausedExitCode
+  }
+}
+
+function resumeInput(runsDir: string, runId: string): { input: SwarmInput; repo: string } {
+  const path = join(runsDir, runId, 'state.json')
+  if (!existsSync(path)) throw new StopError(`no run ${runId} in ${runsDir}`)
+  const ledger = fileLedger(path)
+  const input = ledger.get<SwarmInput>('input')
+  const repo = ledger.get<string>('repo')
+  if (!input || !repo) throw new StopError(`run ${runId} has no recorded input`)
+  return { input, repo }
+}
+
+async function newInput(values: Record<string, string | boolean | undefined>): Promise<{ input: SwarmInput; repo: string }> {
+  const repo = resolve(String(values.repo ?? process.cwd()))
+  const config = await loadRepoConfig(repo)
+  const ask = values['ask-file'] ? readFileSync(String(values['ask-file']), 'utf8') : (values.ask as string | undefined)
+  if (!ask?.trim()) throw new StopError('give the ask with --ask or --ask-file')
+  const baseRef = String(values.base ?? 'main')
+  await git(repo, 'fetch', 'origin', baseRef)
+  const base = (await git(repo, 'rev-parse', '--verify', `origin/${baseRef}^{commit}`)).trim()
+  const overrides = values.models ? (JSON.parse(readFileSync(String(values.models), 'utf8')) as Partial<SwarmModels>) : {}
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
+  const input: SwarmInput = {
+    allowedModels: allowedModelsFrom(process.env.ALLOWED_MODELS),
+    ask,
+    base,
+    baseRef,
+    config,
+    models: { ...defaultSwarmModels, ...overrides, second: { ...defaultSwarmModels.second, ...overrides.second } },
+    runId: `swarm-${stamp}`,
+    source: `${repo} on ${baseRef}`,
+    ...(values.parallel !== undefined ? { parallel: parseParallel(String(values.parallel)) } : {}),
+  }
+  return { input, repo }
+}
+
+if (fileURLToPath(import.meta.url) === process.argv[1])
+  main().then(
+    (code) => process.exit(code),
+    (error: unknown) => {
+      if (error instanceof StopError) console.error(`stop: ${error.message}`)
+      else console.error(error)
+      process.exit(2)
+    },
+  )
