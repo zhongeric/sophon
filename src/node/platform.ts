@@ -20,10 +20,13 @@ import type { Prices } from '../core/usage.ts'
 import { codeReviewLoop, type LoopDeps } from '../core/workflows/code-review-loop.ts'
 import type { DevelopDeps, DevelopInput } from '../core/workflows/develop.ts'
 import type { ResearchDeps, ResearchInput } from '../core/workflows/research.ts'
+import type { SwarmDeps, SwarmInput } from '../core/workflows/swarm.ts'
+import { applyOverlay } from '../core/overlay.ts'
 import { nodeArtifacts } from './artifacts.ts'
 import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, worktreePath, type GitCommits, type GitSource } from './git.ts'
+import { nodeJobPool } from './job-pool.ts'
 import { fileLedger } from './ledger.ts'
 import { localMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
@@ -243,6 +246,64 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr), signing: passSigning })
     },
     ci: options.ci,
+  }
+}
+
+export type NodeSwarmOptions = {
+  runsDir: string
+  /** The repository on this machine. Its origin is on GitHub. */
+  repo: string
+  input: SwarmInput
+  /** Where the user answers the question of the cost budget. */
+  channel: Channel
+  pulls: PullRequests
+  credentials: Credentials
+  module: WebAssembly.Module
+  dispatch?: Contracts.RuntimeOptions['dispatch']
+  prices?: Prices
+  log(line: string): void
+  /** Gives the machine of each checkout of the job pool. Default: this machine. */
+  machine?: MachineFactory
+  /** The checkouts of the job pool. Default: 2. */
+  slots?: number
+}
+
+/**
+ * The platform of one swarm run on this machine: runs/<id>/ holds the ledger, the journals, the blobs of the overlays,
+ * the report, a checkout of the base for agents to read, the checkouts of the job pool, and the branch of the PR.
+ */
+export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & { dir: string }> {
+  const { input } = options
+  const dir = resolve(options.runsDir, input.runId)
+  const branchesDir = join(dir, 'branches')
+  mkdirSync(branchesDir, { recursive: true })
+  const branches = gitBranches(options.repo, branchesDir)
+  const blobs = dirDataStore(join(dir, 'blobs'))
+  return {
+    dir,
+    module: options.module,
+    credentials: options.credentials,
+    dispatch: options.dispatch,
+    prices: options.prices,
+    log: options.log,
+    channel: options.channel,
+    ledger: fileLedger(join(dir, 'state.json')),
+    files: dirFiles(dir),
+    store: sqliteStore(join(dir, 'agents.sqlite'), join(dir, 'agents')),
+    guides: await nodeGuides(input.config),
+    base: await branches.view(input.base),
+    blobs,
+    jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), machine: options.machine ?? localMachine, repo: options.repo, size: options.slots ?? 2, store: blobs }),
+    async deliver({ branch, layers, message, title, body }) {
+      const work = await branches.branch(branch, input.base)
+      // A resumed delivery after the commit does not write the layers again.
+      if ((await work.head()) === input.base) {
+        for (const layer of layers) await applyOverlay(work.tree, layer, blobs)
+        await work.commit(message)
+      }
+      await branches.push(work)
+      return options.pulls.open({ head: branch, title, body })
+    },
   }
 }
 

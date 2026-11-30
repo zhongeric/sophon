@@ -1,5 +1,6 @@
 import { quote, type Check, type RepoConfig } from './checks.ts'
 import { inScope, overlap } from './plan.ts'
+import type { Provider } from './providers.ts'
 
 /** The kinds of unit (section 4.2 of the swarm spec). */
 export const unitKinds = ['plan', 'program', 'build'] as const
@@ -102,19 +103,7 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
       if (scopes.some((other) => overlap(other, paths))) add('its scope shares a path with the scope of a sibling')
       scopes.push(paths)
     }
-    const oracle = unit?.oracle
-    const commands: unknown[] = Array.isArray(oracle?.commands) ? oracle.commands : []
-    const files: unknown[] = Array.isArray(oracle?.files) ? oracle.files : []
-    if (commands.length === 0) add('the oracle needs at least one command')
-    for (const command of commands) {
-      const problem = typeof command === 'string' ? unknownCommand(command, context.config, files.length) : 'an oracle command must be a string'
-      if (problem) add(problem)
-    }
-    for (const file of files) {
-      if (typeof file !== 'string' || relativeError(file)) add('each oracle file must be a path relative to the repository root, without ..')
-      else if (inScope(file, paths)) add(`the oracle file ${file} is in its own scope, and a unit never writes its own check`)
-    }
-    if (oracle?.base !== 'fails' && oracle?.base !== 'passes') add('oracle.base must be fails or passes')
+    for (const problem of oracleProblems(unit?.oracle, context.config, paths)) add(problem)
     if (!context.allowedModels.includes(unit?.model)) add(`the model ${String(unit?.model)} is not in the allowed list (${context.allowedModels.join(', ')})`)
   })
   if (problems.length > 0) throw new Error(problems.join('\n'))
@@ -127,6 +116,28 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
     model: unit.model,
   }))
 }
+
+/** The problems of an oracle: its commands resolve from the base config, and its files are outside `scope`. */
+export function oracleProblems(input: unknown, config: RepoConfig, scope: string[]): string[] {
+  const oracle = input as Partial<Oracle> | undefined
+  const problems: string[] = []
+  const commands: unknown[] = Array.isArray(oracle?.commands) ? oracle.commands : []
+  const files: unknown[] = Array.isArray(oracle?.files) ? oracle.files : []
+  if (commands.length === 0) problems.push('the oracle needs at least one command')
+  for (const command of commands) {
+    const problem = typeof command === 'string' ? unknownCommand(command, config, files.length) : 'an oracle command must be a string'
+    if (problem) problems.push(problem)
+  }
+  for (const file of files) {
+    if (typeof file !== 'string' || relativeError(file)) problems.push('each oracle file must be a path relative to the repository root, without ..')
+    else if (inScope(file, scope)) problems.push(`the oracle file ${file} is in its own scope, and a unit never writes its own check`)
+  }
+  if (oracle?.base !== 'fails' && oracle?.base !== 'passes') problems.push('oracle.base must be fails or passes')
+  return problems
+}
+
+/** The provider of a model ID of the allowed list: the GPT models run on the Codex harness, the others on Claude. */
+export const providerOf = (model: string): Provider => (model.startsWith('gpt-') ? 'codex' : 'claude')
 
 /** Why an oracle command does not resolve from the base config, or null when it does. */
 function unknownCommand(command: string, config: RepoConfig, files: number): string | null {

@@ -9,6 +9,7 @@ tool whose input the host checks. No agent sees another agent's conversation or 
 | Code review loop | Context-free reviewers at the same time, a gate, patch agents, and a second pass on another model family | Built |
 | Development workflow | From an issue to a reviewed PR: intake, plan, builders, CI, then the review loop | Built |
 | Research workflow | Hypotheses and tests on public data, with preregistration and blinding | In progress |
+| Swarm workflow | Build units at the same time, each checked by an oracle that it cannot change, then one draft PR | In progress, locally |
 
 Each workflow runs locally as a CLI, or on Cloudflare as a Worker with one Durable Object for each PR or issue. The
 designs and their decisions are in [docs/specs](docs/specs).
@@ -38,8 +39,7 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 - **Scale.** A diff over 600 lines splits across up to 4 bugs reviewers. Patch agents split the bug findings by file.
 - **Static rules.** Each profile has mechanical rules, for example a fixed Solidity pragma, or no `.env` file in the
   change. The host checks the added lines and gives each break to the patch agent.
-- **Models.** Step 1 runs on Opus 5.5, with the rules track on Sol. Each step 2 and late bugs role swaps the family
-  of its step 1 role.
+- **Models.** Step 1 runs on Opus 5.5, with the rules track on Sol. Step 2 and late bugs roles swap the model family.
 - **Resume.** Each step's result goes to the run's ledger, so a stopped run continues where it stopped.
 
 ## Rules the host enforces
@@ -112,14 +112,14 @@ npm run review -- --repo ~/src/app --pr 123     # review a PR, add --ship to pus
 npm run review -- --repo ~/src/app --base main --ask-file ask.md
 npm run develop -- --repo ~/src/app --ask "Add a fee switch, off by default"
 node --disable-warning=ExperimentalWarning src/node/research.ts --repo ~/src/notebook --program-file program.md  # ends in a dossier PR, needs gh auth login
-npm run review -- --run <id>                     # resume a run, also with npm run develop
+npm run swarm -- --repo ~/src/app --ask-file ask.md   # build units at the same time: docs/specs/swarm-workflow.md
 ```
 
 - **Questions** that need you (D11) go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with `/answer` and one
   line for each question (`Q1: b`, or your own words), or with `/answer recommended`.
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes it at its end after `--ship` or a closed PR.
-- **Models:** `--models file.json` sets the model of each role.
+- **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a run of each CLI.
 - **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
   status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
   times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,

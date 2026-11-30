@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: design. Nothing is built yet. Section 16 is the build plan.
+Status: S1.1 to S1.3 are built, on Node. Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -422,7 +422,7 @@ S1 runs on Node first. Each step is a PR of its own.
 | --- | --- |
 | S1.1 | Overlays on a base tree (section 7), and a job pool of checkouts of the base on Node. |
 | S1.2 | The unit record, and the rails of section 5 as checks. |
-| S1.3 | Build units under the root plan: the union, the oracles, one PR for the run, and a CLI. |
+| S1.3 | Build units under the root plan: the union, the oracles, one PR for the run, and a CLI. Until S1.5, the host gives a failed unit one more session on the other model family, and a failed root oracle one repair unit. |
 | S1.4 | Program units: the script, the shards, and the build units of the failed shards. |
 | S1.5 | Managers at depth 2: the direction tools, wake-ups, questions, and subagents in a unit. |
-| S1.6 | The measurements of section 13 in the report, and the real runs of the exit. |
+| S1.6 | The static rules on each overlay, the measurements of section 13 in the report, and the real runs of the exit. |
