@@ -8,7 +8,7 @@ import type { DataStore } from '../../src/core/platform.ts'
 import { coreSections } from '../../src/core/prereg.ts'
 import type { Channel } from '../../src/core/questions.ts'
 import type { ScanBoxes } from '../../src/core/fanout.ts'
-import type { ContainerPrices, Prices } from '../../src/core/usage.ts'
+import type { Prices } from '../../src/core/usage.ts'
 import { defaultResearchModels, research, type ResearchDeps, type ResearchInput } from '../../src/core/workflows/research.ts'
 import { nodeResearch } from '../../src/node/platform.ts'
 import { fakePulls } from './develop.ts'
@@ -418,7 +418,6 @@ export async function runResearch(
     pulls?: ReturnType<typeof fakePulls>
     /** Replaces the code review loop of the dossier PR. */
     review?: ResearchDeps['review']
-    containerPrices?: ContainerPrices
     /** Wraps the local scan boxes, for example to lose a unit. */
     scanBoxes?: (local: ScanBoxes) => ScanBoxes
     log?: (line: string) => void
@@ -434,7 +433,6 @@ export async function runResearch(
     input,
     log: options.log ?? (() => {}),
     module,
-    ...(options.containerPrices ? { containerPrices: options.containerPrices } : {}),
     prices,
     pulls: pulls.pulls,
     repo,

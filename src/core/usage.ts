@@ -25,14 +25,7 @@ type BudgetState = { limit?: number; given?: number; round: number }
 /** The size of one container instance, as the platform rents it. */
 export type InstanceSpec = { type: string; vcpu: number; gib: number; disk_gb?: number }
 
-/**
- * USD per vCPU-second, per GiB-second of memory and, optionally, per GB-second of disk. An `instances` entry replaces
- * all the prices for that instance type.
- */
-export type ContainerPrices = ContainerPrice & { instances?: Record<string, ContainerPrice> }
-type ContainerPrice = { vcpu_second: number; gib_second: number; disk_gb_second?: number }
-
-/** One metered command. A null instance is the local machine, which costs nothing. Times are epoch milliseconds. */
+/** One metered command. A null instance is the local machine. Times are epoch milliseconds. */
 type ComputeEntry = { step: string; instance: InstanceSpec | null; startedAt: number; endedAt?: number }
 
 /** One compute row of the Usage section. */
@@ -75,43 +68,6 @@ export function parsePrices(setting: string | undefined): Prices {
   return prices
 }
 
-/** Reads CONTAINER_PRICES. Unset gives undefined. An invalid setting stops the run, as MODEL_PRICES does. */
-export function parseContainerPrices(setting: string | undefined): ContainerPrices | undefined {
-  if (setting === undefined || setting.trim() === '') return undefined
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(setting)
-  } catch (error) {
-    throw new StopError(`CONTAINER_PRICES is not valid JSON: ${(error as Error).message}`)
-  }
-  if (!isObject(parsed)) throw new StopError('CONTAINER_PRICES must be a JSON object with vcpu_second, gib_second, optional disk_gb_second and optional instances')
-  const unknown = (entry: Record<string, unknown>, allowed: string[], prefix: string) => {
-    const extra = Object.keys(entry).find((key) => !allowed.includes(key))
-    if (extra !== undefined) throw new StopError(`CONTAINER_PRICES: ${prefix}${extra} is not a known key`)
-  }
-  const units = { vcpu_second: 'vCPU', gib_second: 'GiB', disk_gb_second: 'GB' } as const
-  const pair = (entry: Record<string, unknown>, prefix: string): ContainerPrice => {
-    const price = (field: keyof typeof units): number => {
-      const value = entry[field]
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
-        throw new StopError(`CONTAINER_PRICES: ${prefix}${field} must be a non-negative number of USD per ${units[field]}-second`)
-      return value
-    }
-    return { vcpu_second: price('vcpu_second'), gib_second: price('gib_second'), ...(entry.disk_gb_second === undefined ? {} : { disk_gb_second: price('disk_gb_second') }) }
-  }
-  unknown(parsed, ['vcpu_second', 'gib_second', 'disk_gb_second', 'instances'], '')
-  const prices: ContainerPrices = pair(parsed, '')
-  if (parsed.instances === undefined) return prices
-  if (!isObject(parsed.instances)) throw new StopError('CONTAINER_PRICES: instances must be an object of instance types')
-  const instances: Record<string, ContainerPrice> = {}
-  for (const [type, entry] of Object.entries(parsed.instances)) {
-    if (!isObject(entry)) throw new StopError(`CONTAINER_PRICES: instances.${type} must be an object with vcpu_second, gib_second and optional disk_gb_second`)
-    unknown(entry, ['vcpu_second', 'gib_second', 'disk_gb_second'], `instances.${type}.`)
-    instances[type] = pair(entry, `instances.${type}.`)
-  }
-  return { ...prices, instances }
-}
-
 /** Reads a budget in USD from a CLI argument or a request body. */
 export function parseBudget(value: unknown): number {
   const budget = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
@@ -123,13 +79,6 @@ export function parseBudget(value: unknown): number {
 export function checkPriced(models: string[], prices: Prices): void {
   const missing = [...new Set(models)].filter((model) => !(model in prices))
   if (missing.length > 0) throw new StopError(`the run has a budget, but MODEL_PRICES has no price for: ${missing.join(', ')}`)
-}
-
-/** The USD of `seconds` of wall time on `instance`. The local machine (null) costs nothing, and so does disk without a size or a price. */
-export function computeCost(seconds: number, instance: InstanceSpec | null, prices: ContainerPrices): number {
-  if (instance === null) return 0
-  const price = prices.instances?.[instance.type] ?? prices
-  return seconds * (instance.vcpu * price.vcpu_second + instance.gib * price.gib_second + (instance.disk_gb ?? 0) * (price.disk_gb_second ?? 0))
 }
 
 /**
@@ -243,14 +192,14 @@ export function spendOf(ledger: Ledger, prices: Prices): { usd: number; unpriced
 export const formatUsd = (usd: number) => `$${usd.toFixed(usd < 1 ? 4 : 2)}`
 
 /**
- * The Markdown lines of the Usage section of a report. `compute` adds a table of the metered containers. Without
- * compute rows, the section has only the model table.
+ * The Markdown lines of the Usage section of a report. `compute` adds a table of the wall seconds of the metered
+ * containers. Without compute rows, the section has only the model table.
  */
 export function usageSection(
   rows: UsageRow[],
   prices: Prices,
   budget?: { limit: number; spent: number },
-  compute?: { rows: ComputeRow[]; prices?: ContainerPrices | undefined },
+  compute?: ComputeRow[],
 ): string[] {
   let total = zeroTokens()
   let usd = 0
@@ -274,31 +223,18 @@ export function usageSection(
     '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
     ...lines,
     tableRow('**Total**', '', total, `${formatUsd(usd)}${unpriced.size > 0 ? ` (${unpriced.size} ${unpriced.size === 1 ? 'model' : 'models'} without a price)` : ''}`),
-    ...(compute && compute.rows.length > 0 ? computeTable(compute.rows, compute.prices) : []),
+    ...(compute && compute.length > 0 ? computeTable(compute) : []),
     ...(budget ? ['', `Budget: ${formatUsd(budget.limit)}. Spent: ${formatUsd(budget.spent)}.`] : []),
   ]
 }
 
-function computeTable(rows: ComputeRow[], prices: ContainerPrices | undefined): string[] {
+function computeTable(rows: ComputeRow[]): string[] {
   let seconds = 0
-  let usd = 0
   const lines = rows.map((row) => {
-    const cost = prices ? computeCost(row.seconds, row.instance, prices) : undefined
     seconds += row.seconds
-    usd += cost ?? 0
-    return `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} | ${cost === undefined ? 'no price' : formatUsd(cost)} |`
+    return `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} |`
   })
-  return [
-    '',
-    prices
-      ? 'The compute USD values are estimates from the wall seconds and the container prices. The local machine costs nothing.'
-      : 'CONTAINER_PRICES is not set, so the compute rows show only the wall seconds.',
-    '',
-    '| Step | Instance | Seconds | USD |',
-    '| --- | --- | ---: | ---: |',
-    ...lines,
-    `| **Total** |  | ${Math.round(seconds)} | ${prices ? formatUsd(usd) : 'no price'} |`,
-  ]
+  return ['', '| Step | Instance | Seconds |', '| --- | --- | ---: |', ...lines, `| **Total** |  | ${Math.round(seconds)} |`]
 }
 
 const tableRow = (step: string, model: string, tokens: Tokens, usd: string) =>
@@ -361,30 +297,21 @@ export function budgetGate(options: {
   recommend?: boolean
   /** Stop at the budget without a notice or a question, as in a nested review pass. */
   stopAtBudget?: boolean
-  /** With prices, the compute rows of the ledger count as spend. */
-  containerPrices?: ContainerPrices | undefined
 }) {
   const { ledger, prices } = options
   const ask = asker(ledger, options.channel, options.runId, options.log, { decisions: false })
   const extra = () => options.extraRows?.() ?? []
-  const compute = (): { step: string; usd: number }[] => {
-    const container = options.containerPrices
-    return container ? computeOf(ledger).map((row) => ({ step: row.step, usd: computeCost(row.seconds, row.instance, container) })) : []
-  }
-  const spent = () =>
-    spendOf(ledger, prices).usd + extra().reduce((sum, row) => sum + (row.usd ?? 0), 0) + compute().reduce((sum, row) => sum + row.usd, 0)
+  const spent = () => spendOf(ledger, prices).usd + extra().reduce((sum, row) => sum + (row.usd ?? 0), 0)
   const limit = () => budgetState(ledger).limit
   let pending: Promise<void> | undefined
 
-  /** The three most expensive steps by USD, of models and of compute. Rows without a price do not show. */
+  /** The three most expensive steps by USD. Rows without a price do not show. */
   const costliest = () => {
     const rows = [...usageOf(ledger).agents, ...extra()].flatMap((row) => {
       const price = prices[row.model]
       const usd = row.usd ?? (price ? costOf(row.tokens, price) : undefined)
       return usd === undefined ? [] : [{ step: row.step, usd }]
     })
-    // The local machine costs nothing, so its steps do not show.
-    rows.push(...compute().filter((row) => row.usd > 0))
     const top = rows.sort((a, b) => b.usd - a.usd).slice(0, 3)
     return top.length > 0 ? ` The most expensive steps: ${top.map((row) => `${row.step} ${formatUsd(row.usd)}`).join(', ')}.` : ''
   }

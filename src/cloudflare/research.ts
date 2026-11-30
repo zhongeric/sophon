@@ -25,7 +25,7 @@ import { githubPulls } from './pulls.ts'
 import { r2DataStore } from './r2.ts'
 import { reviewPass } from './review.ts'
 import { answerersOf, credentialsFor, Runs, setupTimeoutMs, type Call } from './runs.ts'
-import { scanPool, standard4, workerContainerPrices } from './scan-pool.ts'
+import { scanPool, standard4 } from './scan-pool.ts'
 import { sqlFiles } from './storage.ts'
 import { encodePath } from './trees.ts'
 
@@ -96,7 +96,6 @@ export class ResearchRuns extends Runs<ResearchRequest> {
       },
       compute: { runBox: standard4 },
       config,
-      containerPrices: workerContainerPrices(this.env.CONTAINER_PRICES),
       credentials: credentialsFor(this.env, researchProviders(input.models)),
       ...(this.env.SWEEP_DATA ? { data: r2DataStore(this.env.SWEEP_DATA) } : {}),
       domain,

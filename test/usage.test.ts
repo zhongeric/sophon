@@ -12,12 +12,10 @@ import {
   BudgetStop,
   checkPriced,
   clearBudget,
-  computeCost,
   computeOf,
   costOf,
   finishCompute,
   parseBudget,
-  parseContainerPrices,
   parsePrices,
   recordUsage,
   resolveBudget,
@@ -26,7 +24,6 @@ import {
   usageSection,
   zeroTokens,
   startCompute,
-  type ContainerPrices,
   type Prices,
   type UsageRow,
 } from '../src/core/usage.ts'
@@ -176,7 +173,7 @@ function spentTen(options: { notice?: boolean } = {}) {
   const prices: Prices = { m1: { input: 1e6, cached_input: 0, cache_write: 0, output: 0 } }
   const { channel, posted, replies, notices, events } = scriptedChannel({}, options.notice ?? true)
   const logs: string[] = []
-  const gate = (more: { extraRows?: () => UsageRow[]; recommend?: boolean; stopAtBudget?: boolean; containerPrices?: ContainerPrices } = {}, on: Ledger = ledger) =>
+  const gate = (more: { extraRows?: () => UsageRow[]; recommend?: boolean; stopAtBudget?: boolean } = {}, on: Ledger = ledger) =>
     budgetGate({ ledger: on, channel, runId: 'run-1', prices, log: (line) => void logs.push(line), ...more })
   return { ledger, posted, replies, notices, events, logs, gate }
 }
@@ -484,62 +481,6 @@ function fileLedgerCopy(ledger: Ledger, keys = ['budget']): Ledger {
 }
 
 const standard4 = { type: 'standard-4', vcpu: 4, gib: 12 }
-const containerPrices: ContainerPrices = { vcpu_second: 0.00002, gib_second: 0.0000025 }
-
-test('CONTAINER_PRICES needs both non-negative prices, and an instance entry needs both too', () => {
-  assert.equal(parseContainerPrices(undefined), undefined)
-  assert.equal(parseContainerPrices(' '), undefined)
-  assert.deepEqual(parseContainerPrices(JSON.stringify(containerPrices)), containerPrices)
-  const override = { ...containerPrices, instances: { 'standard-4': { vcpu_second: 0.00001, gib_second: 0 } } }
-  assert.deepEqual(parseContainerPrices(JSON.stringify(override)), override)
-  const stops = (setting: string, message: RegExp) =>
-    assert.throws(() => parseContainerPrices(setting), (error) => error instanceof StopError && /^CONTAINER_PRICES/.test(error.message) && message.test(error.message))
-  stops('{vcpu', /not valid JSON/)
-  stops('[]', /must be a JSON object/)
-  stops('3', /must be a JSON object/)
-  stops(JSON.stringify({ ...containerPrices, memory: 1 }), /memory is not a known key/)
-  stops(JSON.stringify({ gib_second: 0 }), /vcpu_second must be a non-negative number/)
-  stops(JSON.stringify({ ...containerPrices, gib_second: -1 }), /gib_second must be a non-negative number/)
-  stops(JSON.stringify({ ...containerPrices, vcpu_second: '1' }), /vcpu_second must be a non-negative number/)
-  stops('{"vcpu_second": 1e999, "gib_second": 0}', /vcpu_second must be a non-negative number/)
-  stops(JSON.stringify({ ...containerPrices, instances: [] }), /instances must be an object/)
-  stops(JSON.stringify({ ...containerPrices, instances: { big: 1 } }), /instances\.big must be an object/)
-  stops(JSON.stringify({ ...containerPrices, instances: { big: { vcpu_second: 1, gib_second: 1, disk: 1 } } }), /instances\.big\.disk is not a known key/)
-  stops(JSON.stringify({ ...containerPrices, instances: { big: { vcpu_second: 1 } } }), /instances\.big\.gib_second must be a non-negative number/)
-})
-
-test('CONTAINER_PRICES takes an optional non-negative disk price, at the top and in an instance entry', () => {
-  const disk = { ...containerPrices, disk_gb_second: 0.00000007, instances: { 'standard-4': { vcpu_second: 0.00001, gib_second: 0, disk_gb_second: 0 } } }
-  assert.deepEqual(parseContainerPrices(JSON.stringify(disk)), disk)
-  const stops = (setting: unknown, message: RegExp) =>
-    assert.throws(() => parseContainerPrices(JSON.stringify(setting)), (error) => error instanceof StopError && message.test(error.message))
-  stops({ ...containerPrices, disk_gb_second: -1 }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number of USD per GB-second$/)
-  stops({ ...containerPrices, disk_gb_second: '1' }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number/)
-  stops({ ...containerPrices, disk_gb_second: null }, /^CONTAINER_PRICES: disk_gb_second must be a non-negative number/)
-  stops({ ...containerPrices, instances: { big: { vcpu_second: 1, gib_second: 1, disk_gb_second: -1 } } }, /instances\.big\.disk_gb_second must be a non-negative number/)
-  stops({ ...containerPrices, disk: 1 }, /^CONTAINER_PRICES: disk is not a known key$/)
-})
-
-test('computeCost adds the disk seconds only when the instance has a disk and the prices have a disk price', () => {
-  const disked = { ...standard4, disk_gb: 20 }
-  const disk = { ...containerPrices, disk_gb_second: 0.00000007 }
-  const base = 100 * (4 * 0.00002 + 12 * 0.0000025)
-  assert.ok(Math.abs(computeCost(100, disked, disk) - (base + 100 * 20 * 0.00000007)) < 1e-15)
-  assert.ok(Math.abs(computeCost(100, disked, containerPrices) - base) < 1e-15)
-  assert.ok(Math.abs(computeCost(100, standard4, disk) - base) < 1e-15)
-  // An instance entry replaces the disk price too.
-  const override = { ...disk, instances: { 'standard-4': { vcpu_second: 0.001, gib_second: 0 } } }
-  assert.ok(Math.abs(computeCost(100, disked, override) - 0.4) < 1e-15)
-})
-
-test('computeCost bills vCPU and GiB seconds, with the price of the instance type when it has one, and nothing for the local machine', () => {
-  assert.ok(Math.abs(computeCost(100, standard4, containerPrices) - 100 * (4 * 0.00002 + 12 * 0.0000025)) < 1e-15)
-  const override = { ...containerPrices, instances: { 'standard-4': { vcpu_second: 0.001, gib_second: 0 } } }
-  assert.ok(Math.abs(computeCost(100, standard4, override) - 0.4) < 1e-15)
-  assert.ok(Math.abs(computeCost(100, { type: 'basic', vcpu: 1, gib: 1 }, override) - 100 * 0.0000225) < 1e-15)
-  assert.equal(computeCost(100, null, override), 0)
-})
-
 test('a repeated start keeps the first start time, and the first finish stays', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'factory-usage-')), 'state.json')
   const ledger = fileLedger(path)
@@ -558,7 +499,7 @@ test('a repeated start keeps the first start time, and the first finish stays', 
   assert.deepEqual(computeOf(fileLedger(path), 12_000), computeOf(resumed, 12_000))
 })
 
-test('the Usage section shows the compute rows with USD, or with seconds and no price, and only when there are rows', () => {
+test('the Usage section shows the compute seconds with no USD, and only when there are rows', () => {
   const ledger = memoryLedger()
   recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 1000, output_tokens: 100 })])
   startCompute(ledger, 'unit', 'unit u1', standard4, 0)
@@ -568,36 +509,30 @@ test('the Usage section shows the compute rows with USD, or with seconds and no 
   const rows = usageOf(ledger).agents
   const prices: Prices = { m1: price }
   const plain = usageSection(rows, prices)
-  assert.deepEqual(usageSection(rows, prices, undefined, { rows: [], prices: containerPrices }), plain)
+  assert.deepEqual(usageSection(rows, prices, undefined, []), plain)
 
-  const priced = usageSection(rows, prices, undefined, { rows: computeOf(ledger), prices: containerPrices })
-  assert.deepEqual(priced.slice(0, plain.length), plain)
-  const section = priced.join('\n')
-  assert.match(section, /\| Step \| Instance \| Seconds \| USD \|/)
-  assert.match(section, /\| unit u1 \| standard-4 \| 100 \| \$0\.0110 \|/)
-  assert.match(section, /\| known \| local \| 30 \| \$0\.0000 \|/)
-  assert.match(section, /\| \*\*Total\*\* \| {2}\| 130 \| \$0\.0110 \|/)
-
-  const unpriced = usageSection(rows, prices, { limit: 5, spent: 1 }, { rows: computeOf(ledger) }).join('\n')
-  assert.match(unpriced, /CONTAINER_PRICES is not set/)
-  assert.match(unpriced, /\| unit u1 \| standard-4 \| 100 \| no price \|/)
-  assert.match(unpriced, /\| \*\*Total\*\* \| {2}\| 130 \| no price \|\n\nBudget: \$5\.00\./)
+  const metered = usageSection(rows, prices, { limit: 5, spent: 1 }, computeOf(ledger))
+  assert.deepEqual(metered.slice(0, plain.length), plain)
+  const compute = metered.slice(plain.length).join('\n')
+  assert.match(compute, /\| Step \| Instance \| Seconds \|\n/)
+  assert.match(compute, /\| unit u1 \| standard-4 \| 100 \|\n/)
+  assert.match(compute, /\| known \| local \| 30 \|\n/)
+  assert.match(compute, /\| \*\*Total\*\* \| {2}\| 130 \|\n\nBudget: \$5\.00\./)
+  assert.doesNotMatch(compute, /USD|price|\$0/)
 })
 
-test('with CONTAINER_PRICES, the gate counts the compute USD toward the notice and lists compute steps', async () => {
+test('the gate counts only the model cost and the extra rows, also with compute rows on standard-4', async () => {
   const { ledger, notices, gate } = spentTen()
-  // 4 vCPU at $1 per vCPU-second for 1 second: $4.
-  const expensive: ContainerPrices = { vcpu_second: 1, gib_second: 0 }
   startCompute(ledger, 'unit', 'unit u1', standard4, 0)
-  finishCompute(ledger, 'unit', 1_000)
+  finishCompute(ledger, 'unit', 3_600_000)
   startCompute(ledger, 'known', 'known', null, 0)
   finishCompute(ledger, 'known', 60_000)
-  resolveBudget(ledger, 12)
+  const extraRows = () => [row('review pass 1', 1)]
+  resolveBudget(ledger, 10.5)
   assert.equal(gate().spent(), 10)
-  await gate().check()
-  assert.equal(notices.length, 0)
-  assert.equal(gate({ containerPrices: expensive }).spent(), 14)
-  await gate({ containerPrices: expensive }).check()
+  assert.equal(gate({ extraRows }).spent(), 11)
+  await gate({ extraRows }).check()
   assert.equal(notices.length, 1)
-  assert.match(notices[0] ?? '', /^The run spent about \$14\.00 of its budget of \$12\.00\..* The most expensive steps: a \$10\.00, unit u1 \$4\.00\.$/)
+  assert.match(notices[0] ?? '', /^The run spent about \$11\.00 of its budget of \$10\.50\..* The most expensive steps: a \$10\.00, review pass 1 \$1\.00\.$/)
+  assert.ok(!notices.some((text) => /unit u1|known/.test(text)), notices.join('\n'))
 })

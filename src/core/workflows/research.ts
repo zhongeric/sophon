@@ -77,16 +77,13 @@ import {
   budgetGate,
   checkPriced,
   clearBudget,
-  computeCost,
   computeOf,
   finishCompute,
-  formatUsd,
   parseBudget,
   resolveBudget,
   startCompute,
   usageOf,
   usageSection,
-  type ContainerPrices,
   type InstanceSpec,
   type Prices,
   type RunUsage,
@@ -188,8 +185,6 @@ export type ResearchDeps = {
   scanBoxes?: ScanBoxes
   /** The store of the sweep data files (RG3). A sweep config without it stops the run. */
   data?: DataStore
-  /** The container prices, from CONTAINER_PRICES. Without them, a budget counts only the model cost (RG2). */
-  containerPrices?: ContainerPrices
   /** With it, the run meters each domain command on a run box of this instance (null: the local machine). */
   compute?: { runBox: InstanceSpec | null }
   log(line: string): void
@@ -218,8 +213,6 @@ const lockLines = ['- The lock binds the agents only, not the commands of a box 
 const frozenKey = 'frozen'
 /** The cap of the intake answer, after the host applied it. Null is no cap. */
 const capKey = 'cap'
-/** The host posted the notice that the budget does not count the compute cost (RG2). */
-const uncountedKey = 'compute-uncounted'
 type Cap = { usd: number | null }
 type Parsed<T> = { value: T } | { error: string }
 
@@ -360,7 +353,6 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
     throw new StopError(error instanceof Error ? error.message : String(error))
   }
   const sweeps = domain.config.sweep !== undefined
-  const fanOut = fansOut(domain.config) || sweeps
   if (fansOut(domain.config) && !deps.scanBoxes) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
   if (sweeps && !deps.scanBoxes) throw new StopError('the research config has research.sweep, but this platform gives no scan boxes for the sweep')
   if (sweeps && deps.scanBoxes?.egress !== true)
@@ -393,7 +385,6 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   // The review pass keeps its usage in its own ledger, so its rows count here as extra rows.
   const budget = budgetGate({
     channel: deps.channel,
-    containerPrices: deps.containerPrices,
     extraRows: () => spentPasses().map(reviewRow),
     ledger,
     log: deps.log,
@@ -440,7 +431,7 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   const finish: Finish = async (status, note) => {
     const limit = budget.limit()
     const spent = limit === undefined ? undefined : { limit, spent: budget.spent() }
-    const usage = usageSection([...usageOf(ledger).agents, ...spentPasses().map(reviewRow)], prices, spent, { rows: computeOf(ledger), prices: deps.containerPrices })
+    const usage = usageSection([...usageOf(ledger).agents, ...spentPasses().map(reviewRow)], prices, spent, computeOf(ledger))
     const report = renderReport(state, status, note, decisions(ledger), usage)
     deps.files.write('report.md', report)
     // A resumed run can end with another result. The PR then gets the new report, but never the same report again.
@@ -465,14 +456,9 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   // 0. Intake: no survey before the user confirms the program and sets the cost cap.
   const intook = await step(ledger, 'intake', () => researchIntake(context, 'intake', models.intake))
   state.intake = intook
-  // Without a price for each model, a cap cannot work, so the question recommends no cap. Without CONTAINER_PRICES, a cap counts only the model cost (RG2).
+  // Without a price for each model, a cap cannot work, so the question recommends no cap.
   const priced = researchModelIds(models).every((model) => model in prices)
-  const uncounted = fanOut && deps.containerPrices === undefined
-  const notes = [
-    ...(priced ? [] : ['MODEL_PRICES has no price for some models of this run, and a cap needs a price for each model.']),
-    ...(uncounted ? ['CONTAINER_PRICES is not set, so the cap counts only the model cost.'] : []),
-    ...(fanOut ? [`The compute cost is unknown until stage ${fansOut(domain.config) ? 6 : 7} runs plan.`] : []),
-  ]
+  const notes = priced ? [] : ['MODEL_PRICES has no price for some models of this run, and a cap needs a price for each model.']
   const [confirm, capAsk] = hostQuestions(intook, priced ? (budget.limit() ?? defaultCap) : undefined, notes)
   const answers = await ask('intake', [...intook.questions, confirm, capAsk])
   if (route(asDevelopIntake(intook), answers).stop) return finish('stopped', 'You stopped the run at intake.')
@@ -481,11 +467,6 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
     const cap = await askUntil('cap', capAsk, first, (text) => parseCap(text, checkPrices))
     applyCap(ledger, cap)
     ledger.put(capKey, { usd: cap ?? null } satisfies Cap)
-  }
-  // The ledger keeps the notice, so that a resume does not post it again.
-  if (uncounted && budget.limit() !== undefined && !ledger.get(uncountedKey)) {
-    await postNotice(deps, input.runId, 'The budget counts only the model cost. The compute cost is not counted, because CONTAINER_PRICES is not set.')
-    ledger.put(uncountedKey, true)
   }
 
   // 1. Survey: one surveyor for each lens.
@@ -931,12 +912,6 @@ async function metered<T>(deps: ResearchDeps, step: string, box: Pick<ResearchBo
   return result
 }
 
-/** The expected compute cost of `seconds` of units on the scan boxes. */
-function computeEstimate(seconds: number, boxes: ScanBoxes, deps: ResearchDeps): string {
-  if (!deps.containerPrices) return 'unknown, because CONTAINER_PRICES is not set'
-  return `about ${formatUsd(computeCost(seconds, boxes.instance, deps.containerPrices))}`
-}
-
 /**
  * Stage 6: known and inject on a clean checkout of the run branch head, gated on the threshold of the frozen prereg
  * (decision 2). The output files of the commands stay out of the run branch, so no host commit and no builder takes them.
@@ -998,7 +973,7 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
       await context.host.beforeTurn?.()
     },
     notice: (seconds, units) =>
-      postNotice(deps, input.runId, `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`),
+      postNotice(deps, input.runId, `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds.`),
     meter: (name, box, run) => metered(deps, name, box, run),
     log: deps.log,
   })
@@ -1038,7 +1013,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     }
     const { units } = planRun.json
     const seconds = units.reduce((sum, unit) => sum + unit.expected_seconds, 0)
-    await postNotice(deps, input.runId, `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds. The expected compute cost is ${computeEstimate(seconds, boxes, deps)}.`)
+    await postNotice(deps, input.runId, `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds.`)
     return { plan, fetch, fetched, units, reason: '', tail: '' }
   })
   const fanout: FanOutRound = { plan: planned.plan, fetch: planned.fetch, units: [], retries: 0, conflicts: [] }

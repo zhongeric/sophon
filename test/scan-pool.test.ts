@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { JobState } from '../src/cloudflare/box.ts'
-import { defaultContainerPrices, scanPool, standard4, workerContainerPrices, type ScanSlotStub } from '../src/cloudflare/scan-pool.ts'
+import { scanPool, standard4, type ScanSlotStub } from '../src/cloudflare/scan-pool.ts'
 import { maxUnitMs, type Unit } from '../src/cloudflare/scan-slot.ts'
-import { StopError } from '../src/core/stop.ts'
-import { computeCost } from '../src/core/usage.ts'
 
 /** A SCAN_BOXES namespace whose objects record each call with the name of the object, and fail the start with `startError`. */
 function fakeNamespace(startError?: Error) {
@@ -67,17 +65,6 @@ test('scan pool: a box is a standard-4 with the unit limit of a scan slot', () =
   assert.equal(pool.instance, standard4)
   assert.equal(pool.maxUnitMs, maxUnitMs)
   assert.ok(pool.pollMs >= 1_000 && pool.pollMs <= 10_000)
-})
-
-test('scan pool: the Worker uses the Cloudflare prices without CONTAINER_PRICES, and CONTAINER_PRICES replaces them', () => {
-  assert.deepEqual(defaultContainerPrices, { disk_gb_second: 0.00000007, gib_second: 0.0000025, vcpu_second: 0.00002 })
-  assert.equal(workerContainerPrices(undefined), defaultContainerPrices)
-  assert.equal(workerContainerPrices(' '), defaultContainerPrices)
-  assert.deepEqual(workerContainerPrices('{"vcpu_second": 0.001, "gib_second": 0}'), { gib_second: 0, vcpu_second: 0.001 })
-  assert.throws(() => workerContainerPrices('{"vcpu_second": -1, "gib_second": 0}'), StopError)
-  const seconds = 100
-  const expected = seconds * (4 * 0.00002 + 12 * 0.0000025 + 20 * 0.00000007)
-  assert.ok(Math.abs(computeCost(seconds, standard4, workerContainerPrices(undefined)) - expected) < 1e-15)
 })
 
 test('scan pool: the slots have no egress, so an egress job is refused before a call, and a unit job carries no egress', async () => {
