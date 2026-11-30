@@ -203,7 +203,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
     const latest = this.ctx.storage.sql.exec<RunRow>('select * from factory_runs order by created desc limit 1').toArray()[0]
     if (!latest) return { reason: 'there is no run. Start a run first', resumed: false, state: null }
     const { state } = latest
-    const ledger = sqlLedger(this.ctx.storage.sql, latest.run)
+    const ledger = sqlLedger(this.ctx.storage, latest.run)
     let reason = 'woke the paused run'
     if (state === 'queued' && options.afterError && (ledger.get<number>(restartAtKey) ?? 0) > this.clock.now()) {
       reason = 'started the run again from its ledger after the error'
@@ -217,7 +217,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
 
   /** Queues a run in `error` with new counts of attempts, crash restarts and job starts, and a new preflight (D17). */
   protected queueAfterError(run: string): void {
-    const ledger = sqlLedger(this.ctx.storage.sql, run)
+    const ledger = sqlLedger(this.ctx.storage, run)
     ledger.put(preflightKey, false)
     ledger.put('attempts', 0)
     ledger.put('restarts', 0)
@@ -228,7 +228,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
   status() {
     const runs = this.ctx.storage.sql.exec<RunRow>('select run, state, note, created from factory_runs order by created desc').toArray()
     const latest = runs[0]
-    return { runs, result: latest ? (sqlLedger(this.ctx.storage.sql, latest.run).get('result') ?? null) : null }
+    return { runs, result: latest ? (sqlLedger(this.ctx.storage, latest.run).get('result') ?? null) : null }
   }
 
   /**
@@ -242,7 +242,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
       .exec<{ key: string }>("select key from factory_ledger where run = ? and key like 'posted:%'", latest.run)
       .toArray()
       .map((row) => row.key.slice('posted:'.length))
-    const entries = runEntries(latest, sqlLedger(this.ctx.storage.sql, latest.run), batches)
+    const entries = runEntries(latest, sqlLedger(this.ctx.storage, latest.run), batches)
     return this.reportsToParent(JSON.parse(latest.request) as Request) ? entries.filter((entry) => entry.kind === 'question') : entries
   }
 
@@ -269,7 +269,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
     await this.ctx.storage.setAlarm(clock.now() + heartbeatMs)
     const request = JSON.parse(row.request) as Request
     const budgetMs = alarmBudgetMs(this.env.ALARM_BUDGET_SECONDS)
-    const stored = sqlLedger(this.ctx.storage.sql, row.run)
+    const stored = sqlLedger(this.ctx.storage, row.run)
     // Without a client, the run cannot post: a failed GitHub setup goes only to the state note.
     // One client carries the status comment and the other posts of the run, because they go to the same thread.
     const shown: { status?: RunStatus; comments?: StatusComments } = {}
