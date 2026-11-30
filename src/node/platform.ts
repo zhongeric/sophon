@@ -294,6 +294,12 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     base: await branches.view(input.base),
     blobs,
     jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), machine: options.machine ?? localMachine, repo: options.repo, size: options.slots ?? 2, store: blobs }),
+    storage() {
+      const log = join(dir, 'state.log.jsonl')
+      const size = (path: string): number =>
+        !existsSync(path) ? 0 : lstatSync(path).isDirectory() ? readdirSync(path).reduce((sum, name) => sum + size(join(path, name)), 0) : statSync(path).size
+      return { rows: existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0, bytes: size(join(dir, 'state.json')) + size(join(dir, 'blobs')) }
+    },
     async deliver({ branch, layers, message, title, body }) {
       const work = await branches.branch(branch, input.base)
       // A resumed delivery after the commit does not write the layers again.

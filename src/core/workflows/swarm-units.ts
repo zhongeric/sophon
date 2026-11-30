@@ -4,9 +4,9 @@ import { runTurn, type AgentHost, type AgentSpec, type HostTools } from '../agen
 import { checkTails, failureText, isProtected, quote, type CheckResult, type RepoConfig } from '../checks.ts'
 import { systemClock } from '../clock.ts'
 import type { Ledger } from '../ledger.ts'
-import { overlayFileSystem, unionOverlays, type Overlay, type OverlayState } from '../overlay.ts'
+import { overlayDiff, overlayFileSystem, unionOverlays, type Overlay, type OverlayState } from '../overlay.ts'
 import { inScope } from '../plan.ts'
-import { isStrictPath } from '../profiles.ts'
+import { isStrictPath, staticFindings, type Profile } from '../profiles.ts'
 import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
 import { instructions, swarmRoles, type ModelChoice, type Role } from '../roles.ts'
 import { checkShards, checkUnits, namedFiles, oracleCommands, oracleProblems, providerOf, unitInputSchema, unitLimits, type Oracle, type OracleMode, type Unit, type UnitContext } from '../units.ts'
@@ -15,13 +15,15 @@ import { allowFiles, createWorkspace, guard, readOnly } from '../workspace.ts'
 import type { SwarmDeps, SwarmInput } from './swarm.ts'
 
 /**
- * What every agent of one swarm run shares. `slots` runs at most `parallel` agent turns at the same time. `priced`
- * refuses a model without a price in a run with a budget. `questions` asks the user.
+ * What every agent of one swarm run shares. `profiles` are the profiles of the base tree, whose static rules each done
+ * report passes. `slots` runs at most `parallel` agent turns at the same time. `priced` refuses a model without a
+ * price in a run with a budget. `questions` asks the user.
  */
 export type SwarmContext = {
   input: SwarmInput
   deps: SwarmDeps
   host: AgentHost
+  profiles: Profile[]
   stackGuides: string[]
   rails: UnitContext
   slots: <T>(run: () => Promise<T>) => Promise<T>
@@ -64,6 +66,9 @@ export type UnitRecord = {
   frozen: string[] | null
   /** The changes of the siblings that were done when the unit started. It reads them, for example to fix a union. */
   siblings: Overlay
+  /** The done reports that the host refused, and the accepted starts: measurements of section 13. */
+  refused: number
+  starts: number
 }
 
 /** How a turn ends: the agent waits for reports, or reports to its manager. */
@@ -85,6 +90,21 @@ type UserQuestion = {
 }
 
 export const unitRecord = (ledger: Ledger, id: string) => ledger.get<UnitRecord>(`unit:${id}`)
+const newRecord = (unit: Unit, parent: string | null, depth: number, siblings: Overlay): UnitRecord => ({
+  unit,
+  parent,
+  depth,
+  state: 'running',
+  turns: [],
+  reports: [],
+  inbox: [],
+  children: [],
+  delivered: {},
+  frozen: null,
+  siblings,
+  refused: 0,
+  starts: 0,
+})
 export const programRun = (ledger: Ledger, id: string) => ledger.get<ProgramRun>(`program-run:${id}`)
 const endKey = (id: string, request: string) => `end:${id}:${request}`
 
@@ -670,13 +690,14 @@ export function unitTree(context: SwarmContext) {
     for (const child of units) {
       const begin = startOf(child)
       if (Object.keys(begin).length > 0) overlayState(ledger, child.id).set(begin)
-      put({ unit: child, parent: unit.id, depth: record.depth + 1, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings })
+      put(newRecord(child, unit.id, record.depth + 1, siblings))
     }
     update(unit.id, (current) => ({
       ...current,
       unit: rootOracle ? { ...current.unit, oracle: rootOracle } : current.unit,
       frozen: unit.kind === 'plan' ? frozen : current.frozen,
       children: [...current.children, ...units.map((child) => child.id)],
+      starts: current.starts + 1,
     }))
     kick()
     return { started: units.map((child) => ({ id: child.id, kind: child.kind, scope: child.scope })) }
@@ -694,7 +715,7 @@ export function unitTree(context: SwarmContext) {
     const begin = args.keep === true ? overlayState(ledger, old.unit.id).get() : record.unit.kind === 'program' ? outputIn(record.unit.id, unit.scope) : {}
     endSubtree(old.unit.id, 'replaced')
     if (Object.keys(begin).length > 0) overlayState(ledger, unit.id).set(begin)
-    put({ unit, parent: record.unit.id, depth: old.depth, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings: doneChildren(record) })
+    put(newRecord(unit, record.unit.id, old.depth, doneChildren(record)))
     update(record.unit.id, (current) => ({ ...current, children: [...current.children, unit.id] }))
     kick()
     return { replaced: old.unit.id, started: unit.id }
@@ -717,6 +738,25 @@ export function unitTree(context: SwarmContext) {
     return { answered: answers.length }
   }
 
+  /**
+   * The gates of a done report: the union of a manager, the static rules of the profiles on the changes that the unit
+   * made itself, and the oracle of the unit. The children passed the static rules at their own done reports.
+   */
+  async function checkDone(record: UnitRecord) {
+    const below = layersOf(record)
+    const own = overlayState(ledger, record.unit.id).get()
+    const { union, problems } = isManager(record) ? unionFor(record) : { union: own, problems: [] }
+    if (problems.length > 0) throw new Error(['your union is not ready:', ...problems].join('\n'))
+    // A program made the passed shards outside its units with its script.
+    const made = record.unit.kind === 'program' ? passedOutside(record.unit.id, live(record).flatMap((child) => child.unit.scope)) : own
+    const findings = staticFindings(await overlayDiff(layered(below), made, blobs), written(made), context.profiles)
+    if (findings.length > 0)
+      throw new Error(['the static rules of the repository refuse these lines:', ...findings.map((finding) => `${finding.location}: ${finding.title}. ${finding.recommendation}. Line: ${finding.evidence}`)].join('\n'))
+    const { passed, results } = await runOracle(record.unit.oracle, [...below, union], written(isManager(record) ? union : own))
+    if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
+    if (isManager(record)) ledger.put(`union:${record.unit.id}`, union)
+  }
+
   async function report(record: UnitRecord, args: { status?: unknown; summary?: unknown; questions?: unknown; title?: unknown }) {
     const status = args.status
     if (status !== 'done' && status !== 'failed' && status !== 'blocked') throw new Error('status must be done, failed or blocked')
@@ -725,14 +765,13 @@ export function unitTree(context: SwarmContext) {
     if (questions.length > 0 && status !== 'blocked') throw new Error('only a blocked report has questions')
     const title = typeof args.title === 'string' ? args.title.trim() : ''
     if (record.parent === null && status === 'done' && !title) throw new Error('the root gives the title of the PR with done')
-    if (status === 'done') {
-      const own = overlayState(ledger, record.unit.id).get()
-      const { union, problems } = isManager(record) ? unionFor(record) : { union: own, problems: [] }
-      if (problems.length > 0) throw new Error(['your union is not ready:', ...problems].join('\n'))
-      const { passed, results } = await runOracle(record.unit.oracle, [...layersOf(record), union], written(isManager(record) ? union : own))
-      if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
-      if (isManager(record)) ledger.put(`union:${record.unit.id}`, union)
-    }
+    if (status === 'done')
+      try {
+        await checkDone(record)
+      } catch (error) {
+        update(record.unit.id, (current) => ({ ...current, refused: current.refused + 1 }))
+        throw error
+      }
     return endTurn(record, { report: { status, summary: args.summary.trim(), questions, ...(title ? { title } : {}) } })
   }
 
@@ -926,7 +965,7 @@ export function unitTree(context: SwarmContext) {
   async function run(): Promise<UnitReport> {
     if (!unitRecord(ledger, rootId)) {
       const unit: Unit = { id: rootId, kind: 'plan', task: input.ask, scope: [''], oracle: { commands: [], files: [], base: 'fails' }, model: input.models.root.model }
-      put({ unit, parent: null, depth: 0, state: 'running', turns: [], reports: [], inbox: [], children: [], delivered: {}, frozen: null, siblings: {} })
+      put(newRecord(unit, null, 0, {}))
     }
     const running = new Map<string, Promise<void>>()
     for (;;) {
