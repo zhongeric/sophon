@@ -56,13 +56,13 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 | Allowed models | Opus 5.5, Opus 5.6, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
 | Keys stay in the host | A key goes only to its own provider. Check commands get an allowlisted environment. |
 
-Checks run the repository's code, as CI does. For unattended local runs, use a machine that holds only what the run
-needs. On Cloudflare, code under review never runs in the Worker.
+Checks run the repository's code, as CI does. Locally, a Docker container of `containers/build` runs them with only
+the worktree mounted (`--host-machine`: on this machine). On Cloudflare, code under review never runs in the Worker.
 
 ## Setup
 
 ```bash
-npm install
+npm install                                       # local runs also need Docker
 export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...   # or pass --claude-plan to use your nc Claude login
 ```
 

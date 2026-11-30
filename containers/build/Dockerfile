@@ -10,6 +10,8 @@ RUN apt-get update \
 RUN curl -fsSL https://foundry.paradigm.xyz | bash \
   && /root/.foundry/bin/foundryup --install stable
 ENV PATH=/root/.foundry/bin:$PATH
+# A local run runs its commands as the user of the host, who needs to reach Foundry in /root.
+RUN chmod 755 /root
 
 WORKDIR /
 CMD ["sleep", "infinity"]
