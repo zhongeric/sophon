@@ -186,6 +186,8 @@ export type ResearchDeps = {
   scanBoxes?: ScanBoxes
   /** The store of the sweep data files (RG3). A sweep config without it stops the run. */
   data?: DataStore
+  /** The largest total size of the sweep merge inputs in bytes. Without it, no limit applies. */
+  mergeLimit?: number
   /** With it, the run meters each domain command on a run box of this instance (null: the local machine). */
   compute?: { runBox: InstanceSpec | null }
   log(line: string): void
@@ -968,6 +970,7 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
     prereg: { hypothesis, path, sha256 },
     holdoutTargets: deps.domain.holdout.targets,
     parallel: input.parallel ?? defaultUnitParallel,
+    mergeLimit: deps.mergeLimit,
     cleanBox: (key, files) => deps.cleanBox(head, key, files),
     files: () => (commitFiles ??= deps.branches.view(head).then((tree) => treeInputs(tree, [deps.domain.config.holdout]))),
     check: async () => {
@@ -985,7 +988,8 @@ type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOu
 
 /**
  * Stage 6 of a fan-out config: plan and fetch on one clean checkout, the units on the scan boxes, then merge on a new
- * clean checkout with the fetch outputs at their paths and the units directory. A scan box never gets the holdout file or a holdout target (RG1).
+ * clean checkout with the fetch outputs at their paths and the units directory. A scan box never gets the holdout file
+ * or a holdout target (RG1).
  */
 async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string; round: number; head: string; threshold: number }): Promise<CalibrationRound> {
   const { deps, input } = stages
@@ -1041,8 +1045,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   fanout.units = unitsManifest(results).units
   fanout.retries = results.reduce((sum, result) => sum + Math.max(0, result.attempts - 1), 0)
   fanout.conflicts = unitConflicts(ledger).filter((conflict) => keys.has(conflict.key))
-  const mergeFiles = [...(await fetchedFiles(planned.fetched, deps.egress.artifacts)), ...(await unitsFiles(results, deps.egress.artifacts))]
-  const box = await deps.cleanBox(head, `${key}.merge`, mergeFiles)
+  const box = await deps.cleanBox(head, `${key}.merge`, [...(await fetchedFiles(planned.fetched, deps.egress.artifacts)), ...(await unitsFiles(results, deps.egress.artifacts))])
   const merged = await metered(deps, `${key}.merge`, box, () => runMerge(deps.config, box, path, unitsDir))
   const known = await keepOutputs(deps, box, merged.known, hypothesis, round)
   const inject = await keepOutputs(deps, box, merged.inject, hypothesis, round)

@@ -36,6 +36,8 @@ export type SweepContext = {
   holdoutTargets: string[]
   /** The size of the unit pool. */
   parallel: number
+  /** The largest total size of the merge inputs in bytes. Without it, no limit applies. */
+  mergeLimit?: number
   cleanBox(key: string, files?: InputFile[]): Promise<SweepBox>
   files(): Promise<InputFile[]>
   check(): Promise<void>
@@ -115,12 +117,37 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
 
   await context.check()
   const merged = await step(ledger, `${key}.merge`, async () => {
-    const box = await context.cleanBox(`${key}.merge`, [...(await fetchedFiles(fetched, context.store)), ...(await unitsFiles(results, context.store))])
+    const files = await mergeFiles(context, fetched, results)
+    if (typeof files === 'string') return { table: null, reason: `sweep merge: ${files}` }
+    const box = await context.cleanBox(`${key}.merge`, files)
     const run = await context.meter(`${key}.merge`, box, () => runSweepMerge(config, box, prereg.path, unitsDir))
     if (run.problem !== null) return { table: null, reason: `sweep merge: ${run.problem}` }
     return { table: await table(context, run.json.candidates, 'sweep merge', run.command), reason: '' }
   })
   return { ...result, ...merged }
+}
+
+/**
+ * The fetch outputs, then the units directory, for merge. It reads the fetch outputs one target at a time, and stops
+ * when their total is over the limit, so the host never keeps much more than the limit in memory. It gives the reason
+ * when the total is over the limit.
+ */
+async function mergeFiles(context: SweepContext, fetched: Record<string, DomainOutputs>, results: UnitResult[]): Promise<InputFile[] | string> {
+  const limit = context.mergeLimit ?? Infinity
+  const over = (total: number) => `the merge inputs are over the limit of ${limit} bytes, with ${total} bytes or more`
+  const data = new Map<string, Uint8Array>()
+  let total = 0
+  for (const [target, outputs] of Object.entries(fetched)) {
+    for (const file of await fetchedFiles({ [target]: outputs }, context.store)) {
+      total += file.data.length - (data.get(file.path)?.length ?? 0)
+      data.set(file.path, file.data)
+    }
+    if (total > limit) return over(total)
+  }
+  const units = await unitsFiles(results, context.store)
+  total += units.reduce((sum, file) => sum + file.data.length, 0)
+  if (total > limit) return over(total)
+  return [...[...data].map(([path, bytes]) => ({ path, data: bytes })), ...units]
 }
 
 /** Keeps the candidate table as a run artifact. The same candidates give the same ID. `label` is the step that made the table. */

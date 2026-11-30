@@ -77,8 +77,8 @@ export function sweepConfig(options: { targets?: number; holdout?: boolean; fetc
  * The sweep commands: sweep-plan gives the targets field-000 to field-<N - 1>, and one unit u-<target> for each target.
  * sweep-fetch gets the archive page of its target through AGENT_FACTORY_EGRESS and writes data/<target>.txt.
  * sweep-unit checks its data file and that the holdout file is absent, writes candidate.txt and prints tls_passes 1.
- * sweep-merge exits with code 2 when the data file of a done unit is absent, else it gives one candidate for each done
- * unit, in the order of units.json.
+ * sweep-merge exits with code 2 when a done unit has no data file. Else it gives one candidate for each done unit, in
+ * the order of units.json.
  */
 export const runScript = `import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'

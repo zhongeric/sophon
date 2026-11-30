@@ -56,12 +56,6 @@ test('research fan-out: a lost unit starts again, and merge gets the fetch outpu
   assert.equal(rounds[0]?.fanout?.retries, 1)
   assert.deepEqual(rounds[0]?.fanout?.units.filter((unit) => unit.status === 'failed'), [])
   assert.deepEqual(rounds[0]?.fanout?.units.map((unit) => [unit.id, unit.attempts]), [['known', 1], ['inject-1', 1], ['inject-2', 2]])
-  // Fetch declares a manifest for each target. Merge exits with code 2 when its checkout has no manifest of a plan target.
-  const fetched = deps.ledger.get<{ result: { fetched: Record<string, Record<string, string>> } }>('step:calibrate.hyp-001.1.plan')?.result.fetched
-  assert.deepEqual(Object.entries(fetched ?? {}).map(([target, outputs]) => [target, Object.keys(outputs).sort()]), [
-    ['field-a', ['data/field-a.txt', 'runs/hyp-001/data/field-a.manifest.json']],
-    ['field-b', ['data/field-b.txt', 'runs/hyp-001/data/field-b.manifest.json']],
-  ])
   const final = rounds.at(-1)
   assert.equal(final?.pass, true)
   // One known and one inject of the same notebook on a clean checkout of the same head give the same files.

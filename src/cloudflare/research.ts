@@ -109,6 +109,8 @@ export class ResearchRuns extends Runs<ResearchRequest> {
       guides: await bundledGuides(),
       ledger,
       log,
+      // The 128 MB Worker holds the inputs, their tar and the stdin of the box at the same time.
+      mergeLimit: 32 * 1024 * 1024,
       module,
       prices: parsePrices(this.env.MODEL_PRICES),
       pulls: githubPulls(gh, owner, repo, input.baseRef),

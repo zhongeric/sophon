@@ -53,8 +53,6 @@ export type SweepMergeRun = CommandRun<'merge', Candidates>
  * The manifest of the units directory that merge reads in place of {units}:
  * - `<units>/<unit id>/<output path>`: each output file of each done unit.
  * - `<units>/units.json`: this manifest, with each unit of the plan. `reason` tells why a failed unit failed.
- *
- * The checkout of merge also has each output file of each done fetch at its path.
  */
 export type UnitsManifest = { units: { id: string; status: 'done' | 'failed'; attempts: number; reason?: string }[] }
 

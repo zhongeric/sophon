@@ -221,6 +221,37 @@ test('sweep: merge gets the fetch outputs in target order, then the units direct
   ])
 })
 
+test('sweep: local merge inputs above 32 MiB pass without a platform limit', async () => {
+  const size = 6 * 1024 * 1024
+  const { boxes } = fakeBoxes({}, () => 'x'.repeat(size))
+  const plan = { targets: threeTargets, units: threeTargets.map((target) => unitOf('u-' + target, [target])) }
+  const { sweep, merges } = context(plan, boxes)
+  const cleanBox = sweep.cleanBox
+  let mergeBytes = 0
+  sweep.cleanBox = async (key, files) => {
+    if (key.endsWith('.merge')) mergeBytes = (files ?? []).reduce((sum, file) => sum + file.data.length, 0)
+    return cleanBox(key, files)
+  }
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, '')
+  assert.ok(result.table)
+  assert.ok(mergeBytes > 32 * 1024 * 1024)
+  assert.equal(merges.length, 1)
+  assert.deepEqual(merges[0]?.units, threeTargets.map((target) => 'u-' + target))
+})
+
+test('sweep: merge inputs over the limit fail the sweep before the merge box', async () => {
+  const { boxes } = fakeBoxes()
+  const plan = { targets: threeTargets, units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b']), unitOf('u-c', ['field-c'])] }
+  const { sweep, merges } = context(plan, boxes)
+  // Each data file has 15 bytes, so the third target puts the total over 30.
+  sweep.mergeLimit = 30
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, 'sweep merge: the merge inputs are over the limit of 30 bytes, with 45 bytes or more')
+  assert.equal(result.table, null)
+  assert.deepEqual(merges, [])
+})
+
 test('sweep: two targets with the same data give one object in the data store', async () => {
   const { boxes } = fakeBoxes({}, () => 'the same page')
   const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
