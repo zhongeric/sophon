@@ -1,7 +1,8 @@
 import type { Contracts } from 'nanocode-ts'
 import { StopError } from './stop.ts'
 
-export type Provider = Contracts.ModelProvider
+/** The providers that the host signs. nanocode-ts also has `antigravity` (Gemini), and no allowed model uses it. */
+export type Provider = Exclude<Contracts.ModelProvider, 'antigravity'>
 
 /** How the host signs one provider's model requests. The SDK never sees the secret. */
 export type Credential = {
@@ -35,12 +36,14 @@ export function apiKeyCredential(provider: Provider, key: string | undefined, en
 export function dispatcher(credentials: Credentials, fallback: Provider): Contracts.RuntimeOptions['dispatch'] {
   return async (request, signal) => {
     const provider = request.provider ?? fallback
-    const credential = credentials[provider]
+    const credential = provider === 'antigravity' ? undefined : credentials[provider]
     if (!credential) throw new MissingCredentialError(`no credential for ${provider}`)
     if (new URL(request.endpoint).origin !== new URL(credential.endpoint).origin)
       throw new Error(`refusing to sign a ${provider} request to ${request.endpoint}`)
     return fetch(request.endpoint, {
-      body: request.body as Uint8Array<ArrayBuffer>,
+      // The SDK can give the body as a stream. Node's fetch refuses a stream body without duplex: 'half', which the
+      // Worker types do not have, so the dispatch reads the body first.
+      body: request.body instanceof Uint8Array ? (request.body as Uint8Array<ArrayBuffer>) : await new Response(request.body).arrayBuffer(),
       headers: mergeHeaders(request.headers, credential.headers()),
       method: request.method,
       // The SDK fails a 3xx answer itself. Workers do not implement redirect: 'error'.

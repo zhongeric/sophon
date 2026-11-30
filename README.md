@@ -53,7 +53,7 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 | Agents stay in their workspace | An in-process shell, with no network, a hidden `.git`, and no writes through a symlink. |
 | Checks stay strong | Agents cannot write `.agent-factory.json`, protected paths or `.github/`. Check commands come from the config. |
 | A PR cannot change its own rules | On Cloudflare, the config comes from the base branch. |
-| Allowed models | Fable 5.2, Opus 5.5 and Sol, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
+| Allowed models | Opus 5.5, Opus 5.6, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
 | Keys stay in the host | A key goes only to its own provider. Check commands get an allowlisted environment. |
 
 Checks run the repository's code, as CI does. For unattended local runs, use a machine that holds only what the run

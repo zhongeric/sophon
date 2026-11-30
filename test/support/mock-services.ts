@@ -405,7 +405,7 @@ export async function mockServices(
     try {
       if (route === 'POST /v1/messages' || route === 'POST /v1/responses') {
         const reply = await dispatch(
-          { body: new Uint8Array(body), endpoint: url.href, headers: [], method: 'POST', origin: null, provider: route.endsWith('messages') ? 'claude' : 'codex', subagent: null },
+          { body: new Uint8Array(body), endpoint: url.href, headers: [], length: body.length, method: 'POST', origin: null, provider: route.endsWith('messages') ? 'claude' : 'codex', subagent: null },
           new AbortController().signal,
           {} as never,
         )
