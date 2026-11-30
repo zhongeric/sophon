@@ -145,7 +145,7 @@ else console.log(JSON.stringify({ outputs: { ...output('known'), ...output('inje
 
 export const prices: Prices = {
   'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
-  'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
+  'gpt-6.2-astra': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
 /**
