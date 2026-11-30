@@ -55,7 +55,7 @@ before(async () => {
       GITHUB_TOKEN: 'github-token',
       GITHUB_WEBHOOK_SECRET: secret,
       MACHINE_URL: `${mock.url}/machine`,
-      MODEL_PRICES: JSON.stringify({ 'claude-opus-5-5': free, 'gpt-6.1-sol': free }),
+      MODEL_PRICES: JSON.stringify({ 'claude-opus-5-5': free, 'gpt-6.2-sol': free }),
       OPENAI_API_KEY: 'openai-key',
       OPENAI_URL: `${mock.url}/v1`,
       PAUSE_POLL_SECONDS: '2',

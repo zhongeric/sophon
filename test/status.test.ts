@@ -37,7 +37,7 @@ const fakeComments = () => {
       }
       edits.push({ body, id })
     },
-    list: async () => [],
+    list: async () => posts.map(({ body, id }) => ({ author: 'factory[bot]', body, createdAt: '2026-11-22T10:00:00Z', id, url: `https://github.com/acme/app/issues/5#issuecomment-${id}` })),
   }
   return { comments, edits, faults, posts }
 }
@@ -133,6 +133,27 @@ test('a failed first post tries again at the next change, and never posts a seco
   await run.status.settle()
   assert.equal(run.posts.length, 1)
   assert.deepEqual(run.edits.map((edit) => edit.id), [1])
+})
+
+test('a reset between the post and the put of its ID finds the status comment, and posts no second one (D21)', async () => {
+  const run = setup()
+  // The isolate dies at the put of the ID, after GitHub has the comment.
+  const dying: Ledger = {
+    get: (key) => run.ledger.get(key),
+    put(key, value) {
+      if (key === statusKeys.comment) throw new Error('the isolate of this object died')
+      run.ledger.put(key, value)
+    },
+  }
+  await runStatus({ comments: run.comments, header, ledger: dying, log: () => {}, quiet: false }).update({ state: 'running' })
+  assert.equal(run.posts.length, 1)
+  assert.equal(run.map.get(statusKeys.comment), undefined)
+  // The next instance reads the same ledger.
+  await runStatus({ comments: run.comments, header, ledger: run.ledger, log: () => {}, quiet: false }).update({ cause: 'waiting for your answers', state: 'paused' })
+  assert.equal(run.posts.length, 1)
+  assert.deepEqual(run.map.get(statusKeys.comment), { id: 1, url: 'https://github.com/acme/app/issues/5#issuecomment-1' })
+  assert.deepEqual(run.edits.map((edit) => edit.id), [1])
+  assert.match(run.edits[0]!.body, /^- State: paused: waiting for your answers/)
 })
 
 test('a run from before the status comment, with posted:announced and no ID, posts a status comment', async () => {

@@ -17,6 +17,8 @@ export const statusKeys = {
   view: 'status:view',
   /** The URL of the new comment with the result summary, for a result that needs the user. */
   summary: 'status:summary',
+  /** True from the start of the first post. Without `comment`, GitHub can have the status comment all the same. */
+  posting: 'status:posting',
 } as const
 
 export type StatusState = 'running' | 'paused' | 'waiting' | 'error' | 'passed' | 'failed'
@@ -129,8 +131,18 @@ export function runStatus(options: {
     ledger.put(statusKeys.view, { ...kept, ...change })
   }
   const post = async (body: string) => {
+    ledger.put(statusKeys.posting, true)
     const { id, url } = await comments.post(body)
     ledger.put(statusKeys.comment, { id, url })
+  }
+  /**
+   * The status comment that GitHub has and the ledger does not: a reset came between its post and the put of its ID.
+   * The next call edits it, so the run keeps one status comment (D21).
+   */
+  const lost = async () => {
+    if (ledger.get(statusKeys.posting) !== true) return undefined
+    const found = (await comments.list()).filter((comment) => comment.body.startsWith('- State: ') && comment.body.includes(options.header)).at(-1)
+    return found && { id: found.id, url: found.url }
   }
   /** Gives the view to GitHub. True when GitHub has the body. */
   const sync = async (): Promise<boolean> => {
@@ -138,10 +150,12 @@ export function runStatus(options: {
     const posted = ledger.get<{ id: number; url: string }>(statusKeys.comment)
     if (posted && ledger.get(statusKeys.body) === body) return true
     try {
-      if (!posted) await post(body)
+      const known = posted ?? (await lost())
+      if (!known) await post(body)
       else
         try {
-          await comments.edit(posted.id, body)
+          if (!posted) ledger.put(statusKeys.comment, known)
+          await comments.edit(known.id, body)
         } catch (error) {
           if (!notFound(error)) throw error
           await post(body)

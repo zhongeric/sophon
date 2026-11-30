@@ -55,7 +55,7 @@ test('develop: a resume fills a missing step1.cleanup model and keeps the record
 })
 
 test('developModels: drops a stale intake override and keeps spec, planner and builder', () => {
-  const builder = { provider: 'codex', model: 'gpt-6.1-sol' } as const
+  const builder = { provider: 'codex', model: 'gpt-6.2-sol' } as const
   const stale = { builder, intake: { provider: 'claude', model: 'not-allowed' } } as Partial<DevelopModels>
   assert.deepEqual(developModels(stale), { ...defaultDevelopModels, builder })
 })
@@ -65,7 +65,7 @@ test('develop: intake, plan, parallel builders on their own branches, draft PR, 
   const turns: Turn[] = []
   const { channel, posted } = memoryChannel()
   const github = fakePulls([false, true])
-  const prices = { 'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 }, 'gpt-6.1-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 } }
+  const prices = { 'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 }, 'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 } }
   const result = await runDevelop(repo, runsDir(), { channel, dispatch: scriptedDispatch(probeNetwork(developScript(), 'builder'), turns), prices, pulls: github.pulls, runId: 'dev' })
 
   assert.equal(result.status, 'ready', result.report)
@@ -1294,7 +1294,7 @@ test('develop: a branch that exists only on origin gets a new suffix', { timeout
 
 const budgetPrices = {
   'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
-  'gpt-6.1-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
+  'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
 /** A review pass that the test gives: it spends `usd` and stops at its budget when `stopped`. */
@@ -1467,12 +1467,12 @@ test('develop: a hotfix run raises the budget at twice the budget with a notice,
   assert.match(result.report, /^Budget: \$20\d\.\d{2}\. Spent: \$15\d\.\d{2}\.$/m)
 })
 
-test('develop: a budget with a configured model without a price stops the run before any work', { timeout: 120_000 }, async () => {
+test('develop: a budget with a configured model without its own price and without the default price stops the run before any work', { timeout: 120_000 }, async () => {
   const { repo } = developRepo()
   const requests: ReviewRequest[] = []
   await assert.rejects(
-    runBudget(repo, runsDir(), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'claude-opus-5-5': budgetPrices['claude-opus-5-5'] } }),
-    (error: unknown) => error instanceof StopError && /no price for: gpt-6\.1-sol$/.test(error.message),
+    runBudget(repo, runsDir(), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'gpt-6.2-sol': budgetPrices['gpt-6.2-sol'] } }),
+    (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(requests.length, 0)
 })
@@ -1483,7 +1483,7 @@ test('develop: $0.20 of development and $0.70 of review post the notice and paus
   const runId = 'budget-round-off'
   const path = join(dir, runId, 'state.json')
   const free = { input: 0, cached_input: 0, cache_write: 0, output: 0 }
-  const prices = { 'claude-opus-5-5': free, 'gpt-6.1-sol': free, prior: { ...free, input: 200_000 } }
+  const prices = { 'claude-opus-5-5': free, 'gpt-6.2-sol': free, prior: { ...free, input: 200_000 } }
   // Record $0.20 of prior development spend. New scripted calls have zero prices.
   recordUsage(fileLedger(path), 'prior', 'prior', [{
     seq: 0,

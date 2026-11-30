@@ -100,6 +100,16 @@ test('checkPriced names each model without a price one time', () => {
   assert.throws(() => checkPriced(['m1', 'm2', 'm3', 'm2'], { m1: price }), (error) => error instanceof StopError && /no price for: m2, m3$/.test(error.message))
 })
 
+test('a model without its own price costs as claude-opus-5-5, and a budget stops only when that price is missing too', () => {
+  const ledger = memoryLedger()
+  recordUsage(ledger, 'a', 'gpt-6.2-sol', [call('r1', 1, { input_tokens: 1000, output_tokens: 100 })])
+  const prices: Prices = { 'claude-opus-5-5': price }
+  checkPriced(['claude-opus-5-5', 'gpt-6.2-sol'], prices)
+  assert.throws(() => checkPriced(['gpt-6.2-sol'], { m1: price }), (error) => error instanceof StopError && /no price for: gpt-6\.2-sol$/.test(error.message))
+  assert.deepEqual(spendOf(ledger, prices), { usd: costOf(usageOf(ledger).total, price), unpriced: [] })
+  assert.match(usageSection(usageOf(ledger).agents, prices).join('\n'), /\| a \| gpt-6\.2-sol \| 1000 \| 0 \| 0 \| 100 \| \$0\.0045 \(price of claude-opus-5-5\) \|/)
+})
+
 test('costOf bills the input without the cached and cache-write tokens at the input price', () => {
   const usd = costOf({ input: 1000, cached: 300, cache_write: 100, output: 50 }, price)
   assert.ok(Math.abs(usd - (600 * 3 + 300 * 0.3 + 100 * 3.75 + 50 * 15) / 1e6) < 1e-15)

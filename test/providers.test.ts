@@ -10,6 +10,7 @@ const request = (endpoint: string, headers: [string, string][] = []) => ({
   body: new Uint8Array(),
   endpoint,
   headers,
+  length: 0,
   method: 'POST',
   origin: null,
   provider: 'claude' as const,
@@ -48,6 +49,31 @@ test('dispatch signs only requests to the credential origin', async () => {
     assert.deepEqual(sent[0]?.headers, [['anthropic-beta', 'context-1,oauth'], ['x-api-key', 'k']])
     await assert.rejects(dispatch(request('https://evil.example.com/v1/messages'), new AbortController().signal, timing), /refusing to sign/)
     assert.equal(sent.length, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('dispatch sends a stream body as its bytes', async () => {
+  let sent: BodyInit | null | undefined
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    sent = init.body
+    return new Response('ok')
+  }) as typeof fetch
+  try {
+    const dispatch = dispatcher({ claude: { endpoint: 'https://api.anthropic.com/v1/messages', subscription: false, headers: () => [] } }, 'claude')
+    const bytes = new TextEncoder().encode('{"model":"claude-opus-5-5"}')
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 5))
+        controller.enqueue(bytes.subarray(5))
+        controller.close()
+      },
+    })
+    await dispatch({ ...request('https://api.anthropic.com/v1/messages'), body, length: bytes.length }, new AbortController().signal, {} as never)
+    assert.ok(sent instanceof ArrayBuffer)
+    assert.equal(new TextDecoder().decode(sent), '{"model":"claude-opus-5-5"}')
   } finally {
     globalThis.fetch = realFetch
   }

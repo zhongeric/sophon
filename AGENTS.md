@@ -19,10 +19,13 @@ own PRs, and its rules reviewer reads this file first.
   (G6). Do not change these IDs.
 - `docs/specs/research-workflow.md` is the design of the research workflow, with its decisions (RD1) and gaps (RG1).
   The same rule applies to its IDs.
+- `docs/specs/swarm-workflow.md` is the design of the swarm workflow, with its decisions (SD1) and gaps (SG1). The
+  same rule applies to its IDs.
 
 ## Design rules
 
-- The flow is code. The host decides what runs next, never an agent.
+- The flow is code. The host decides what runs next, never an agent. In a swarm run, each agent directs only its own
+  children, never its peers, with tools whose input the host checks (SD1).
 - When a program can check a rule, the host enforces it. Do not write it in a prompt. Guidelines carry only judgment.
 - Each agent gets one role, a new session, its own workspace, and a submit tool whose input the host checks.
 - Do not weaken a check, a test or a rail to make a change pass.

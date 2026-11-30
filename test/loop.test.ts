@@ -17,7 +17,7 @@ import { changedFiles, diff, touchedFiles } from '../src/node/git.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { nodeRun } from '../src/node/platform.ts'
 import { credentials, fixed, fixtureRepo, gitSource, lightFixed, loopInput, memoryChannel, module, runLoop, script, scriptFor, withoutKey } from './support/fixture.ts'
-import { probeNetwork, scriptedDispatch, webSearch, type Script, type Turn } from './support/scripted-model.ts'
+import { probeNetwork, requestBytes, scriptedDispatch, webSearch, type Script, type Turn } from './support/scripted-model.ts'
 
 const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
 
@@ -66,8 +66,8 @@ test('a change to an agent prompt takes the strict loop: it reviews, gates, patc
   const gateLog = readFileSync(join(result.dir, 'gate-log.txt'), 'utf8')
   assert.match(gateLog, /^TRIAGE path=full reason=not-docs-or-tests loop=strict files=agents\/math\.md,/)
   assert.match(result.report, /^- Triage: `TRIAGE path=full reason=not-docs-or-tests loop=strict /m)
-  assert.match(gateLog, /# Step 1 \| model_family=claude\+codex \| minimize=claude-opus-5-5 rules=gpt-6.1-sol bugs=claude-opus-5-5 anti-slop=claude-opus-5-5 patch=claude-opus-5-5 questions=claude-opus-5-5\n/)
-  assert.match(gateLog, /# Step 2 \| model_family=codex\+claude \| late-minimize=gpt-6.1-sol late-rules=claude-opus-5-5/)
+  assert.match(gateLog, /# Step 1 \| model_family=claude\+codex \| minimize=claude-opus-5-5 rules=gpt-6.2-sol bugs=claude-opus-5-5 anti-slop=claude-opus-5-5 patch=claude-opus-5-5 questions=claude-opus-5-5\n/)
+  assert.match(gateLog, /# Step 2 \| model_family=codex\+claude \| late-minimize=gpt-6.2-sol late-rules=claude-opus-5-5/)
   assert.match(gateLog, /FINDING bugs-001 \| track=bugs \| severity=critical \| ACTION=keep/)
   assert.match(gateLog, /FINDING min-001 \| track=minimize \| severity=low \| ACTION=keep/)
   assert.match(result.report, /skipped: min-001 \(inlining adds nothing\)/)
@@ -111,9 +111,9 @@ test('a TypeScript change takes the standard loop: bugs, rules and cleanup, the 
 
   const gateLog = readFileSync(join(result.dir, 'gate-log.txt'), 'utf8')
   assert.match(gateLog, /^TRIAGE path=full reason=not-docs-or-tests loop=standard files=src\/math\.ts,test\/sub\.test\.ts profiles=docs\n/)
-  assert.match(gateLog, /# Step 1 \| model_family=codex\+claude \| rules=gpt-6.1-sol bugs=claude-opus-5-5 cleanup=claude-opus-5-5 patch=claude-opus-5-5 questions=claude-opus-5-5\n/)
+  assert.match(gateLog, /# Step 1 \| model_family=codex\+claude \| rules=gpt-6.2-sol bugs=claude-opus-5-5 cleanup=claude-opus-5-5 patch=claude-opus-5-5 questions=claude-opus-5-5\n/)
   assert.match(gateLog, /FINDING clean-001 \| track=cleanup \| severity=low \| ACTION=keep/)
-  assert.match(gateLog, /# Late bugs \| model_family=codex \| late-bugs=gpt-6.1-sol\n/)
+  assert.match(gateLog, /# Late bugs \| model_family=codex \| late-bugs=gpt-6.2-sol\n/)
   assert.doesNotMatch(gateLog, /# Step 2/)
 
   assert.match(result.report, /^- Triage: `TRIAGE path=full reason=not-docs-or-tests loop=standard files=src\/math\.ts,test\/sub\.test\.ts profiles=docs`$/m)
@@ -462,7 +462,7 @@ test('a failed delete is a note in the report, and the run still passes', async 
 /** USD per million tokens: each scripted model call (8 input and 4 output tokens) costs $0.012. */
 const testPrices = {
   'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
-  'gpt-6.1-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
+  'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
 test('at the cost budget, the run posts a notice; at twice the budget, it asks, and a stop ends the run without PASS', async () => {
@@ -505,12 +505,12 @@ test('at the cost budget, the run posts a notice; at twice the budget, it asks, 
   assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ stopped: boolean }>('result')?.stopped, true)
 })
 
-test('a budget with a configured model without a price stops the run before any work', async () => {
+test('a budget with a configured model without its own price and without the default price stops the run before any work', async () => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   await assert.rejects(
-    runLoop(repo, 'unpriced', runsDir(), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'claude-opus-5-5': testPrices['claude-opus-5-5'] } }),
-    (error: unknown) => error instanceof StopError && /no price for: gpt-6\.1-sol$/.test(error.message),
+    runLoop(repo, 'unpriced', runsDir(), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'gpt-6.2-sol': testPrices['gpt-6.2-sol'] } }),
+    (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(turns.length, 0)
 })
@@ -578,8 +578,10 @@ test('a planned stop in step 1 ends the call only after the questions agent sett
   const scripted = scriptedDispatch(scriptFor({ tests: false }), [])
   // The questions agent answers only after the reviewers finished.
   const dispatch: Contracts.RuntimeOptions['dispatch'] = async (request, signal, timing) => {
-    if (/Agent role: questions/.test(new TextDecoder().decode(request.body))) while (!reviewed()) await new Promise((resolve) => setTimeout(resolve, 10))
-    return scripted(request, signal, timing)
+    // A stream body can be read one time, so the scripted model gets the bytes.
+    const body = await requestBytes(request.body)
+    if (/Agent role: questions/.test(new TextDecoder().decode(body))) while (!reviewed()) await new Promise((resolve) => setTimeout(resolve, 10))
+    return scripted({ ...request, body }, signal, timing)
   }
   await assert.rejects(
     codeReviewLoop(input, { ...run, ledger, channel: memoryChannel().channel, credentials, dispatch, log: () => {}, module }),
@@ -683,7 +685,7 @@ test('a run that crashed right after a patch commit keeps that commit when it re
 test('the loop stops before any work when step 2 does not swap families', async () => {
   const repo = fixtureRepo()
   const input = await loopInput(repo, 'same-family')
-  input.models = { ...defaultModels, step2: { ...defaultModels.step2, 'late-rules': { provider: 'codex', model: 'gpt-6.1-sol' } } }
+  input.models = { ...defaultModels, step2: { ...defaultModels.step2, 'late-rules': { provider: 'codex', model: 'gpt-6.2-sol' } } }
   const turns: Turn[] = []
   await assert.rejects(runLoop(repo, 'same-family', runsDir(), { dispatch: scriptedDispatch(script, turns), input }), /step 2 late-rules and step 1 rules both use codex/)
   assert.equal(turns.length, 0)
@@ -758,7 +760,7 @@ test('ALLOWED_MODELS replaces the allowed list', async () => {
   const turns: Turn[] = []
   await assert.rejects(
     runLoop(repo, 'allowed-setting', runsDir(), { dispatch: scriptedDispatch(script, turns), input }),
-    /outside the allowed list \(claude-sonnet-5-5, claude-opus-5-5\): gpt-6\.1-sol$/,
+    /outside the allowed list \(claude-sonnet-5-5, claude-opus-5-5\): gpt-6\.2-sol$/,
   )
   assert.equal(turns.length, 0)
 })

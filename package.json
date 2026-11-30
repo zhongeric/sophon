@@ -16,7 +16,7 @@
     "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.ts"
   },
   "dependencies": {
-    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-6e2c6c2/nanocode-ts-6e2c6c2.tgz"
+    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-3e224bc/nanocode-ts-3e224bc.tgz"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261113.1",
