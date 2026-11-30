@@ -413,3 +413,16 @@ The directive is true only when the numbers show it. Each report gives these:
 | S2 | One object for each unit, summaries, messages, wake-ups, jobs that run to their end, and questions without duplicates. | 10^5 scripted units on Cloudflare and 10^6 on Node, with the same cost for each unit. 10^3 real units. |
 | S3 | Samples, interface versions, and nanocode hands for one turn. | The rewrite of one module with a differential oracle, delivered in PRs. |
 | S4 | The development workflow as a root plan of depth 1. The research fan-out as program units. No git trees in SQL and no D12 in any workflow. | The tests of all workflows pass on the engine. |
+
+### 16.1 The steps of S1
+
+S1 runs on Node first. Each step is a PR of its own.
+
+| Step | Scope |
+| --- | --- |
+| S1.1 | Overlays on a base tree (section 7), and a job pool of checkouts of the base on Node. |
+| S1.2 | The unit record, and the rails of section 5 as checks. |
+| S1.3 | Build units under the root plan: the union, the oracles, one PR for the run, and a CLI. |
+| S1.4 | Program units: the script, the shards, and the build units of the failed shards. |
+| S1.5 | Managers at depth 2: the direction tools, wake-ups, questions, and subagents in a unit. |
+| S1.6 | The measurements of section 13 in the report, and the real runs of the exit. |

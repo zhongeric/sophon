@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { FileSystem, MemoryFileSystem } from 'nanocode-ts/bash'
 
@@ -93,6 +93,9 @@ export function diskFileSystem(root: string, protect: (path: string) => boolean 
     },
     async rename(from, to) {
       await rename(await writable(from), await writable(to))
+    },
+    async chmod(path, mode) {
+      await chmod(await writable(path), mode)
     },
   }
 }
