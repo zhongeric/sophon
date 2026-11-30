@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
 import { allowFiles, createWorkspace, guard } from '../src/core/workspace.ts'
-import { applyOverlay, overlayFileSystem, unionOverlays, type Overlay } from '../src/core/overlay.ts'
+import { addedLines, applyOverlay, overlayDiff, overlayFileSystem, unionOverlays, type Overlay } from '../src/core/overlay.ts'
+import { profiles, staticFindings } from '../src/core/profiles.ts'
 import { memoryData } from './support/research.ts'
 
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
@@ -103,4 +104,44 @@ test('the union of sibling overlays names each path in two of them, and an overl
   assert.equal(text(await copy.read('/src/a.ts')), 'a2')
   assert.equal(text(await copy.read('/docs/guide.md')), 'guide')
   assert.equal(await copy.stat('/src/lib/b.ts'), null)
+})
+
+test('an overlay diff marks the lines that the overlay adds, and the static rules of a profile read it', async () => {
+  const base = MemoryFileSystem.create({ files: { '/src/A.sol': 'pragma solidity 0.8.28;\nimport {B} from "./B.sol";\ncontract A {}\n' } })
+  const store = memoryData()
+  const entry = async (value: string) => ({ blob: await store.put(bytes(value)), mode: 0o644, size: value.length })
+  const overlay: Overlay = {
+    'src/A.sol': await entry('contract A {}\npragma solidity 0.8.28;\nimport "./C.sol";\nimport {B} from "./B.sol";\n'),
+    'src/New.sol': await entry('pragma solidity ^0.8.0;\n'),
+    'src/Old.sol': null,
+  }
+  const diff = await overlayDiff(base, overlay, store)
+  assert.equal(
+    diff,
+    [
+      'diff --git a/src/A.sol b/src/A.sol',
+      '--- a/src/A.sol',
+      '+++ b/src/A.sol',
+      '@@ -1 +1,4 @@',
+      ' contract A {}',
+      ' pragma solidity 0.8.28;',
+      '+import "./C.sol";',
+      ' import {B} from "./B.sol";',
+      'diff --git a/src/New.sol b/src/New.sol',
+      '--- a/src/New.sol',
+      '+++ b/src/New.sol',
+      '@@ -1 +1,1 @@',
+      '+pragma solidity ^0.8.0;',
+      '',
+    ].join('\n'),
+  )
+  assert.deepEqual(addedLines(['a', 'b', 'a'], ['a', 'a', 'a', 'c']), [false, false, true, true])
+  const solidity = profiles.filter((profile) => profile.id === 'solidity')
+  assert.deepEqual(
+    staticFindings(diff, ['src/A.sol', 'src/New.sol'], solidity).map((finding) => [finding.location, finding.title]),
+    [
+      ['src/A.sol:3', 'Use a named import'],
+      ['src/New.sol:1', 'Pin the pragma to the version in foundry.toml'],
+    ],
+  )
 })

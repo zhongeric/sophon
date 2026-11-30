@@ -205,3 +205,36 @@ export async function applyOverlay(target: FileSystem.FileSystem, overlay: Overl
     if (entry.mode & 0o111) await target.chmod?.(absolute(path), entry.mode)
   }
 }
+
+/** True for each line of `after` that `before` does not hold: a new file holds an added line more times than the old file. */
+export function addedLines(before: string[], after: string[]): boolean[] {
+  const left = new Map<string, number>()
+  for (const line of before) left.set(line, (left.get(line) ?? 0) + 1)
+  return after.map((line) => {
+    const count = left.get(line) ?? 0
+    if (count === 0) return true
+    left.set(line, count - 1)
+    return false
+  })
+}
+
+/**
+ * The changes of an overlay to the files of `base`, as a diff that staticFindings reads: one hunk with each line of
+ * each written file. A moved line is not added. Removed files and files with a NUL byte give no lines.
+ */
+export async function overlayDiff(base: FileSystem.FileSystem, overlay: Overlay, store: DataStore): Promise<string> {
+  const decoder = new TextDecoder()
+  const sections: string[] = []
+  for (const [path, entry] of Object.entries(overlay).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!entry) continue
+    const bytes = await store.get(entry.blob)
+    if (!bytes || bytes.includes(0)) continue
+    const old = (await base.stat(absolute(path)))?.kind === 'file' ? decoder.decode(await base.read(absolute(path))) : ''
+    const lines = (text: string) => (text === '' ? [] : text.replace(/\n$/, '').split('\n'))
+    const after = lines(decoder.decode(bytes))
+    const added = addedLines(lines(old), after)
+    sections.push(`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,${after.length} @@\n${after.map((line, index) => (added[index] ? '+' : ' ') + line).join('\n')}\n`)
+  }
+  return sections.join('')
+}
+

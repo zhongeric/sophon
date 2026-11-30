@@ -10,9 +10,10 @@ import type { Credentials } from '../providers.ts'
 import { asker, type Channel } from '../questions.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
-import { BudgetStop, budgetGate, checkPriced, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
+import { subagentKey, type SubagentRecord } from '../subagents.ts'
+import { BudgetStop, budgetGate, checkPriced, costOf, formatUsd, priceOf, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
-import { limiter, overlayState, programRun, rootId, treeOf, unionOf, unitTree, type SwarmContext, type UnitRecord, type UnitReport } from './swarm-units.ts'
+import { limiter, overlayState, programRun, rootId, treeOf, unionOf, unitRecord, unitTree, type SwarmContext, type UnitRecord, type UnitReport } from './swarm-units.ts'
 
 /** The model of the root session. Each other unit names its own model. */
 export type SwarmModels = { root: ModelChoice }
@@ -65,6 +66,8 @@ export type SwarmDeps = {
   clock?: Clock
   /** The least time between two turns of a manager for the reports of its children. Default: 60 s (section 4.3). */
   wakeMs?: number
+  /** The rows of the ledger log and the bytes of the run state and the blobs, for the control cost of section 13. */
+  storage?(): { rows: number; bytes: number }
   log(line: string): void
 }
 
@@ -96,6 +99,7 @@ export async function swarm(input: SwarmInput, deps: SwarmDeps): Promise<SwarmRe
     input,
     deps,
     host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock },
+    profiles: active,
     stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
     rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: isStrictPath },
     slots: limiter(input.parallel ?? defaultParallel),
@@ -108,7 +112,7 @@ export async function swarm(input: SwarmInput, deps: SwarmDeps): Promise<SwarmRe
   let pr: { number: number; url: string } | null = null
   const finish = (status: SwarmStatus, note: string): SwarmResult => {
     const limit = gate.limit()
-    const text = renderReport(input, ledger, { status, note, pr }, prices, limit === undefined ? undefined : { limit, spent: gate.spent() })
+    const text = renderReport(input, ledger, { status, note, pr }, prices, limit === undefined ? undefined : { limit, spent: gate.spent() }, deps.storage?.())
     deps.files.write('report.md', text)
     return { status, pr, report: text }
   }
@@ -178,7 +182,83 @@ function prBody(input: SwarmInput, ledger: Ledger, end: UnitReport): string {
   ].join('\n')
 }
 
-function renderReport(input: SwarmInput, ledger: Ledger, result: { status: SwarmStatus; note: string; pr: { url: string } | null }, prices: Prices, budget: { limit: number; spent: number } | undefined): string {
+/** The median of a list of numbers, or undefined for an empty list. */
+function median(values: number[]): number | undefined {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length === 0 ? undefined : sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2
+}
+
+/**
+ * The measurements of section 13 that a run on Node can give, and a line for each that waits for a later phase. The
+ * spend of a unit is the spend of its agent, with its subagents. The spend of a subtree adds the units under it.
+ */
+function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, storage: { rows: number; bytes: number } | undefined): string[] {
+  const spend = new Map<string, number>()
+  for (const row of usageOf(ledger).agents) {
+    const price = priceOf(prices, row.model)
+    if (price) spend.set(row.step, (spend.get(row.step) ?? 0) + costOf(row.tokens, price))
+  }
+  const usd = (value: number | undefined) => (value === undefined ? 'no price' : formatUsd(value))
+  const perThousand = (count: number) => Math.round((count / units.length) * 1000)
+  const builds = units.filter((record) => record.unit.kind === 'build')
+  const managers = units.filter((record) => record.unit.kind !== 'build')
+  const models = [...new Set(builds.map((record) => record.unit.model))].sort()
+  const first = models.map((model) => {
+    const own = builds.filter((record) => record.unit.model === model)
+    return `${model}: ${own.filter((record) => record.reports[0]?.status === 'done').length} of ${own.length}`
+  })
+  const programs = units.filter((record) => record.unit.kind === 'program')
+  const shards = programs.map((record) => {
+    const run = programRun(ledger, record.unit.id)
+    return `${record.unit.id}: ${run?.shards.filter((shard) => shard.status === 'failed').length ?? 0} of ${run?.shards.length ?? 0}`
+  })
+  const directed = managers.map((record) => {
+    const replaced = record.children.filter((child) => unitRecord(ledger, child)?.ended === 'replaced').length
+    return `${record.unit.id}: ${record.refused}, ${record.starts}, ${replaced}, ${record.turns.length}`
+  })
+  const root = units[0]!
+  const reports = Object.values(root.delivered).reduce((sum, count) => sum + count, 0)
+  const questions = ledger.get<unknown[]>('user-questions')?.length ?? 0
+  const subagents = (record: UnitRecord) =>
+    Object.values(ledger.get<SubagentRecord>(subagentKey(record.unit.id))?.turns ?? {}).reduce((sum, counts) => sum + counts.started.length, 0)
+  const subtree = (record: UnitRecord) => units.filter((each) => each.unit.id === record.unit.id || each.unit.id.startsWith(`${record.unit.id}.`))
+  const subtreeSpend = (record: UnitRecord) => subtree(record).reduce((sum, each) => sum + (spend.get(each.unit.id) ?? 0), 0)
+  const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`
+  return [
+    '',
+    '## Measurements',
+    '',
+    '| Measure | Value |',
+    '| --- | --- |',
+    `| Units | ${units.length}: ${(['plan', 'program', 'build'] as const).map((kind) => `${units.filter((record) => record.unit.kind === kind).length} ${kind}`).join(', ')} |`,
+    `| Control: ledger rows and storage for each unit | ${storage ? `${Math.round(storage.rows / units.length)} rows, ${kb(storage.bytes / units.length)}` : 'not measured on this platform'} |`,
+    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => spend.get(record.unit.id) ?? [])))} |`,
+    `| Build units done in their first report, by model | ${first.join('; ') || 'none'} |`,
+    `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
+    `| Refused done reports, starts, replaced units and turns of each manager | ${directed.join('; ')} |`,
+    `| Reports to the root agent, for each 1,000 units | ${perThousand(reports)} |`,
+    `| User questions, for each 1,000 units | ${perThousand(questions)} |`,
+    `| Subagents of each manager | ${managers.map((record) => `${record.unit.id}: ${subagents(record)}`).join('; ')} |`,
+    '| Jobs that the pool answers from its results | Not measured: the pool keeps no results in S1 |',
+    '| Findings in samples, for each 100 build units | Not measured: samples come in S3 |',
+    '| Scheduler time for each unit, from 10^3 to 10^6 units | Not measured: S2 |',
+    '',
+    '| Subtree | Units | Spend |',
+    '| --- | ---: | ---: |',
+    `| r (its own agent) | 1 | ${usd(spend.get(rootId))} |`,
+    ...root.children.map((id) => unitRecord(ledger, id)!).map((record) => `| ${record.unit.id} | ${subtree(record).length} | ${formatUsd(subtreeSpend(record))} |`),
+  ]
+}
+
+function renderReport(
+  input: SwarmInput,
+  ledger: Ledger,
+  result: { status: SwarmStatus; note: string; pr: { url: string } | null },
+  prices: Prices,
+  budget: { limit: number; spent: number } | undefined,
+  storage: { rows: number; bytes: number } | undefined,
+): string {
   const units = treeOf(ledger)
   const root = units[0]
   const end = root?.reports.at(-1)
@@ -198,6 +278,7 @@ function renderReport(input: SwarmInput, ledger: Ledger, result: { status: Swarm
           '',
           ...unitRows(ledger, units),
           ...programRows(ledger, units),
+          ...measurements(ledger, units, prices, storage),
         ]
       : []),
     '',

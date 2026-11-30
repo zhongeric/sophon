@@ -150,6 +150,15 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   assert.match(root.turns[1]!.prompt, /^- r\.2 \(build, gpt-6\.2-sol, src\/mul\.ts\): done\. wrote mul$/m)
   assert.match(result.report, /^\| r\.1 \| build \| claude-opus-5-5 \| src\/sub\.ts \| done: wrote sub \| 1 \| 1 \|$/m)
   assert.match(result.report, /^\| r \| plan \| claude-opus-5-5 \| all \| done: Adds sub and mul\. \| 2 \| 4 \|$/m)
+  for (const row of [
+    /^\| Units \| 3: 1 plan, 0 program, 2 build \|$/m,
+    /^\| Control: ledger rows and storage for each unit \| \d+ rows, \d+ KB \|$/m,
+    /^\| Build units done in their first report, by model \| claude-opus-5-5: 1 of 1; gpt-6\.2-sol: 1 of 1 \|$/m,
+    /^\| Refused done reports, starts, replaced units and turns of each manager \| r: 0, 1, 0, 2 \|$/m,
+    /^\| Reports to the root agent, for each 1,000 units \| 667 \|$/m,
+    /^\| r\.2 \| 1 \| \$0\.0000 \|$/m,
+  ])
+    assert.match(result.report, row)
   // The run of a ledger that finished ends again without a model turn.
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
@@ -216,6 +225,34 @@ test('the host refuses the done report of the root while its union fails the roo
   assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r'), /DONE REFUSED Error: the oracle fails[^]*test\/ops\.test\.ts/)
   assert.equal(run.show('src/ops.ts'), sources.ops)
   assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/ops\.ts \| done: wrote ops \| 1 \| 1 \|$/m)
+})
+
+test('a done report passes the static rules of the profiles on the changes of its unit', async () => {
+  const run = await runSwarm((view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+        return { text: 'ok' }
+      }
+      return step === 1 ? rootStart(plan({ units: [{ ...unitOf('sub'), scope: ['src/sub.ts', 'src/sub.log'] }, unitOf('mul')] }), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+    }
+    if (id === 'r.1' && turn.output === null)
+      return {
+        cell: [
+          ...write({ 'src/sub.ts': sources.sub!, 'src/sub.log': 'debug' }),
+          attempt('DONE', 'report', { status: 'done', summary: 'x' }),
+          "await tools.Bash({ command: 'rm /repo/src/sub.log' })",
+          done('wrote sub'),
+        ].join('\n'),
+      }
+    return builds(ops)(turn)
+  })
+  ready(run.result)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r.1'), /DONE REFUSED Error: the static rules of the repository refuse these lines:\nsrc\/sub\.log:1: Remove src\/sub\.log from the change/)
+  assert.equal(run.view.record('r.1')!.refused, 1)
+  assert.throws(() => run.show('src/sub.log'))
 })
 
 const userQuestion = { question: 'Keep the old export names?', why: 'The ask does not say.', options: ['Keep them', 'Rename them'], recommendation: 'Keep them', level: 'user', rule: 'scope' }

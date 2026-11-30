@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1.1 to S1.5 are built, on Node, without `interfaces` (S3). Section 16 is the build plan.
+Status: S1.1 to S1.6 are built, on Node, without `interfaces` (S3). The real runs of the S1 exit are next. Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -182,7 +182,7 @@ The host checks each rule. No rule is a prompt.
 | The oracle gives its `base` result on the base tree. Thus the host refuses a `fails` oracle that cannot fail | Each new unit, as jobs |
 | Each unit and each subagent uses a model of the allowed list (section 9.1) | Each new unit, and each model request |
 | At most 200 children for each plan unit, a depth of 5, and 100,000 shards for each program | Each new unit |
-| The static rules of the matched profiles pass on each overlay | Build submit |
+| The static rules of the matched profiles pass on each overlay | Each `done` report, on the changes that the unit made itself |
 | The strict review loop passes on the interfaces and the oracle files before the children start | Host step |
 | A build unit with a strict path (D20) gets the strict review loop on its overlay, not a sample | The union |
 | A manager answers each finding of a sample: fixed, with the change, or skipped, with the reason | `report` |
