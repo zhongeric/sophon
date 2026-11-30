@@ -239,7 +239,8 @@ export function parseIssue(text: string): number {
   return Number(text)
 }
 
-const overlap = (a: string[], b: string[]) => a.some((x) => b.some((y) => within(x, y) || within(y, x)))
+/** True when two scopes share a path: an entry of one is inside an entry of the other. */
+export const overlap = (a: string[], b: string[]) => a.some((x) => b.some((y) => within(x, y) || within(y, x)))
 
 /**
  * The order of the builds: each wave holds tasks whose dependencies finished in earlier waves, at most `limit`,

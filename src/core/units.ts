@@ -1,0 +1,167 @@
+import { quote, type Check, type RepoConfig } from './checks.ts'
+import { inScope, overlap } from './plan.ts'
+
+/** The kinds of unit (section 4.2 of the swarm spec). */
+export const unitKinds = ['plan', 'program', 'build'] as const
+export type UnitKind = (typeof unitKinds)[number]
+
+/**
+ * The check that decides whether a unit passes (section 4.1). Each command is a name that the host resolves from the
+ * base config: check:<name>, ci:<name>, or tests, which runs the tests command on `files`. The unit cannot write
+ * `files`. `base` is the result of the oracle on the base tree.
+ */
+export type Oracle = { commands: string[]; files: string[]; base: 'fails' | 'passes' }
+
+/** One part of the work of a swarm run. The host gives the ID: the ID of the parent, a dot, and a number. */
+export type Unit = { id: string; kind: UnitKind; task: string; scope: string[]; oracle: Oracle; model: string }
+
+/** A unit as an agent proposes it, without the ID. */
+export type UnitInput = Omit<Unit, 'id'>
+
+/** The limits of section 5. S1 runs a depth of at most 2: the root and its children. */
+export const unitLimits = { children: 200, depth: 2 }
+
+/**
+ * The unit that gets new children: its ID, its scope, its depth (the root is 0), the files that it froze for its
+ * children, and the scopes of the children that it has. The scope [''] is the whole repository, as for the root.
+ */
+export type Parent = { id: string; scope: string[]; depth: number; frozen: string[]; siblings: string[][] }
+
+/** What the rails read from the run. */
+export type UnitContext = {
+  config: RepoConfig
+  allowedModels: string[]
+  /** True for a path that agents cannot write. */
+  isProtected(path: string): boolean
+  /**
+   * True for a path of the strict loop (D20). In S1, such work stays in the development workflow: a scope cannot name
+   * such a path, and the workspace of a unit refuses each write to one.
+   */
+  isStrict(path: string): boolean
+}
+
+const strings = { type: 'array', items: { type: 'string' } }
+
+/** The JSON Schema of one unit in a submit tool. */
+export const unitInputSchema = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: [...unitKinds] },
+    task: { type: 'string', description: 'What the unit does, its constraints, and how it knows that it is done' },
+    scope: { ...strings, description: 'The files and directories that the unit may write, relative to the repository root' },
+    oracle: {
+      type: 'object',
+      properties: {
+        commands: { ...strings, description: 'check:<name> or ci:<name> of the repository config, or tests to run the tests command on files' },
+        files: { ...strings, description: 'The test files of the oracle, outside the scope of the unit' },
+        base: { type: 'string', enum: ['fails', 'passes'], description: 'The result of the oracle on the base tree, before the unit works' },
+      },
+      required: ['commands', 'files', 'base'],
+      additionalProperties: false,
+    },
+    model: { type: 'string', description: 'A model of the allowed list' },
+  },
+  required: ['kind', 'task', 'scope', 'oracle', 'model'],
+  additionalProperties: false,
+}
+
+const relativeError = (path: string) => /^\/|(^|\/)\.\.(\/|$)/.test(path)
+const contains = (scope: string[], path: string) => scope.includes('') || inScope(path, scope)
+
+/**
+ * The rails of section 5 that a program checks before a unit exists: the scope of each child is inside the scope of
+ * its parent, siblings do not share a path, a child cannot write the files that its parent froze or the files of its
+ * own oracle, each oracle command resolves from the base config, each model is allowed, and the limits hold. Throws
+ * one line for each problem, so that the agent can fix all of them in one turn.
+ */
+export function checkUnits(parent: Parent, input: unknown, context: UnitContext): Unit[] {
+  const units = (Array.isArray(input) ? input : []) as UnitInput[]
+  const problems: string[] = []
+  if (units.length === 0) problems.push('give at least one unit')
+  if (parent.siblings.length + units.length > unitLimits.children) problems.push(`a unit has at most ${unitLimits.children} children`)
+  const depth = parent.depth + 1
+  if (depth > unitLimits.depth) problems.push(`this unit is at the depth limit of ${unitLimits.depth}, so it cannot start units`)
+  const scopes = [...parent.siblings]
+  units.forEach((unit, index) => {
+    const name = `unit ${index + 1}`
+    const add = (problem: string) => problems.push(`${name}: ${problem}`)
+    if (!unitKinds.includes(unit?.kind)) add(`kind must be one of ${unitKinds.join(', ')}`)
+    if (unit?.kind === 'plan' && depth >= unitLimits.depth) add(`a plan unit at depth ${depth} cannot have children, because the depth limit is ${unitLimits.depth}`)
+    if (typeof unit?.task !== 'string' || !unit.task.trim()) add('task is empty')
+    const scope: unknown[] = Array.isArray(unit?.scope) ? unit.scope : []
+    if (scope.length === 0 || !scope.every((entry) => typeof entry === 'string' && entry.trim())) add('scope needs at least one path')
+    for (const entry of scope.filter((item): item is string => typeof item === 'string' && item.trim() !== '')) {
+      if (relativeError(entry)) add(`"${entry}" must be relative to the repository root, without ..`)
+      else if (!contains(parent.scope, entry)) add(`"${entry}" is outside the scope of ${parent.id}`)
+      else if (context.isProtected(entry)) add(`"${entry}" is a protected path, and the host refuses each write to it`)
+      else if (context.isStrict(entry)) add(`"${entry}" is a path of the strict loop (D20), which stays in the development workflow in S1`)
+    }
+    const paths = scope.filter((item): item is string => typeof item === 'string')
+    for (const file of parent.frozen) if (inScope(file, paths)) add(`its scope holds ${file}, which ${parent.id} froze`)
+    if (paths.length > 0) {
+      if (scopes.some((other) => overlap(other, paths))) add('its scope shares a path with the scope of a sibling')
+      scopes.push(paths)
+    }
+    const oracle = unit?.oracle
+    const commands: unknown[] = Array.isArray(oracle?.commands) ? oracle.commands : []
+    const files: unknown[] = Array.isArray(oracle?.files) ? oracle.files : []
+    if (commands.length === 0) add('the oracle needs at least one command')
+    for (const command of commands) {
+      const problem = typeof command === 'string' ? unknownCommand(command, context.config, files.length) : 'an oracle command must be a string'
+      if (problem) add(problem)
+    }
+    for (const file of files) {
+      if (typeof file !== 'string' || relativeError(file)) add('each oracle file must be a path relative to the repository root, without ..')
+      else if (inScope(file, paths)) add(`the oracle file ${file} is in its own scope, and a unit never writes its own check`)
+    }
+    if (oracle?.base !== 'fails' && oracle?.base !== 'passes') add('oracle.base must be fails or passes')
+    if (!context.allowedModels.includes(unit?.model)) add(`the model ${String(unit?.model)} is not in the allowed list (${context.allowedModels.join(', ')})`)
+  })
+  if (problems.length > 0) throw new Error(problems.join('\n'))
+  return units.map((unit, index) => ({
+    id: `${parent.id}.${parent.siblings.length + index + 1}`,
+    kind: unit.kind,
+    task: unit.task,
+    scope: unit.scope,
+    oracle: { commands: unit.oracle.commands, files: unit.oracle.files, base: unit.oracle.base },
+    model: unit.model,
+  }))
+}
+
+/** Why an oracle command does not resolve from the base config, or null when it does. */
+function unknownCommand(command: string, config: RepoConfig, files: number): string | null {
+  if (command === 'tests') {
+    if (!config.tests) return 'the oracle command tests needs a tests command in the repository config'
+    return files === 0 ? 'the oracle command tests needs files' : null
+  }
+  const [kind, name = ''] = command.split(/:(.*)/s)
+  if (kind === 'check') return name in config.checks ? null : `the oracle command ${command} names no check of the repository config`
+  if (kind === 'ci') return config.ci && name in config.ci ? null : `the oracle command ${command} names no ci command of the repository config`
+  return `the oracle command ${command} must be check:<name>, ci:<name> or tests`
+}
+
+/**
+ * The command lines of an oracle. A command with {files} gets the changed files that its pattern matches, and does
+ * not run when none match. The tests command gets the oracle files.
+ */
+export function oracleCommands(oracle: Oracle, config: RepoConfig, changed: string[]): { name: string; command: string }[] {
+  const lines: { name: string; command: string }[] = []
+  const named = (name: string, check: Check | undefined) => {
+    if (check === undefined) throw new Error(`the oracle command ${name} does not resolve`)
+    const { command, files } = typeof check === 'string' ? { command: check, files: undefined } : check
+    if (!command.includes('{files}')) return lines.push({ name, command })
+    const matching = changed.filter((path) => (files ? new RegExp(files).test(path) : true))
+    if (matching.length > 0) lines.push({ name, command: command.replace('{files}', matching.map(quote).join(' ')) })
+  }
+  for (const entry of oracle.commands) {
+    if (entry === 'tests') {
+      const command = config.tests?.command ?? ''
+      if (command.includes('{tests}')) lines.push({ name: 'tests', command: command.replace('{tests}', oracle.files.map(quote).join(' ')) })
+      else for (const file of oracle.files) lines.push({ name: `test ${file}`, command: command.replace('{test}', quote(file)) })
+    } else {
+      const [kind, name = ''] = entry.split(/:(.*)/s)
+      named(entry, kind === 'check' ? config.checks[name] : config.ci?.[name])
+    }
+  }
+  return lines
+}
