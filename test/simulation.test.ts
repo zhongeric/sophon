@@ -8,7 +8,10 @@ import { failureMessage, kindOf, schedule, simulate, violations, type Trace } fr
  * The seeds that found a bug of the engine. They run each time, also when SIM_SEEDS is small. Add the seed of each
  * bug that the simulation finds, with the bug that it found.
  */
-const bugSeeds: number[] = []
+const bugSeeds: number[] = [
+  // A reset between the post of the status comment and the put of its ID posted a second status comment (D21).
+  27,
+]
 
 /** A positive integer from the environment, or the default when the variable is not set. */
 function positive<T extends number | undefined>(name: string, fallback: T): number | T {
