@@ -118,6 +118,7 @@ function context(plan: Plan, boxes: ScanBoxes) {
     commit: 'c0ffee',
     prereg: { hypothesis: 'hyp-001', path: 'prereg/hyp-001-v1.md', sha256: sha('prereg') },
     holdoutTargets: ['ngc-1234'],
+    holdoutFile: 'research/holdout.json',
     parallel: 2,
     cleanBox,
     files: async () => [{ path: 'nb.py', data: bytes('print(1)') }],
@@ -248,6 +249,17 @@ test('sweep: merge inputs over the limit fail the sweep before the merge box', a
   sweep.mergeLimit = 30
   const result = await runSweep(sweep)
   assert.equal(result.reason, 'sweep merge: the merge inputs are over the limit of 30 bytes, with 45 bytes or more')
+  assert.equal(result.table, null)
+  assert.deepEqual(merges, [])
+})
+
+test('sweep: a fetch output at the path of a commit file fails the sweep before the merge box, with the target and the path', async () => {
+  const { boxes } = fakeBoxes()
+  const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
+  const { sweep, merges } = context(plan, boxes)
+  sweep.files = async () => [{ path: 'nb.py', data: bytes('print(1)') }, { path: 'data/field-b.txt', data: bytes('old') }]
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, 'sweep merge: fetch field-b declares the output data/field-b.txt, but the merge checkout already has a file at that path')
   assert.equal(result.table, null)
   assert.deepEqual(merges, [])
 })

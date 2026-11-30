@@ -225,6 +225,19 @@ export async function fetchedFiles(fetched: Record<string, DomainOutputs>, artif
   return [...data].map(([path, bytes]) => ({ path, data: bytes }))
 }
 
+/**
+ * The reason to refuse the fetch outputs of merge, or null. A declared output path must not be a file of the merge
+ * checkout (`checkout`) or a path under the units directory, because the host writes the file over it without a sign.
+ */
+export function fetchCollision(fetched: Record<string, DomainOutputs>, checkout: Iterable<string>): string | null {
+  const paths = new Set(checkout)
+  for (const [target, outputs] of Object.entries(fetched))
+    for (const path of Object.keys(outputs).sort())
+      if (paths.has(path) || path === unitsDir || path.startsWith(`${unitsDir}/`))
+        return `fetch ${target} declares the output ${path}, but the merge checkout already has a file at that path`
+  return null
+}
+
 /** The units.json of merge, also kept in the calibration round for the report. */
 export function unitsManifest(results: UnitResult[]): UnitsManifest {
   return { units: results.map((result) => ({ id: result.id, status: result.status, attempts: result.attempts, ...(result.reason !== undefined ? { reason: result.reason } : {}) })) }

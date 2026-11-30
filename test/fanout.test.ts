@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import {
   attemptLimit,
+  fetchCollision,
   fetchedFiles,
   holdoutRefusal,
   recordUnitResult,
@@ -491,4 +492,12 @@ test('fanout: merge gets the fetch outputs of each target at their paths, in tar
   ])
   assert.deepEqual(await fetchedFiles({}, artifacts), [])
   await assert.rejects(fetchedFiles({ a: { 'data/a.txt': 'f'.repeat(64) } }, artifacts), /the artifact f{64} of fetch a data\/a\.txt is missing/)
+})
+
+test('fanout: a fetch output at a path of the merge checkout or under the units directory is refused with the target and the path', () => {
+  const fetched = { a: { 'data/a.txt': 'x' }, b: { 'data/b.txt': 'y', 'run.py': 'z' } }
+  assert.equal(fetchCollision(fetched, ['run.py', 'prereg/p.md']), 'fetch b declares the output run.py, but the merge checkout already has a file at that path')
+  assert.equal(fetchCollision(fetched, ['data']), null)
+  assert.match(fetchCollision({ c: { '.agent-factory/units/units.json': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units\/units\.json,/)
+  assert.match(fetchCollision({ c: { '.agent-factory/units': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units,/)
 })

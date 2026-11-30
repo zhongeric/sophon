@@ -6,6 +6,7 @@ import type { BuildLog } from '../develop-steps.ts'
 import { checkEgress, type EgressHost } from '../egress.ts'
 import {
   defaultUnitParallel,
+  fetchCollision,
   fetchedFiles,
   runUnits,
   treeInputs,
@@ -969,6 +970,7 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
     commit: head,
     prereg: { hypothesis, path, sha256 },
     holdoutTargets: deps.domain.holdout.targets,
+    holdoutFile: deps.domain.config.holdout,
     parallel: input.parallel ?? defaultUnitParallel,
     mergeLimit: deps.mergeLimit,
     cleanBox: (key, files) => deps.cleanBox(head, key, files),
@@ -988,8 +990,8 @@ type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOu
 
 /**
  * Stage 6 of a fan-out config: plan and fetch on one clean checkout, the units on the scan boxes, then merge on a new
- * clean checkout with the fetch outputs at their paths and the units directory. A scan box never gets the holdout file
- * or a holdout target (RG1).
+ * clean checkout with the fetch outputs at their paths and the units directory. A fetch output at the path of a file of
+ * that checkout fails the round. A scan box never gets the holdout file or a holdout target (RG1).
  */
 async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string; round: number; head: string; threshold: number }): Promise<CalibrationRound> {
   const { deps, input } = stages
@@ -1022,9 +1024,9 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     return { plan, fetch, fetched, units, reason: '', tail: '' }
   })
   const fanout: FanOutRound = { plan: planned.plan, fetch: planned.fetch, units: [], retries: 0, conflicts: [] }
-  if (planned.reason) {
-    return { round, head, recall: null, threshold, known: [], inject: [], outputs: {}, reads: { known: null, inject: null }, pass: false, reason: planned.reason, tail: planned.tail, fanout }
-  }
+  const failed = (reason: string, tail: string): CalibrationRound =>
+    ({ round, head, recall: null, threshold, known: [], inject: [], outputs: {}, reads: { known: null, inject: null }, pass: false, reason, tail, fanout })
+  if (planned.reason) return failed(planned.reason, planned.tail)
   let commitFiles: Promise<InputFile[]> | undefined
   const files = () => (commitFiles ??= deps.branches.view(head).then((tree) => treeInputs(tree, [deps.domain.config.holdout])))
   const prereg = { hypothesis, path, sha256 }
@@ -1045,6 +1047,8 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   fanout.units = unitsManifest(results).units
   fanout.retries = results.reduce((sum, result) => sum + Math.max(0, result.attempts - 1), 0)
   fanout.conflicts = unitConflicts(ledger).filter((conflict) => keys.has(conflict.key))
+  const collision = fetchCollision(planned.fetched, [...(await files()).map((file) => file.path), deps.domain.config.holdout, path])
+  if (collision !== null) return failed(`merge: ${collision}`, '')
   const box = await deps.cleanBox(head, `${key}.merge`, [...(await fetchedFiles(planned.fetched, deps.egress.artifacts)), ...(await unitsFiles(results, deps.egress.artifacts))])
   const merged = await metered(deps, `${key}.merge`, box, () => runMerge(deps.config, box, path, unitsDir))
   const known = await keepOutputs(deps, box, merged.known, hypothesis, round)

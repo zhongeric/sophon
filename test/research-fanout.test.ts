@@ -16,7 +16,7 @@ import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
 const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-fanout-runs-'))
 const config = { checks: { smoke: 'true' }, research: fanOutConfig }
 
-type Round = { head: string; pass: boolean; outputs: Record<string, string>; fanout?: { retries: number; units: { id: string; status: string; attempts: number }[] } }
+type Round = { head: string; pass: boolean; reason?: string; outputs: Record<string, string>; fanout?: { retries: number; units: { id: string; status: string; attempts: number }[] } }
 
 /** The local scan boxes, but the first poll of the first attempt of inject-2 kills the job and tells that the box lost it. */
 function losing(local: ScanBoxes): ScanBoxes {
@@ -70,6 +70,18 @@ test('research fan-out: a lost unit starts again, and merge gets the fetch outpu
   assert.match(result.report, /\| calibrate\.hyp-001\.1\.merge \| local \|/)
   assert.match(result.report, /\| unit\.hyp-001\.1\.inject-2\.2 \| local \|/)
   assert.ok(notices.some((text) => /, has 3 units of 180 expected seconds\.$/.test(text)), notices.join('\n'))
+})
+
+test('research fan-out: a fetch output at the path of a commit file fails the round before merge, with the target and the path', { timeout: 300_000 }, async () => {
+  const collide = { ...fanOutConfig, commands: { ...fanOutConfig.commands, fetch: `${fanOutConfig.commands.fetch} collide` } }
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: collide } })
+  const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'f4'), { channel, dispatch: scriptedDispatch(researchScript(), []) })
+  assert.equal(result.status, 'blocked', result.report)
+  const rounds = calibrations(deps.ledger)
+  assert.equal(rounds[0]?.pass, false)
+  assert.equal(rounds[0]?.reason, 'merge: fetch field-a declares the output research/checklist.md, but the merge checkout already has a file at that path')
+  assert.doesNotMatch(result.report, /calibrate\.hyp-001\.1\.merge/)
 })
 
 test('research fan-out: a budget runs past intake and counts only the model cost, with no compute cost in the cap question or the notices', { timeout: 120_000 }, async () => {

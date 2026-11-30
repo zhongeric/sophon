@@ -70,7 +70,8 @@ export function sweepConfig(options: { targets?: number; holdout?: boolean; fetc
  * comma list. With OMIT_ANALYSIS, reproduce does not give the analysis output.
  *
  * The fan-out commands give the same known and inject files: plan gives the units known, inject-1 and inject-2 on the
- * targets field-a and field-b, fetch writes data/<target>.txt and runs/<id>/data/<target>.manifest.json, each unit checks
+ * targets field-a and field-b, fetch writes data/<target>.txt and runs/<id>/data/<target>.manifest.json (with the option
+ * collide, also research/checklist.md, a commit file), each unit checks
  * its data file and that the holdout file is absent, and writes a part of the rows. merge exits with code 2 when the
  * manifest of a plan target is absent, else it joins the parts into out/<id>/known.txt and inject.txt.
  *
@@ -107,7 +108,7 @@ const written = (path, text) => {
 console.log(command + ' of ' + id + ' in ' + process.cwd())
 const dataManifest = (target) => 'runs/' + id + '/data/' + target + '.manifest.json'
 if (command === 'plan') console.log(JSON.stringify({ targets, units }))
-else if (command === 'fetch') console.log(JSON.stringify({ outputs: { ...written('data/' + arg + '.txt', 'data of ' + arg), ...written(dataManifest(arg), JSON.stringify({ target: arg })) } }))
+else if (command === 'fetch') console.log(JSON.stringify({ outputs: { ...written('data/' + arg + '.txt', 'data of ' + arg), ...written(dataManifest(arg), JSON.stringify({ target: arg })), ...(option === 'collide' ? written('research/checklist.md', 'fetched') : {}) } }))
 else if (command === 'unit') {
   const unit = units.find((entry) => entry.id === arg)
   const target = unit.targets[0]

@@ -1,5 +1,6 @@
 import type { Machine, RepoConfig } from './checks.ts'
 import {
+  fetchCollision,
   fetchedFiles,
   holdoutRefusal,
   runSweepFetches,
@@ -34,6 +35,8 @@ export type SweepContext = {
   commit: string
   prereg: { hypothesis: string; path: string; sha256: string }
   holdoutTargets: string[]
+  /** The path of the holdout file. The merge checkout has it, but `files` does not. */
+  holdoutFile: string
   /** The size of the unit pool. */
   parallel: number
   /** The largest total size of the merge inputs in bytes. Without it, no limit applies. */
@@ -68,7 +71,8 @@ type Planned = { plan: string; command: string; targets: string[]; units: PlanUn
 /**
  * Stage 7 (section 2 of docs/specs/research-workflow.md). A scan box never gets the holdout file or a holdout target
  * (RG1). The trial count is the sum over done units of their target count and their tls_passes (RG5). Each fetch and
- * each unit is a ledger step. Merge gets the outputs of the done fetches at their paths, and the units directory.
+ * each unit is a ledger step. Merge gets the outputs of the done fetches at their paths, and the units directory. A fetch
+ * output at the path of a file of the merge checkout fails the sweep.
  */
 export async function runSweep(context: SweepContext): Promise<SweepResult> {
   const { ledger, config, prereg } = context
@@ -117,6 +121,8 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
 
   await context.check()
   const merged = await step(ledger, `${key}.merge`, async () => {
+    const collision = fetchCollision(fetched, [...(await context.files()).map((file) => file.path), context.holdoutFile, prereg.path])
+    if (collision !== null) return { table: null, reason: `sweep merge: ${collision}` }
     const files = await mergeFiles(context, fetched, results)
     if (typeof files === 'string') return { table: null, reason: `sweep merge: ${files}` }
     const box = await context.cleanBox(`${key}.merge`, files)
