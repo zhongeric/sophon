@@ -213,6 +213,18 @@ export function unitInputs(files: () => Promise<TreeInputFile[]>, fetched: Recor
   }
 }
 
+/**
+ * The data files of the fetches for merge: each output file of each target at its fetch path, in target order, then in
+ * path order. A path that two targets give occurs one time, with the bytes of the last target, as in unitInputs.
+ */
+export async function fetchedFiles(fetched: Record<string, DomainOutputs>, artifacts: Pick<Artifacts, 'get'>): Promise<InputFile[]> {
+  const data = new Map<string, Uint8Array>()
+  for (const [target, outputs] of Object.entries(fetched))
+    for (const [path, sha] of Object.entries(outputs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      data.set(path, await artifactBytes(artifacts, sha, `fetch ${target} ${path}`))
+  return [...data].map(([path, bytes]) => ({ path, data: bytes }))
+}
+
 /** The units.json of merge, also kept in the calibration round for the report. */
 export function unitsManifest(results: UnitResult[]): UnitsManifest {
   return { units: results.map((result) => ({ id: result.id, status: result.status, attempts: result.attempts, ...(result.reason !== undefined ? { reason: result.reason } : {}) })) }

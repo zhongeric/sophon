@@ -1,5 +1,6 @@
 import type { Machine, RepoConfig } from './checks.ts'
 import {
+  fetchedFiles,
   holdoutRefusal,
   runSweepFetches,
   runSweepUnits,
@@ -65,7 +66,7 @@ type Planned = { plan: string; command: string; targets: string[]; units: PlanUn
 /**
  * Stage 7 (section 2 of docs/specs/research-workflow.md). A scan box never gets the holdout file or a holdout target
  * (RG1). The trial count is the sum over done units of their target count and their tls_passes (RG5). Each fetch and
- * each unit is a ledger step.
+ * each unit is a ledger step. Merge gets the outputs of the done fetches at their paths, and the units directory.
  */
 export async function runSweep(context: SweepContext): Promise<SweepResult> {
   const { ledger, config, prereg } = context
@@ -114,7 +115,7 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
 
   await context.check()
   const merged = await step(ledger, `${key}.merge`, async () => {
-    const box = await context.cleanBox(`${key}.merge`, await unitsFiles(results, context.store))
+    const box = await context.cleanBox(`${key}.merge`, [...(await fetchedFiles(fetched, context.store)), ...(await unitsFiles(results, context.store))])
     const run = await context.meter(`${key}.merge`, box, () => runSweepMerge(config, box, prereg.path, unitsDir))
     if (run.problem !== null) return { table: null, reason: `sweep merge: ${run.problem}` }
     return { table: await table(context, run.json.candidates, 'sweep merge', run.command), reason: '' }

@@ -137,7 +137,7 @@ const threeTargets = ['field-a', 'field-b', 'field-c']
 test('sweep: a fetch that fails 1 + 3 times fails only the units of its target, and the sweep goes on', async () => {
   const { boxes, started } = fakeBoxes({ 'field-b': ['exit', 'exit', 'exit', 'exit'] })
   const plan = { targets: threeTargets, units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b']), unitOf('u-c', ['field-c'])] }
-  const { sweep, artifacts, checks, notices } = context(plan, boxes)
+  const { sweep, artifacts, checks, notices, merges } = context(plan, boxes)
   const result = await runSweep(sweep)
   assert.equal(result.reason, '')
   assert.equal(started.filter((job) => job.name === 'field-b').length, 4)
@@ -157,6 +157,14 @@ test('sweep: a fetch that fails 1 + 3 times fails only the units of its target, 
   assert.ok([...pools(true)].every((pool) => pool.endsWith('-sweep')))
   // A unit gets the commit files and the data of its target from the store.
   assert.deepEqual(started.find((job) => job.name === 'u-a')?.inputs, ['nb.py', 'data/field-a.txt'])
+  // Merge gets no file of the failed fetch.
+  assert.deepEqual(merges[0]?.files, [
+    'data/field-a.txt',
+    'data/field-c.txt',
+    '.agent-factory/units/u-a/candidate.txt',
+    '.agent-factory/units/u-c/candidate.txt',
+    '.agent-factory/units/units.json',
+  ])
   const table = await artifacts.get(result.table ?? '')
   assert.deepEqual(JSON.parse(decode(table ?? new Uint8Array())), { candidates: [{ unit: 'u-a' }, { unit: 'u-c' }] })
 })
@@ -196,13 +204,16 @@ test('sweep: a holdout target fails the sweep before any fetch', async () => {
   assert.deepEqual(notices, [])
 })
 
-test('sweep: merge gets the units directory in unit ID order', async () => {
+test('sweep: merge gets the fetch outputs in target order, then the units directory in unit ID order', async () => {
   const { boxes } = fakeBoxes()
   const plan = { targets: threeTargets, units: [unitOf('u-c', ['field-c']), unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
   const { sweep, merges } = context(plan, boxes)
   assert.equal((await runSweep(sweep)).reason, '')
   assert.deepEqual(merges[0]?.units, ['u-a', 'u-b', 'u-c'])
   assert.deepEqual(merges[0]?.files, [
+    'data/field-a.txt',
+    'data/field-b.txt',
+    'data/field-c.txt',
     '.agent-factory/units/u-a/candidate.txt',
     '.agent-factory/units/u-b/candidate.txt',
     '.agent-factory/units/u-c/candidate.txt',

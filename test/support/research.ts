@@ -70,13 +70,15 @@ export function sweepConfig(options: { targets?: number; holdout?: boolean; fetc
  * comma list. With OMIT_ANALYSIS, reproduce does not give the analysis output.
  *
  * The fan-out commands give the same known and inject files: plan gives the units known, inject-1 and inject-2 on the
- * targets field-a and field-b, fetch writes data/<target>.txt, each unit checks its data file and that the holdout
- * file is absent, and writes a part of the rows. merge joins the parts into out/<id>/known.txt and inject.txt.
+ * targets field-a and field-b, fetch writes data/<target>.txt and runs/<id>/data/<target>.manifest.json, each unit checks
+ * its data file and that the holdout file is absent, and writes a part of the rows. merge exits with code 2 when the
+ * manifest of a plan target is absent, else it joins the parts into out/<id>/known.txt and inject.txt.
  *
  * The sweep commands: sweep-plan gives the targets field-000 to field-<N - 1>, and one unit u-<target> for each target.
  * sweep-fetch gets the archive page of its target through AGENT_FACTORY_EGRESS and writes data/<target>.txt.
  * sweep-unit checks its data file and that the holdout file is absent, writes candidate.txt and prints tls_passes 1.
- * sweep-merge gives one candidate for each done unit, in the order of units.json.
+ * sweep-merge exits with code 2 when the data file of a done unit is absent, else it gives one candidate for each done
+ * unit, in the order of units.json.
  */
 export const runScript = `import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -94,6 +96,7 @@ const output = (name) => {
   return { [path]: sha(analysis.rows(name)) }
 }
 const reads = process.env.READS ? { reads: process.env.READS.split(',') } : {}
+const targets = ['field-a', 'field-b']
 const units = [{ id: 'known', targets: ['field-a'], expected_seconds: 60 }, { id: 'inject-1', targets: ['field-a'], expected_seconds: 60 }, { id: 'inject-2', targets: ['field-b'], expected_seconds: 60 }]
 const half = (text, index) => (index === 0 ? text.slice(0, Math.floor(text.length / 2)) : text.slice(Math.floor(text.length / 2)))
 const written = (path, text) => {
@@ -102,8 +105,9 @@ const written = (path, text) => {
   return { [path]: sha(text) }
 }
 console.log(command + ' of ' + id + ' in ' + process.cwd())
-if (command === 'plan') console.log(JSON.stringify({ targets: ['field-a', 'field-b'], units }))
-else if (command === 'fetch') console.log(JSON.stringify({ outputs: written('data/' + arg + '.txt', 'data of ' + arg) }))
+const dataManifest = (target) => 'runs/' + id + '/data/' + target + '.manifest.json'
+if (command === 'plan') console.log(JSON.stringify({ targets, units }))
+else if (command === 'fetch') console.log(JSON.stringify({ outputs: { ...written('data/' + arg + '.txt', 'data of ' + arg), ...written(dataManifest(arg), JSON.stringify({ target: arg })) } }))
 else if (command === 'unit') {
   const unit = units.find((entry) => entry.id === arg)
   const target = unit.targets[0]
@@ -111,6 +115,7 @@ else if (command === 'unit') {
   const text = arg === 'known' ? analysis.rows('known') : half(analysis.rows('inject'), arg === 'inject-1' ? 0 : 1)
   console.log(JSON.stringify({ outputs: written('part.txt', text) }))
 } else if (command === 'merge') {
+  if (targets.some((target) => !existsSync(dataManifest(target)))) process.exit(2)
   const manifest = JSON.parse(readFileSync(arg + '/units.json', 'utf8'))
   if (manifest.units.some((unit) => unit.status !== 'done')) process.exit(1)
   const part = (unit) => readFileSync(arg + '/' + unit + '/part.txt', 'utf8')
@@ -136,6 +141,7 @@ else if (command === 'unit') {
 } else if (command === 'sweep-merge') {
   const manifest = JSON.parse(readFileSync(arg + '/units.json', 'utf8'))
   const done = manifest.units.filter((unit) => unit.status === 'done')
+  if (done.some((unit) => !existsSync('data/' + unit.id.slice(2) + '.txt'))) process.exit(2)
   console.log(JSON.stringify({ candidates: done.map((unit) => ({ unit: unit.id, text: readFileSync(arg + '/' + unit.id + '/candidate.txt', 'utf8') })) }))
 } else if (command === 'known') console.log(JSON.stringify({ recall: analysis.recall, outputs: output('known'), ...reads }))
 else if (command === 'inject') console.log(JSON.stringify({ outputs: output('inject'), ...reads }))

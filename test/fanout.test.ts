@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import {
   attemptLimit,
+  fetchedFiles,
   holdoutRefusal,
   recordUnitResult,
   runUnits,
@@ -471,4 +472,23 @@ test('fanout: unit inputs put the fetched data over the commit files, and the un
       { id: 'u2', status: 'failed', attempts: 4, reason: 'lost' },
     ],
   })
+})
+
+test('fanout: merge gets the fetch outputs of each target at their paths, in target and path order', async () => {
+  const artifacts = memoryArtifacts()
+  const put = (text: string) => artifacts.put(bytes(text), { source: { command: 'nb fetch' }, media_type: 'application/octet-stream' })
+  const fetched = {
+    b: { 'runs/p/data/b.manifest.json': await put('{"target":"b"}'), 'data/b.txt': await put('data of b') },
+    a: { 'data/a.txt': await put('data of a'), 'shared.txt': await put('first') },
+    c: { 'shared.txt': await put('last') },
+  }
+  const files = await fetchedFiles(fetched, artifacts)
+  assert.deepEqual(files.map((file) => [file.path, new TextDecoder().decode(file.data)]), [
+    ['data/b.txt', 'data of b'],
+    ['runs/p/data/b.manifest.json', '{"target":"b"}'],
+    ['data/a.txt', 'data of a'],
+    ['shared.txt', 'last'],
+  ])
+  assert.deepEqual(await fetchedFiles({}, artifacts), [])
+  await assert.rejects(fetchedFiles({ a: { 'data/a.txt': 'f'.repeat(64) } }, artifacts), /the artifact f{64} of fetch a data\/a\.txt is missing/)
 })

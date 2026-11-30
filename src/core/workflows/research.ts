@@ -6,6 +6,7 @@ import type { BuildLog } from '../develop-steps.ts'
 import { checkEgress, type EgressHost } from '../egress.ts'
 import {
   defaultUnitParallel,
+  fetchedFiles,
   runUnits,
   treeInputs,
   unitConflicts,
@@ -984,7 +985,7 @@ type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOu
 
 /**
  * Stage 6 of a fan-out config: plan and fetch on one clean checkout, the units on the scan boxes, then merge on a new
- * clean checkout with the units directory. A scan box never gets the holdout file or a holdout target (RG1).
+ * clean checkout with the fetch outputs at their paths and the units directory. A scan box never gets the holdout file or a holdout target (RG1).
  */
 async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string; round: number; head: string; threshold: number }): Promise<CalibrationRound> {
   const { deps, input } = stages
@@ -1040,7 +1041,8 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   fanout.units = unitsManifest(results).units
   fanout.retries = results.reduce((sum, result) => sum + Math.max(0, result.attempts - 1), 0)
   fanout.conflicts = unitConflicts(ledger).filter((conflict) => keys.has(conflict.key))
-  const box = await deps.cleanBox(head, `${key}.merge`, await unitsFiles(results, deps.egress.artifacts))
+  const mergeFiles = [...(await fetchedFiles(planned.fetched, deps.egress.artifacts)), ...(await unitsFiles(results, deps.egress.artifacts))]
+  const box = await deps.cleanBox(head, `${key}.merge`, mergeFiles)
   const merged = await metered(deps, `${key}.merge`, box, () => runMerge(deps.config, box, path, unitsDir))
   const known = await keepOutputs(deps, box, merged.known, hypothesis, round)
   const inject = await keepOutputs(deps, box, merged.inject, hypothesis, round)
