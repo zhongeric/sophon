@@ -33,6 +33,7 @@ const base: Trace = {
   errors: [],
   faults: [],
   kind: 'review',
+  ledgerDrift: [],
   limit: 40,
   note: '',
   posts: [
@@ -74,6 +75,7 @@ test('the invariant checks find each kind of violation', () => {
     [{ posts: base.posts.slice(0, 2) }, /^the posts differ from the reference/],
     [{ report: 'other' }, /^the report lines differ from the reference/],
     [{ errors: ['the alarm of x threw: y'] }, /^the alarm of x threw: y$/],
+    [{ ledgerDrift: ['review acme/app#7 pr-7-1 attempts'] }, /^the ledger log does not give the ledger: review acme\/app#7 pr-7-1 attempts$/],
   ]
   for (const [change, expected] of cases) {
     const found = violations({ ...base, ...change }, base)
