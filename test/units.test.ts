@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import { isStrictPath } from '../src/core/profiles.ts'
-import { checkUnits, oracleCommands, unitLimits, type Parent, type UnitInput } from '../src/core/units.ts'
+import { checkShards, checkUnits, namedFiles, oracleCommands, unitLimits, type Parent, type UnitInput } from '../src/core/units.ts'
 
 const config: RepoConfig = {
   stack: 'TypeScript',
@@ -55,6 +55,7 @@ test('each rail of a unit gives one problem that names it', () => {
     [root, [unit({ oracle: { base: 'maybe' as never, commands: ['ci:test'], files: [] } })], /^unit 1: oracle\.base must be fails or passes$/],
     [root, [unit({ model: 'claude-haiku-5-5' })], /^unit 1: the model claude-haiku-5-5 is not in the allowed list/],
     [inner, [unit({ kind: 'plan', scope: ['src/x'] })], /^unit 1: a plan unit at depth 2 cannot have children/],
+    [inner, [unit({ kind: 'program', scope: ['src/x'] })], /^unit 1: a program unit at depth 2 cannot have children/],
     [{ ...inner, depth: 2 }, [unit({ scope: ['src/x'] })], /^this unit is at the depth limit of 2/],
     [{ ...root, siblings: Array.from({ length: unitLimits.children }, (_, index) => [`d${index}`]) }, [unit()], /^a unit has at most 200 children$/],
   ]
@@ -70,6 +71,39 @@ test('each rail of a unit gives one problem that names it', () => {
     assert.equal(problems.length, 1, JSON.stringify({ input, problems }))
     assert.match(problems[0]!, expected)
   }
+})
+
+test('the shards of a program are files in its scope, each in one shard', () => {
+  const program = { id: 'r.1', scope: ['src/a', 'src/b.ts'] }
+  assert.deepEqual(checkShards(program, [['src/a/x.ts', 'src/a/y.ts'], ['src/b.ts']], context), [['src/a/x.ts', 'src/a/y.ts'], ['src/b.ts']])
+  const cases: [unknown, RegExp][] = [
+    [[], /^give at least one shard$/],
+    [[[]], /^shard 1: a shard is a list of one or more files$/],
+    [[['src/a/x.ts'], 'src/b.ts'], /^shard 2: a shard is a list of one or more files$/],
+    [[['src/a/../c.ts']], /^shard 1: "src\/a\/\.\.\/c\.ts" must be relative to the repository root, without \.\.$/],
+    [[['src/c.ts']], /^shard 1: "src\/c\.ts" is outside the scope of r\.1$/],
+    [[['src/a/x.ts'], ['src/b.ts', 'src/a/x.ts']], /^shard 2: "src\/a\/x\.ts" is also in an earlier shard$/],
+    [Array.from({ length: unitLimits.shards + 1 }, (_, index) => [`src/a/${index}.ts`]), /^a program has at most 100000 shards$/],
+  ]
+  const problems = (scope: string[], input: unknown) => {
+    try {
+      checkShards({ id: 'r.1', scope }, input, context)
+      return []
+    } catch (error) {
+      return (error as Error).message.split('\n')
+    }
+  }
+  for (const [input, expected] of cases) assert.match(problems(program.scope, input)[0] ?? '', expected, JSON.stringify(input).slice(0, 200))
+  assert.match(problems(['agents'], [['agents/builder.md']])[0] ?? '', /is a path of the strict loop/)
+  const many = problems(program.scope, Array.from({ length: 30 }, () => ['lib/x.ts']))
+  assert.deepEqual([many.length, many.at(-1)], [21, 'and 10 more problems'])
+})
+
+test('the failed shards of a program in mode unit are the files that the output names', () => {
+  const files = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'lib/d.ts']
+  const output = ['src/a.ts(3,5): error TS2345', '/work/slot-1/src/b.ts:7:1 - error', 'src/c.tsx: no file', 'see lib/d.ts.', 'xsrc/a.ts'].join('\n')
+  assert.deepEqual(namedFiles(output, files), ['src/a.ts', 'src/b.ts', 'lib/d.ts'])
+  assert.deepEqual(namedFiles('Error: the build failed', files), [])
 })
 
 test('an oracle resolves to command lines of the base config, and a files command runs only on matching changed files', () => {

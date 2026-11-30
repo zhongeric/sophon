@@ -44,7 +44,7 @@ const write = (files: Record<string, string>, provider: Turn['provider'] = 'clau
   )
 const rootCell = (submitted: unknown, files: Record<string, string>): Reply => ({ cell: [...write(files), `text(JSON.stringify(await tools.submit_swarm_plan(${JSON.stringify(submitted)})))`].join('\n') })
 const submit = (blocked = '') => `text(JSON.stringify(await tools.submit_unit({ summary: 'done', blocked: ${JSON.stringify(blocked)} })))`
-const unitId = (turn: Turn) => /Do your unit (r\.\d+|r\.repair)?/.exec(turn.request)?.[1] ?? (/root oracle fails on the union/.test(turn.request) ? 'r.repair' : '?')
+const unitId = (turn: Turn) => /Do your unit (r(?:\.\d+)+)/.exec(turn.request)?.[1] ?? (/root oracle fails on the union/.test(turn.request) ? 'r.repair' : '?')
 const frozenFiles = (ops = false) => ({ 'test/mul.test.ts': tests.mul, 'test/sub.test.ts': tests.sub, ...(ops ? { 'test/ops.test.ts': tests.ops } : {}) })
 
 /** A build unit that writes the right source of its operation and submits. */
@@ -53,8 +53,8 @@ const builds: Script = (turn) => {
   return turn.output === null ? { cell: [...write({ [`src/${op}.ts`]: sources[op]! }, turn.provider), submit()].join('\n') } : { text: 'done' }
 }
 
-async function runSwarm(script: Script) {
-  const { repo, origin } = developRepo()
+async function runSwarm(script: Script, config?: Record<string, unknown>) {
+  const { repo, origin } = developRepo(config)
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const turns: Turn[] = []
   const pulls = fakePulls()
@@ -70,7 +70,7 @@ async function runSwarm(script: Script) {
   }
   const deps = await nodeSwarm({ channel: memoryChannel().channel, credentials, dispatch: scriptedDispatch(script, turns), input, log: () => {}, module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
   const result = await swarm(input, deps)
-  const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8' })
+  const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
   return { deps, input, pulls, result, show, turns }
 }
 
@@ -159,4 +159,68 @@ test('a unit that fails in both sessions fails the run, with no PR', async () =>
   assert.equal(run.pulls.state.opened.length, 0)
   assert.match(run.result.report, /1 of 2 units failed: r\.2/)
   assert.match(run.result.report, /^\| r\.2 \| gpt-6\.2-sol \| src\/mul\.ts \| failed: blocked: mul needs a package that is not installed \| 2 \| 0 \|$/m)
+})
+
+/** A config whose todo check fails on each file with a TODO, and names the file in its output. */
+const todoConfig = {
+  stack: 'TypeScript',
+  checks: { smoke: 'node -e "process.exit(0)"', todo: { command: '! grep -Hn TODO {files}', files: '\\.ts$' } },
+  tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' },
+}
+/** A generator that knows sub and leaves a TODO for each other operation. */
+const generator = [
+  "import { writeFileSync } from 'node:fs'",
+  "const ops = { sub: '-' }",
+  'for (const file of process.argv.slice(2)) {',
+  "  const name = file.replace(/^src\\//, '').replace(/\\.ts$/, '')",
+  "  const body = ops[name] ? 'return a ' + ops[name] + ' b' : 'return 0 // TODO'",
+  "  writeFileSync(file, 'export function ' + name + '(a: number, b: number): number {\\n  ' + body + '\\n}\\n')",
+  '}',
+].join('\n')
+
+test('a program unit runs its script on its shards, and a build unit does the failed shard before the union', async () => {
+  const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:todo'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
+  const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:todo', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
+  const run_program = (mode: string) => `await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: '${mode}' })`
+  const cell = [
+    ...write({ '.program/gen.mjs': generator }),
+    `try { ${write({ 'src/sub.ts': 'x' })[0]}; text('PROGRAM WRITE ALLOWED') } catch (error) { text('program write refused: ' + error) }`,
+    `text('SHARD ' + JSON.stringify(${run_program('shard')}))`,
+    `text('UNIT ' + JSON.stringify(${run_program('unit')}))`,
+    "text('VIEW ' + JSON.stringify(await tools.Read({ file_path: '/repo/src/mul.ts' })))",
+    "try { await tools.submit_program({ summary: 'gen', blocked: '', units: [] }) } catch (error) { text('REFUSED ' + error) }",
+    `text(JSON.stringify(await tools.submit_program({ summary: 'A generator writes sub, and mul is residue.', blocked: '', units: [${JSON.stringify(residue)}] })))`,
+  ].join('\n')
+  const run = await runSwarm((turn) => {
+    if (turn.role === 'root') return turn.output === null ? rootCell(plan({ units: [program] }), frozenFiles()) : { text: 'planned' }
+    if (turn.role === 'program') return turn.output === null ? { cell } : { text: 'done' }
+    return builds(turn)
+  }, todoConfig)
+  assert.equal(run.result.status, 'ready', run.result.report)
+  const output = run.turns
+    .filter((turn) => turn.role === 'program' && turn.output !== null)
+    .flatMap((turn) => (JSON.parse(turn.output!) as { text: string }[]).map((block) => block.text))
+    .join('\n')
+  const report = (name: string) => JSON.parse(new RegExp(`^${name} (.*)$`, 'm').exec(output)?.[1] ?? 'null')
+  assert.match(output, /program write refused: .*EACCES/)
+  for (const [name, failure] of [
+    ['SHARD', /^the oracle failed\n--- check:todo \(exit code 1\) ---\nsrc\/mul\.ts:2: +return 0 \/\/ TODO\n$/],
+    ['UNIT', /^the oracle failed\n--- check:todo ---\nsrc\/mul\.ts:2: +return 0 \/\/ TODO$/],
+  ] as const) {
+    const { failed_shards: shards, ...counts } = report(name)
+    assert.deepEqual(counts, { run: name === 'SHARD' ? 1 : 2, shards: 2, passed: 1, failed: 1 })
+    assert.deepEqual(shards.map((shard: { shard: number; files: string[] }) => [shard.shard, shard.files]), [[2, ['src/mul.ts']]])
+    assert.match(shards[0].failure, failure)
+  }
+  assert.match(output, /VIEW .*return 0 \/\/ TODO/)
+  assert.match(output, /REFUSED Error: these files of failed shards are in the scope of no unit: src\/mul\.ts$/m)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+  assert.throws(() => run.show('.program/gen.mjs'))
+  assert.match(run.result.report, /^\| r\.1 \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| passed \| 1 \| 2 \|$/m)
+  assert.match(run.result.report, /^\| r\.1\.1 \| claude-opus-5-5 \| src\/mul\.ts \| passed \| 1 \| 1 \|$/m)
+  assert.match(run.result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
+  const turns = run.turns.length
+  assert.equal((await swarm(run.input, run.deps)).status, 'ready')
+  assert.equal(run.turns.length, turns)
 })

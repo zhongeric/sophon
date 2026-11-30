@@ -12,7 +12,11 @@ export type Overlay = Record<string, OverlayEntry>
 export type OverlayState = { get(): Overlay; set(overlay: Overlay): void }
 
 /** Runs commands on the base tree with overlays on it: later layers win. Each platform has its own. */
-export type JobPool = { run(layers: Overlay[], commands: { name: string; command: string }[]): Promise<CheckResult[]> }
+export type JobPool = {
+  run(layers: Overlay[], commands: { name: string; command: string }[]): Promise<CheckResult[]>
+  /** Runs one command, and gives its changes to `files` as an overlay on the layers. A program unit runs its script with it. */
+  transform(layers: Overlay[], command: { name: string; command: string }, files: string[]): Promise<{ result: CheckResult; overlay: Overlay }>
+}
 
 const key = (path: string) => FileSystem.normalize(path).replace(/^\/+/, '')
 const absolute = (path: string) => `/${path}`

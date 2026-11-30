@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1.1 to S1.3 are built, on Node. Section 16 is the build plan.
+Status: S1.1 to S1.4 are built, on Node. Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -105,6 +105,8 @@ config and the checks of the confirmed ask.
 - For failed shards, the program agent can change the script and run it again, or start build units. A build unit for
   a failed shard gets the output of the script as its first overlay.
 - The union of a program unit is the outputs of its passed shards and the overlays of its build units.
+- The script of a program is in `.program/` in the tree of each of its jobs. The output of a shard is the changes of
+  the script to the files of the shard. Thus delivery never gets the script.
 
 ### 4.3 Direction
 

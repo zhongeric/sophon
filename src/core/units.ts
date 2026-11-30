@@ -19,8 +19,11 @@ export type Unit = { id: string; kind: UnitKind; task: string; scope: string[]; 
 /** A unit as an agent proposes it, without the ID. */
 export type UnitInput = Omit<Unit, 'id'>
 
-/** The limits of section 5. S1 runs a depth of at most 2: the root and its children. */
-export const unitLimits = { children: 200, depth: 2 }
+/** The limits of section 5. S1 runs a depth of at most 2: the root, its children and their children. */
+export const unitLimits = { children: 200, depth: 2, shards: 100_000 }
+
+/** Where the oracle of a program unit runs: on each shard, or one time on the output of all shards (section 4.2). */
+export type OracleMode = 'shard' | 'unit'
 
 /**
  * The unit that gets new children: its ID, its scope, its depth (the root is 0), the files that it froze for its
@@ -87,7 +90,8 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
     const name = `unit ${index + 1}`
     const add = (problem: string) => problems.push(`${name}: ${problem}`)
     if (!unitKinds.includes(unit?.kind)) add(`kind must be one of ${unitKinds.join(', ')}`)
-    if (unit?.kind === 'plan' && depth >= unitLimits.depth) add(`a plan unit at depth ${depth} cannot have children, because the depth limit is ${unitLimits.depth}`)
+    if ((unit?.kind === 'plan' || unit?.kind === 'program') && depth >= unitLimits.depth)
+      add(`a ${unit.kind} unit at depth ${depth} cannot have children, because the depth limit is ${unitLimits.depth}`)
     if (typeof unit?.task !== 'string' || !unit.task.trim()) add('task is empty')
     const scope: unknown[] = Array.isArray(unit?.scope) ? unit.scope : []
     if (scope.length === 0 || !scope.every((entry) => typeof entry === 'string' && entry.trim())) add('scope needs at least one path')
@@ -115,6 +119,42 @@ export function checkUnits(parent: Parent, input: unknown, context: UnitContext)
     oracle: { commands: unit.oracle.commands, files: unit.oracle.files, base: unit.oracle.base },
     model: unit.model,
   }))
+}
+
+/**
+ * The shards of a program run: lists of files in the scope of the unit, with each file in one shard. Throws one line for
+ * each problem, at most 20 of them.
+ */
+export function checkShards(unit: Pick<Unit, 'id' | 'scope'>, input: unknown, context: Pick<UnitContext, 'isProtected' | 'isStrict'>): string[][] {
+  const shards: unknown[] = Array.isArray(input) ? input : []
+  const problems: string[] = []
+  if (shards.length === 0) problems.push('give at least one shard')
+  if (shards.length > unitLimits.shards) problems.push(`a program has at most ${unitLimits.shards} shards`)
+  const seen = new Set<string>()
+  shards.forEach((shard, index) => {
+    const add = (problem: string) => problems.push(`shard ${index + 1}: ${problem}`)
+    if (!Array.isArray(shard) || shard.length === 0 || !shard.every((file) => typeof file === 'string' && file.trim())) return add('a shard is a list of one or more files')
+    for (const file of shard as string[]) {
+      if (relativeError(file)) add(`"${file}" must be relative to the repository root, without ..`)
+      else if (!contains(unit.scope, file)) add(`"${file}" is outside the scope of ${unit.id}`)
+      else if (context.isProtected(file)) add(`"${file}" is a protected path, and the host refuses each write to it`)
+      else if (context.isStrict(file)) add(`"${file}" is a path of the strict loop (D20), which stays in the development workflow in S1`)
+      else if (seen.has(file)) add(`"${file}" is also in an earlier shard`)
+      seen.add(file)
+    }
+  })
+  if (problems.length > 20) problems.splice(20, problems.length, `and ${problems.length - 20} more problems`)
+  if (problems.length > 0) throw new Error(problems.join('\n'))
+  return shards as string[][]
+}
+
+/**
+ * The files of `files` that `output` names, as a relative path or at the end of an absolute one. The oracle of a
+ * program in mode unit finds its failed shards with it. A name that is part of a longer name does not count.
+ */
+export function namedFiles(output: string, files: string[]): string[] {
+  const escape = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return files.filter((file) => output.includes(file) && new RegExp(`(?<![\\w.-])${escape(file)}(?![\\w-]|\\.\\w)`).test(output))
 }
 
 /** The problems of an oracle: its commands resolve from the base config, and its files are outside `scope`. */

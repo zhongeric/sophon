@@ -9,7 +9,7 @@ tool whose input the host checks. No agent sees another agent's conversation or 
 | Code review loop | Context-free reviewers at the same time, a gate, patch agents, and a second pass on another model family | Built |
 | Development workflow | From an issue to a reviewed PR: intake, plan, builders, CI, then the review loop | Built |
 | Research workflow | Hypotheses and tests on public data, with preregistration and blinding | In progress |
-| Swarm workflow | Build units at the same time, each checked by an oracle that it cannot change, then one draft PR | In progress, locally |
+| Swarm workflow | Build and program units at the same time, each checked by an oracle that it cannot change, then one draft PR | In progress, locally |
 
 Each workflow runs locally as a CLI, or on Cloudflare as a Worker with one Durable Object for each PR or issue. The
 designs and their decisions are in [docs/specs](docs/specs).
@@ -112,7 +112,7 @@ npm run review -- --repo ~/src/app --pr 123     # review a PR, add --ship to pus
 npm run review -- --repo ~/src/app --base main --ask-file ask.md
 npm run develop -- --repo ~/src/app --ask "Add a fee switch, off by default"
 node --disable-warning=ExperimentalWarning src/node/research.ts --repo ~/src/notebook --program-file program.md  # ends in a dossier PR, needs gh auth login
-npm run swarm -- --repo ~/src/app --ask-file ask.md   # build units at the same time: docs/specs/swarm-workflow.md
+npm run swarm -- --repo ~/src/app --ask-file ask.md   # build and program units at the same time: docs/specs/swarm-workflow.md
 ```
 
 - **Questions** that need you (D11) go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with `/answer` and one

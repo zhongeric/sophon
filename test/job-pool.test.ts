@@ -59,3 +59,29 @@ test('jobs share the slots of the pool, and a later layer wins over an earlier o
     ['one', 'two', 'three'],
   )
 })
+
+test('a transform gives the changes of its command to the listed files as an overlay, and refuses a symlink', async () => {
+  const { repo, base } = repository()
+  const store = memoryData()
+  const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null)
+  const layer: Overlay = { 'a.txt': { blob: await store.put(new TextEncoder().encode('a\n')), mode: 0o644, size: 2 } }
+  const pool = nodeJobPool({ base, config, dir: join(repo, '.slots'), machine: localMachine, repo, size: 1, store })
+
+  const command = 'echo b >> a.txt && rm README.md && printf "#!/bin/sh\n" > new.sh && chmod 755 new.sh && echo out > outside.txt && echo ran'
+  const { result, overlay } = await pool.transform([layer], { name: 'script', command }, ['a.txt', 'README.md', '.gitignore', 'new.sh', 'never.txt'])
+  assert.equal(result.status, 'pass', result.output)
+  assert.equal(result.output, 'ran\n')
+  assert.deepEqual(Object.keys(overlay).sort(), ['README.md', 'a.txt', 'new.sh'])
+  assert.equal(overlay['README.md'], null)
+  assert.equal(text(await store.get(overlay['a.txt']!.blob)), 'a\nb\n')
+  assert.equal(overlay['new.sh']?.mode, 0o755)
+
+  const failed = await pool.transform([], { name: 'script', command: 'echo half > a.txt && exit 3' }, ['a.txt'])
+  assert.equal(failed.result.status, 'fail')
+  assert.equal(text(await store.get(failed.overlay['a.txt']!.blob)), 'half\n')
+
+  const linked = await pool.transform([], { name: 'script', command: 'ln -s /etc/hosts a.txt' }, ['a.txt'])
+  assert.equal(linked.result.status, 'fail')
+  assert.match(linked.result.output, /a\.txt is a symlink, and the output of a script must be a file/)
+  assert.deepEqual(linked.overlay, {})
+})
