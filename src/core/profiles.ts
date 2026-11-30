@@ -364,6 +364,9 @@ export type Loop = 'strict' | 'standard'
 /** One strict path selects the strict loop for the whole change: Solidity src/ and script/, agent prompts and rule files. */
 const strictPaths = [/^(src|script)\/.*\.sol$/, new RegExp(`^${agentFiles}`, 'i')]
 
+/** True for a path that selects the strict loop (D20). */
+export const isStrictPath = (path: string) => strictPaths.some((pattern) => pattern.test(path))
+
 /** The light or full loop for one change, with the profiles that apply to it. */
 export type Triage = {
   path: 'light' | 'full'
