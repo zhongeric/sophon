@@ -1,5 +1,5 @@
 import type { Contracts } from 'nanocode-ts'
-import type { Ledger } from './ledger.ts'
+import { postOnce, type Ledger } from './ledger.ts'
 
 /** The kinds of choice that only the user can make (D11). */
 export const rules = ['scope', 'capability', 'spend', 'decision'] as const
@@ -62,6 +62,8 @@ export type Channel = {
   answers(posted: Posted, questions: Question[]): Promise<Answer[] | null>
   /** Where the user answers, for the pause message. */
   where(posted: Posted): string
+  /** The post of a batch that the channel has, after a reset between the post and its record. Null when there is none. */
+  find?(runId: string, batch: string, questions: Question[]): Promise<Posted | null>
   /** Gives the user information that needs no answer, for example the notice at the cost budget. */
   notice?(runId: string, text: string): Promise<void>
 }
@@ -189,7 +191,8 @@ export function asker(ledger: Ledger, channel: Channel, runId: string, log: (lin
       if (questions.length > 0) record(batch, questions.map(runAnswer))
       return
     }
-    const posted = await channel.post(runId, batch, user)
+    // After a reset between the post and its record, the channel has the batch, so the user does not get it two times.
+    const posted = await postOnce(ledger, batch, () => channel.post(runId, batch, user), async () => (await channel.find?.(runId, batch, user)) ?? null)
     ledger.put(`posted:${batch}`, posted)
     log(`asked ${user.length} questions (${batch}) at ${channel.where(posted)}`)
   }
@@ -249,8 +252,11 @@ export function decisionsFile(ledger: Ledger): Record<string, string> {
 
 export const decisionsLine = (files: Record<string, string>) => ('/decisions.md' in files ? ['- Decisions: /review/decisions.md'] : [])
 
-/** \`edited\` is true when someone changed the comment after it was posted; anyone with write access can. */
-export type PrComment = { author: string; body: string; createdAt: string; edited?: boolean }
+/**
+ * \`edited\` is true when someone changed the comment after it was posted; anyone with write access can. \`url\` is the
+ * link of the comment, when the platform gives it.
+ */
+export type PrComment = { author: string; body: string; createdAt: string; edited?: boolean; url?: string }
 
 /** GitHub refuses comments over 65,536 characters. A longer text is cut at this length. */
 export const commentLimit = 60_000
@@ -285,11 +291,19 @@ export function commentChannel(options: { comments: Comments; answerers: string[
     return true
   })
   const mentionLine = mentions.map((login) => `@${login}`).join(' ')
+  const body = (runId: string, batch: string, questions: Question[]) => {
+    const text = render(runId, batch, questions)
+    return mentionLine ? `${mentionLine}\n\n${text}` : text
+  }
   return {
     async post(runId, batch, questions) {
-      const text = render(runId, batch, questions)
-      const { url, at } = await options.comments.post(mentionLine ? `${mentionLine}\n\n${text}` : text)
+      const { url, at } = await options.comments.post(body(runId, batch, questions))
       return { batch, ref: url, at }
+    },
+    async find(runId, batch, questions) {
+      const expected = body(runId, batch, questions).trim()
+      const found = (await options.comments.list()).filter((comment) => comment.url && comment.body.trim() === expected).at(-1)
+      return found?.url ? { batch, ref: found.url, at: found.createdAt } : null
     },
     async answers(posted, questions) {
       const deadline = Date.now() + options.waitMs

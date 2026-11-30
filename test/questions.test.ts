@@ -265,6 +265,36 @@ test('the PR channel posts one comment and reads only later, unedited /answer re
   assert.deepEqual((await channel.answers(posted, questions))?.map((answer) => answer.answer), ['down', 'no'])
 })
 
+test('a reset between the post of a batch and its record finds the batch on the PR, and posts it no second time', async () => {
+  const comments: PrComment[] = []
+  const channel = commentChannel({
+    answerers: ['maintainer'],
+    comments: {
+      async post(body) {
+        const url = `https://github.com/o/r/pull/7#issuecomment-${comments.length + 1}`
+        comments.push({ author: 'factory[bot]', body, createdAt: '2026-11-13T10:00:00Z', url })
+        return { url, at: '2026-11-13T10:00:00Z' }
+      },
+      list: async () => comments,
+    },
+    pollMs: 1,
+    waitMs: 0,
+  })
+  const ledger = memoryLedger()
+  // The isolate dies at the record of the post, after GitHub has the comment.
+  const dying: Ledger = {
+    get: (key) => ledger.get(key),
+    put(key, value) {
+      if (key === 'posted:ask') throw new Error('the isolate of this object died')
+      ledger.put(key, value)
+    },
+  }
+  await assert.rejects(asker(dying, channel, 'run-1', () => {}).post('ask', questions), /died/)
+  await asker(ledger, channel, 'run-1', () => {}).post('ask', questions)
+  assert.equal(comments.length, 1)
+  assert.deepEqual(ledger.get('posted:ask'), { batch: 'ask', ref: 'https://github.com/o/r/pull/7#issuecomment-1', at: '2026-11-13T10:00:00Z' })
+})
+
 test('the PR channel mentions each answerer one time, without bots, before the questions', async () => {
   const post = async (answerers: string[]) => {
     const bodies: string[] = []

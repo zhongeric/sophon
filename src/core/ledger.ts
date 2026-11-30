@@ -11,6 +11,21 @@ export type Ledger = {
   timeLeft?(): number
 }
 
+/**
+ * Posts one time, also across a reset between the post and the record of its result. The mark before the post tells
+ * the next call that the post can exist without its record. Then `find` looks for it, and only a post that `find`
+ * does not find goes out again. The caller records the result.
+ */
+export async function postOnce<T>(ledger: Ledger, key: string, post: () => Promise<T>, find: () => Promise<T | null | undefined>): Promise<T> {
+  const mark = `posting:${key}`
+  if (ledger.get(mark) === true) {
+    const found = await find()
+    if (found) return found
+  }
+  ledger.put(mark, true)
+  return post()
+}
+
 /** Runs `run` once per ledger. A resumed run returns the recorded result instead of running the step again. */
 export async function step<T>(ledger: Ledger, name: string, run: () => Promise<T>): Promise<T> {
   const key = `step:${name}`
