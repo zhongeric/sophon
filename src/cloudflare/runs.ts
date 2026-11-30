@@ -22,7 +22,7 @@ import type { ResearchRuns } from './research.ts'
 import type { PullRequestRuns } from './run.ts'
 import type { ScanBoxes } from './scan.ts'
 import { createTables, sqlFiles, sqlLedger } from './storage.ts'
-import { runStatus, stageLedger, statusKeys, type RunStatus } from './status.ts'
+import { postSummary, runStatus, stageLedger, type RunStatus } from './status.ts'
 import { sqlSyncs } from './syncs.ts'
 
 export type Env = {
@@ -334,9 +334,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
       await this.killJobs(row.run, ledger, call)
       const state = result.passed ? 'passed' : 'failed'
       if (result.needsUser) {
-        await once(ledger, 'summary', async () => ledger.put(statusKeys.summary, (await posts.post(result.summary)).url))
-        const link = ledger.get<string>(statusKeys.summary)
-        await status.update({ state, ...(link ? { link } : {}) })
+        await status.update({ state, link: await postSummary(ledger, posts, result.summary) })
       } else await status.update({ details: result.summary, state })
     } catch (error) {
       if (error instanceof PreflightFailed) {

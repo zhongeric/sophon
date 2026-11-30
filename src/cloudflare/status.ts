@@ -1,5 +1,5 @@
 // The status comment of a Cloudflare run (D21). This module has no Worker imports, so that a Node test can import it.
-import type { Ledger } from '../core/ledger.ts'
+import { postOnce, type Ledger } from '../core/ledger.ts'
 import { commentLimit } from '../core/questions.ts'
 import type { StatusComments } from './comments.ts'
 
@@ -91,6 +91,18 @@ export function stageLedger(ledger: Ledger, onStage: (stage: string) => void): L
 }
 
 const notFound = (error: unknown) => typeof error === 'object' && error !== null && 'status' in error && error.status === 404
+
+/** The last comment with this body, for a post that a reset cut off from its record. */
+const findComment = async (comments: StatusComments, body: string) => (await comments.list()).filter((comment) => comment.body.trim() === body.trim()).at(-1)
+
+/** Posts the result summary of a run one time, also across a reset, and gives its URL (D21). */
+export async function postSummary(ledger: Ledger, comments: StatusComments, text: string): Promise<string> {
+  const recorded = ledger.get<string>(statusKeys.summary)
+  if (recorded) return recorded
+  const { url } = await postOnce<{ url: string }>(ledger, 'summary', () => comments.post(text), () => findComment(comments, text))
+  ledger.put(statusKeys.summary, url)
+  return url
+}
 
 export type RunStatus = {
   /** Sets the stage after a finished step. The edit goes into the queue. */
@@ -192,7 +204,7 @@ export function runStatus(options: {
         let link: string | undefined
         if (!options.quiet && ledger.get(statusKeys.comment))
           try {
-            link = (await comments.post(text)).url
+            link = (await postOnce<{ url: string }>(ledger, `error:${note}`, () => comments.post(text), () => findComment(comments, text))).url
           } catch (error) {
             options.log('the post of the error comment failed', error)
           }

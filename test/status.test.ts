@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { statusHeader } from '../src/cloudflare/announcements.ts'
 import type { StatusComments } from '../src/cloudflare/comments.ts'
-import { renderStatus, runStatus, stageLedger, statusKeys } from '../src/cloudflare/status.ts'
+import { postSummary, renderStatus, runStatus, stageLedger, statusKeys } from '../src/cloudflare/status.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { commentLimit } from '../src/core/questions.ts'
 
@@ -154,6 +154,40 @@ test('a reset between the post and the put of its ID finds the status comment, a
   assert.deepEqual(run.map.get(statusKeys.comment), { id: 1, url: 'https://github.com/acme/app/issues/5#issuecomment-1' })
   assert.deepEqual(run.edits.map((edit) => edit.id), [1])
   assert.match(run.edits[0]!.body, /^- State: paused: waiting for your answers/)
+})
+
+/** The ledger of the run, with an isolate that dies at the first put of `key`, after GitHub has the post. */
+const dyingAt = (ledger: Ledger, key: string): Ledger => {
+  let died = false
+  return {
+    get: (entry) => ledger.get(entry),
+    put(entry, value) {
+      if (entry === key && !died) {
+        died = true
+        throw new Error('the isolate of this object died')
+      }
+      ledger.put(entry, value)
+    },
+  }
+}
+
+test('a reset between the post of an error comment and its record finds the comment, and posts no second one (D21)', async () => {
+  const run = setup()
+  await run.status.update({ state: 'running' })
+  const text = 'agent-factory stopped run `dev-5-1`: HTTP 403.'
+  await runStatus({ comments: run.comments, header, ledger: dyingAt(run.ledger, statusKeys.errorLink), log: () => {}, quiet: false }).error('HTTP 403', text)
+  await runStatus({ comments: run.comments, header, ledger: run.ledger, log: () => {}, quiet: false }).error('HTTP 403', text)
+  assert.deepEqual(run.posts.map((post) => post.body.split('\n')[0]), ['- State: running', text])
+  assert.equal(run.map.get(statusKeys.errorLink), 'https://github.com/acme/app/issues/5#issuecomment-2')
+  assert.equal(run.map.get(statusKeys.error), 'HTTP 403')
+})
+
+test('a reset between the post of the result summary and its record finds the summary, and posts no second one (D21)', async () => {
+  const run = setup()
+  await assert.rejects(postSummary(dyingAt(run.ledger, statusKeys.summary), run.comments, '### agent-factory: PASS'), /died/)
+  assert.equal(await postSummary(run.ledger, run.comments, '### agent-factory: PASS'), 'https://github.com/acme/app/issues/5#issuecomment-1')
+  assert.equal(await postSummary(run.ledger, run.comments, '### agent-factory: PASS'), 'https://github.com/acme/app/issues/5#issuecomment-1')
+  assert.equal(run.posts.length, 1)
 })
 
 test('a run from before the status comment, with posted:announced and no ID, posts a status comment', async () => {

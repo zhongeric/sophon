@@ -28,9 +28,9 @@ export function ghComments(run: Gh, pr: number): Comments {
       return { url, at }
     },
     async list() {
-      type Raw = { author: { login: string }; body: string; createdAt: string }
+      type Raw = { author: { login: string }; body: string; createdAt: string; url: string }
       const { comments } = JSON.parse(await run(['pr', 'view', String(pr), '--json', 'comments'])) as { comments: Raw[] }
-      return comments.map((comment) => ({ author: comment.author.login, body: comment.body, createdAt: comment.createdAt }))
+      return comments.map((comment) => ({ author: comment.author.login, body: comment.body, createdAt: comment.createdAt, url: comment.url }))
     },
   }
 }
