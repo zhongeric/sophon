@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { defaultBudgetSeconds } from '../src/cloudflare/alarm.ts'
 import { profiles } from '../src/core/profiles.ts'
-import { developRoles, guideFiles, researchRoles, reviewRoles, type Role } from '../src/core/roles.ts'
+import { developRoles, guideFiles, researchRoles, reviewRoles, swarmRoles, type Role } from '../src/core/roles.ts'
 
 const tables: Record<string, Record<string, Role>> = { review: reviewRoles, develop: developRoles, research: researchRoles }
 const shape = (role: Role) => ({ guides: role.guides, stackGuides: role.stackGuides, findings: role.findings, tests: role.tests, egress: role.egress })
@@ -71,7 +71,7 @@ test('the research table has its nine roles, and only four of them may get the e
   assert.deepEqual(researchRoles.intake.guides, ['shared/factory.md', 'research/intake.md'])
 })
 
-test('surveyor and analyst get bounded subagents, both builders get unlimited ones, and the other roles get none', () => {
+test('surveyor, analyst and the swarm roles get bounded subagents, both builders get unlimited ones, and the other roles get none', () => {
   const limit = { concurrent: 3, perTurn: 6, tokens: 2_000_000 }
   assert.deepEqual(researchRoles.surveyor.subagents, limit)
   assert.deepEqual(researchRoles.analyst.subagents, limit)
@@ -80,6 +80,8 @@ test('surveyor and analyst get bounded subagents, both builders get unlimited on
   for (const table of Object.values(tables)) {
     assert.deepEqual(ids(table, (role) => role.subagents !== undefined), ids(table, (role) => ['analyst', 'builder', 'surveyor'].includes(role.id)))
   }
+  // SD14: each swarm agent gets bounded subagents inside its unit.
+  for (const role of Object.values(swarmRoles)) assert.deepEqual(role.subagents, limit, role.id)
 })
 
 test('guideFiles holds each guide of each table and profile one time', () => {

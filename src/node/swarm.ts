@@ -22,9 +22,9 @@ const pausedExitCode = 3
 
 const usage = `Usage: npm run swarm -- --ask <text> [options]
 
-Runs a swarm: a root session plans build and program units that work at the same time, each in its own scope and
-checked by an oracle that it cannot change. A program unit runs a script on shards of its scope, and starts build units
-for the shards that fail. The host checks the union of their changes with the root oracle, and opens a draft PR.
+Runs a swarm: a root agent plans units that work at the same time, each in its own scope and checked by an oracle that
+it cannot change, and directs them. Plan and program units direct their own build units. A program unit runs a script
+on shards of its scope. The host checks the union of the changes with the root oracle, and opens a draft PR.
 
 Options:
   --repo <path>          Repository (default: current directory). It needs an origin on GitHub.
@@ -33,9 +33,9 @@ Options:
   --base <branch>        The branch to build on and to open the PR against (default: main)
   --run <id>             Resume a run; the other options come from its ledger
   --runs-dir <path>      Where runs live (default: <agent-factory>/runs)
-  --parallel <n>         At most n agent sessions at the same time (default 4)
+  --parallel <n>         At most n agent turns at the same time (default 4)
   --slots <n>            Checkouts that run oracles at the same time (default 2)
-  --models <path>        JSON that overrides models: { "root": ..., "repair": ..., "second": { "claude": ..., "codex": ... } }
+  --models <path>        JSON that overrides the model of the root: { "root": { "provider": ..., "model": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
   --budget <usd>         Cost budget in USD. At two times the budget, the run asks you to raise it or to stop.
   --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
@@ -134,7 +134,7 @@ async function newInput(values: Record<string, string | boolean | undefined>): P
     base,
     baseRef,
     config,
-    models: { ...defaultSwarmModels, ...overrides, second: { ...defaultSwarmModels.second, ...overrides.second } },
+    models: { ...defaultSwarmModels, ...overrides },
     runId: `swarm-${stamp}`,
     source: `${repo} on ${baseRef}`,
     ...(values.parallel !== undefined ? { parallel: parseParallel(String(values.parallel)) } : {}),
