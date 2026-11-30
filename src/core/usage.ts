@@ -75,9 +75,17 @@ export function parseBudget(value: unknown): number {
   return budget
 }
 
-/** A budget needs a price for every model of the run, as a missing key stops the run before any work. */
+/** The model whose price counts for a model without its own price, so that a new model needs no new entry in MODEL_PRICES. */
+export const defaultPriceModel = 'claude-opus-5-5'
+
+/** The price of a model, else the price of defaultPriceModel. Undefined when MODEL_PRICES has neither. */
+export function priceOf(prices: Prices, model: string): ModelPrice | undefined {
+  return Object.hasOwn(prices, model) ? prices[model] : prices[defaultPriceModel]
+}
+
+/** A budget needs a price for every model of the run, its own or the default, as a missing price stops the run before any work. */
 export function checkPriced(models: string[], prices: Prices): void {
-  const missing = [...new Set(models)].filter((model) => !(model in prices))
+  const missing = [...new Set(models)].filter((model) => priceOf(prices, model) === undefined)
   if (missing.length > 0) throw new StopError(`the run has a budget, but MODEL_PRICES has no price for: ${missing.join(', ')}`)
 }
 
@@ -182,7 +190,7 @@ export function spendOf(ledger: Ledger, prices: Prices): { usd: number; unpriced
   let usd = 0
   const unpriced = new Set<string>()
   for (const agent of usageOf(ledger).agents) {
-    const price = prices[agent.model]
+    const price = priceOf(prices, agent.model)
     if (price) usd += costOf(agent.tokens, price)
     else unpriced.add(agent.model)
   }
@@ -205,13 +213,21 @@ export function usageSection(
   let usd = 0
   const unpriced = new Set<string>()
   const lines = rows.map((row) => {
-    const price = prices[row.model]
+    const price = priceOf(prices, row.model)
     const cost = row.usd ?? (price ? costOf(row.tokens, price) : undefined)
     const missing = row.usd === undefined ? (price ? [] : [row.model]) : (row.unpriced ?? [])
+    const borrowed = row.usd === undefined && price !== undefined && !Object.hasOwn(prices, row.model)
     total = addTokens(total, row.tokens)
     usd += cost ?? 0
     for (const model of missing) unpriced.add(model)
-    const shown = cost === undefined ? 'no price' : missing.length > 0 ? `${formatUsd(cost)} (no price: ${missing.join(', ')})` : formatUsd(cost)
+    const shown =
+      cost === undefined
+        ? 'no price'
+        : missing.length > 0
+          ? `${formatUsd(cost)} (no price: ${missing.join(', ')})`
+          : borrowed
+            ? `${formatUsd(cost)} (price of ${defaultPriceModel})`
+            : formatUsd(cost)
     return tableRow(row.step, row.model, row.tokens, shown)
   })
   return [
@@ -308,7 +324,7 @@ export function budgetGate(options: {
   /** The three most expensive steps by USD. Rows without a price do not show. */
   const costliest = () => {
     const rows = [...usageOf(ledger).agents, ...extra()].flatMap((row) => {
-      const price = prices[row.model]
+      const price = priceOf(prices, row.model)
       const usd = row.usd ?? (price ? costOf(row.tokens, price) : undefined)
       return usd === undefined ? [] : [{ step: row.step, usd }]
     })

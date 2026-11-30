@@ -5,7 +5,7 @@ import { credential } from '../src/node/credentials.ts'
 import { nodeRun } from '../src/node/platform.ts'
 import { fixtureRepo, gitSource, loopInput, module } from '../test/support/fixture.ts'
 
-// Runs one live bugs reviewer on Claude Haiku against the test fixture, signed with the nc Claude login.
+// Runs one live bugs reviewer on Opus 5.5 against the test fixture, signed with the nc Claude login.
 const repo = fixtureRepo()
 const input = await loopInput(repo, `smoke-${Date.now()}`)
 const run = await nodeRun({ config: input.config, runId: input.runId, runsDir: resolve('runs'), source: gitSource(repo) })
@@ -22,5 +22,5 @@ const context: RunContext = {
   tests: run.checker.tests,
 }
 const started = Date.now()
-const findings = await review(context, 'smoke.bugs', reviewRoles.bugs, { provider: 'claude', model: 'claude-haiku-5-5', thinking: 'low' }, { from: frozen.base, to: frozen.head }, '')
+const findings = await review(context, 'smoke.bugs', reviewRoles.bugs, { provider: 'claude', model: 'claude-opus-5-5', thinking: 'low' }, { from: frozen.base, to: frozen.head }, '')
 console.log(JSON.stringify({ seconds: (Date.now() - started) / 1000, findings, report: run.ledger.get('report:smoke.bugs:task') }, null, 1))

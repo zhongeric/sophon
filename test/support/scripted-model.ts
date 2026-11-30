@@ -38,11 +38,16 @@ const sse = (events: [string | null, unknown][]) =>
     headers: { 'content-type': 'text/event-stream' },
   })
 
+/** The bytes of a model request body. The SDK gives the body as bytes or as a stream. */
+export async function requestBytes(body: Uint8Array | ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  return body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer())
+}
+
 /** A dispatch that answers Claude and Codex requests from a script, with no network. */
 export function scriptedDispatch(script: Script, turns: Turn[]): Contracts.RuntimeOptions['dispatch'] {
   let calls = 0
   return async (request) => {
-    const body = JSON.parse(new TextDecoder().decode(request.body)) as Record<string, any>
+    const body = JSON.parse(new TextDecoder().decode(await requestBytes(request.body))) as Record<string, any>
     const provider = request.provider ?? (body.messages ? 'claude' : 'codex')
     const text = JSON.stringify(body)
     const role = /Agent role: ([a-z-]+)/.exec(text)?.[1] ?? 'unknown'

@@ -190,6 +190,7 @@ test('the counts persist in the ledger, and a replayed spawn or event adds nothi
       body: new Uint8Array(),
       endpoint: 'https://api.anthropic.com/v1/messages',
       headers: [],
+      length: 0,
       method: 'POST',
       origin: null,
       provider: 'claude',

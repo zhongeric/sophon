@@ -53,7 +53,7 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 | Agents stay in their workspace | An in-process shell, with no network, a hidden `.git`, and no writes through a symlink. |
 | Checks stay strong | Agents cannot write `.agent-factory.json`, protected paths or `.github/`. Check commands come from the config. |
 | A PR cannot change its own rules | On Cloudflare, the config comes from the base branch. |
-| Allowed models | Fable 5.2, Opus 5.5 and Sol, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
+| Allowed models | Opus 5.5, Opus 5.6, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
 | Keys stay in the host | A key goes only to its own provider. Check commands get an allowlisted environment. |
 
 Checks run the repository's code, as CI does. For unattended local runs, use a machine that holds only what the run
@@ -123,7 +123,7 @@ npm run review -- --run <id>                     # resume a run, also with npm r
 - **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
   status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
   times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). A budget counts only the model cost. Reports show the usage.
+  `cache_write`, `output`). A budget counts only the model cost. A model without a price uses that of `claude-opus-5-5`.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
