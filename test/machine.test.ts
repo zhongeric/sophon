@@ -45,7 +45,7 @@ test('a command in the container cannot read the files next to the worktree, and
   process.env.ANTHROPIC_API_KEY = 'sk-test'
   process.env.FACTORY_TEST_SETTING = 'visible'
   try {
-    const result = await dockerMachine(runDir(), { image }).run('cat ../state.json; echo "key=${ANTHROPIC_API_KEY:-none} setting=${FACTORY_TEST_SETTING:-none}"', {
+    const result = await dockerMachine(runDir(), { image }).run('cat ../state.json 2>&1; echo "key=${ANTHROPIC_API_KEY:-none} setting=${FACTORY_TEST_SETTING:-none}"', {
       env: ['PATH', 'HOME', 'FACTORY_TEST_SETTING'],
       timeoutMs: 60_000,
     })
