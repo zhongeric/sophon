@@ -27,6 +27,7 @@ import shared_reviewer from '../../agents/shared/reviewer.md'
 import shared_ste from '../../agents/shared/ste.md'
 import spec from '../../agents/spec.md'
 import swarm_build from '../../agents/swarm/build.md'
+import swarm_program from '../../agents/swarm/program.md'
 import swarm_root from '../../agents/swarm/root.md'
 import type { Guides } from '../core/platform.ts'
 
@@ -60,6 +61,7 @@ const texts: Record<string, string> = {
   'shared/ste.md': shared_ste,
   'spec.md': spec,
   'swarm/build.md': swarm_build,
+  'swarm/program.md': swarm_program,
   'swarm/root.md': swarm_root,
 }
 

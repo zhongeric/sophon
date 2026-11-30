@@ -21,7 +21,7 @@ export type DevelopRoleId = 'spec' | 'planner' | 'builder'
 
 export type ResearchRoleId = 'intake' | 'surveyor' | 'generator' | 'preregistrar' | 'skeptic' | 'late-skeptic' | 'analyst' | 'writer' | 'builder'
 
-export type SwarmRoleId = 'root' | 'build'
+export type SwarmRoleId = 'root' | 'program' | 'build'
 
 /** What one specialized agent reads (its guidelines) and may do (its rails). */
 export type Role<Id extends string = string> = {
@@ -197,6 +197,7 @@ export const researchRoles: RoleTable<ResearchRoleId> = {
 /** The roles of a swarm run. A repair unit is a build unit with a wider scope. */
 export const swarmRoles: RoleTable<SwarmRoleId> = {
   root: { id: 'root', guides: ['shared/factory.md', 'swarm/root.md', 'shared/ste.md'], stackGuides: true, tests: false, egress: false, turnMs: minutes(12) },
+  program: { id: 'program', guides: ['shared/factory.md', 'swarm/program.md', 'shared/ste.md'], stackGuides: true, tests: false, egress: false, turnMs: minutes(12) },
   build: { id: 'build', guides: ['shared/factory.md', 'swarm/build.md', 'shared/ste.md'], stackGuides: true, tests: false, egress: false, turnMs: minutes(12) },
 }
 
