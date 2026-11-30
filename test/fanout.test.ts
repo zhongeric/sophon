@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import {
   attemptLimit,
+  fetchCollision,
+  fetchedFiles,
   holdoutRefusal,
   recordUnitResult,
   runUnits,
@@ -471,4 +473,33 @@ test('fanout: unit inputs put the fetched data over the commit files, and the un
       { id: 'u2', status: 'failed', attempts: 4, reason: 'lost' },
     ],
   })
+})
+
+test('fanout: merge gets the fetch outputs of each target at their paths, in target and path order', async () => {
+  const artifacts = memoryArtifacts()
+  const put = (text: string) => artifacts.put(bytes(text), { source: { command: 'nb fetch' }, media_type: 'application/octet-stream' })
+  const fetched = {
+    b: { 'runs/p/data/b.manifest.json': await put('{"target":"b"}'), 'data/b.txt': await put('data of b') },
+    a: { 'data/a.txt': await put('data of a'), 'shared.txt': await put('first') },
+    c: { 'shared.txt': await put('last') },
+  }
+  const files = await fetchedFiles(fetched, artifacts)
+  assert.deepEqual(files.map((file) => [file.path, new TextDecoder().decode(file.data)]), [
+    ['data/b.txt', 'data of b'],
+    ['runs/p/data/b.manifest.json', '{"target":"b"}'],
+    ['data/a.txt', 'data of a'],
+    ['shared.txt', 'last'],
+  ])
+  assert.deepEqual(await fetchedFiles({}, artifacts), [])
+  await assert.rejects(fetchedFiles({ a: { 'data/a.txt': 'f'.repeat(64) } }, artifacts), /the artifact f{64} of fetch a data\/a\.txt is missing/)
+})
+
+test('fanout: a fetch output replaces a file of the merge checkout, but one under the units directory or at a file and directory prefix is refused', () => {
+  const fetched = { a: { 'data/a.txt': 'x' }, b: { 'data/b.txt': 'y', 'run.py': 'z' } }
+  assert.equal(fetchCollision(fetched, ['run.py', 'prereg/p.md', 'data/b.txt', 'data/old.txt']), null)
+  assert.equal(fetchCollision(fetched, ['data']), 'fetch a declares the output data/a.txt, but the merge checkout has a file at data')
+  assert.equal(fetchCollision({ c: { data: 'x' } }, ['data/x.txt']), 'fetch c declares the output data, but the merge checkout has a directory at that path')
+  assert.equal(fetchCollision({ c: { 'runs/p/data/c.json': 'x' } }, ['runs/p']), 'fetch c declares the output runs/p/data/c.json, but the merge checkout has a file at runs/p')
+  assert.match(fetchCollision({ c: { '.agent-factory/units/units.json': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units\/units\.json,/)
+  assert.match(fetchCollision({ c: { '.agent-factory/units': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units,/)
 })

@@ -118,6 +118,7 @@ function context(plan: Plan, boxes: ScanBoxes) {
     commit: 'c0ffee',
     prereg: { hypothesis: 'hyp-001', path: 'prereg/hyp-001-v1.md', sha256: sha('prereg') },
     holdoutTargets: ['ngc-1234'],
+    holdoutFile: 'research/holdout.json',
     parallel: 2,
     cleanBox,
     files: async () => [{ path: 'nb.py', data: bytes('print(1)') }],
@@ -137,7 +138,7 @@ const threeTargets = ['field-a', 'field-b', 'field-c']
 test('sweep: a fetch that fails 1 + 3 times fails only the units of its target, and the sweep goes on', async () => {
   const { boxes, started } = fakeBoxes({ 'field-b': ['exit', 'exit', 'exit', 'exit'] })
   const plan = { targets: threeTargets, units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b']), unitOf('u-c', ['field-c'])] }
-  const { sweep, artifacts, checks, notices } = context(plan, boxes)
+  const { sweep, artifacts, checks, notices, merges } = context(plan, boxes)
   const result = await runSweep(sweep)
   assert.equal(result.reason, '')
   assert.equal(started.filter((job) => job.name === 'field-b').length, 4)
@@ -157,6 +158,14 @@ test('sweep: a fetch that fails 1 + 3 times fails only the units of its target, 
   assert.ok([...pools(true)].every((pool) => pool.endsWith('-sweep')))
   // A unit gets the commit files and the data of its target from the store.
   assert.deepEqual(started.find((job) => job.name === 'u-a')?.inputs, ['nb.py', 'data/field-a.txt'])
+  // Merge gets no file of the failed fetch.
+  assert.deepEqual(merges[0]?.files, [
+    'data/field-a.txt',
+    'data/field-c.txt',
+    '.agent-factory/units/u-a/candidate.txt',
+    '.agent-factory/units/u-c/candidate.txt',
+    '.agent-factory/units/units.json',
+  ])
   const table = await artifacts.get(result.table ?? '')
   assert.deepEqual(JSON.parse(decode(table ?? new Uint8Array())), { candidates: [{ unit: 'u-a' }, { unit: 'u-c' }] })
 })
@@ -196,18 +205,80 @@ test('sweep: a holdout target fails the sweep before any fetch', async () => {
   assert.deepEqual(notices, [])
 })
 
-test('sweep: merge gets the units directory in unit ID order', async () => {
+test('sweep: merge gets the fetch outputs in target order, then the units directory in unit ID order', async () => {
   const { boxes } = fakeBoxes()
   const plan = { targets: threeTargets, units: [unitOf('u-c', ['field-c']), unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
   const { sweep, merges } = context(plan, boxes)
   assert.equal((await runSweep(sweep)).reason, '')
   assert.deepEqual(merges[0]?.units, ['u-a', 'u-b', 'u-c'])
   assert.deepEqual(merges[0]?.files, [
+    'data/field-a.txt',
+    'data/field-b.txt',
+    'data/field-c.txt',
     '.agent-factory/units/u-a/candidate.txt',
     '.agent-factory/units/u-b/candidate.txt',
     '.agent-factory/units/u-c/candidate.txt',
     '.agent-factory/units/units.json',
   ])
+})
+
+test('sweep: local merge inputs above 32 MiB pass without a platform limit', async () => {
+  const size = 6 * 1024 * 1024
+  const { boxes } = fakeBoxes({}, () => 'x'.repeat(size))
+  const plan = { targets: threeTargets, units: threeTargets.map((target) => unitOf('u-' + target, [target])) }
+  const { sweep, merges } = context(plan, boxes)
+  const cleanBox = sweep.cleanBox
+  let mergeBytes = 0
+  sweep.cleanBox = async (key, files) => {
+    if (key.endsWith('.merge')) mergeBytes = (files ?? []).reduce((sum, file) => sum + file.data.length, 0)
+    return cleanBox(key, files)
+  }
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, '')
+  assert.ok(result.table)
+  assert.ok(mergeBytes > 32 * 1024 * 1024)
+  assert.equal(merges.length, 1)
+  assert.deepEqual(merges[0]?.units, threeTargets.map((target) => 'u-' + target))
+})
+
+test('sweep: merge inputs over the limit fail the sweep before the merge box', async () => {
+  const { boxes } = fakeBoxes()
+  const plan = { targets: threeTargets, units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b']), unitOf('u-c', ['field-c'])] }
+  const { sweep, merges } = context(plan, boxes)
+  // Each data file has 15 bytes, so the third target puts the total over 30.
+  sweep.mergeLimit = 30
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, 'sweep merge: the merge inputs are over the limit of 30 bytes, with 45 bytes or more')
+  assert.equal(result.table, null)
+  assert.deepEqual(merges, [])
+})
+
+test('sweep: a fetch output at the path of a commit file replaces it at merge', async () => {
+  const { boxes } = fakeBoxes()
+  const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
+  const { sweep } = context(plan, boxes)
+  sweep.files = async () => [{ path: 'nb.py', data: bytes('print(1)') }, { path: 'data/field-b.txt', data: bytes('old') }]
+  const cleanBox = sweep.cleanBox
+  let merged: InputFile[] = []
+  sweep.cleanBox = async (key, files) => {
+    if (key.endsWith('.merge')) merged = files ?? []
+    return cleanBox(key, files)
+  }
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, '')
+  assert.equal(decode(merged.find((file) => file.path === 'data/field-b.txt')?.data ?? new Uint8Array()), 'data of field-b')
+})
+
+test('sweep: a fetch output under a file of the merge checkout fails the sweep before the units, with the target and the path', async () => {
+  const { boxes, started } = fakeBoxes()
+  const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
+  const { sweep, merges } = context(plan, boxes)
+  sweep.files = async () => [{ path: 'nb.py', data: bytes('print(1)') }, { path: 'data', data: bytes('old') }]
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, 'sweep merge: fetch field-a declares the output data/field-a.txt, but the merge checkout has a file at data')
+  assert.equal(result.table, null)
+  assert.deepEqual(merges, [])
+  assert.deepEqual(started.filter((job) => job.name.startsWith('u-')), [])
 })
 
 test('sweep: two targets with the same data give one object in the data store', async () => {

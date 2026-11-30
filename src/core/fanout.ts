@@ -213,6 +213,38 @@ export function unitInputs(files: () => Promise<TreeInputFile[]>, fetched: Recor
   }
 }
 
+/**
+ * The data files of the fetches for merge: each output file of each target at its fetch path, in target order, then in
+ * path order. A path that two targets give occurs one time, with the bytes of the last target, as in unitInputs.
+ */
+export async function fetchedFiles(fetched: Record<string, DomainOutputs>, artifacts: Pick<Artifacts, 'get'>): Promise<InputFile[]> {
+  const data = new Map<string, Uint8Array>()
+  for (const [target, outputs] of Object.entries(fetched))
+    for (const [path, sha] of Object.entries(outputs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      data.set(path, await artifactBytes(artifacts, sha, `fetch ${target} ${path}`))
+  return [...data].map(([path, bytes]) => ({ path, data: bytes }))
+}
+
+/**
+ * The reason to refuse the fetch outputs of merge, or null. An output can replace a file of the merge checkout
+ * (`checkout`), as in unitInputs. An output in the units directory, at a directory of the checkout, or under a file of
+ * the checkout is refused, because the host cannot write it there.
+ */
+export function fetchCollision(fetched: Record<string, DomainOutputs>, checkout: Iterable<string>): string | null {
+  const files = new Set(checkout)
+  const parents = (path: string) => path.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))
+  const dirs = new Set([...files].flatMap(parents))
+  for (const [target, outputs] of Object.entries(fetched))
+    for (const path of Object.keys(outputs).sort()) {
+      if (path === unitsDir || path.startsWith(`${unitsDir}/`))
+        return `fetch ${target} declares the output ${path}, but that path is in the units directory of merge`
+      if (dirs.has(path)) return `fetch ${target} declares the output ${path}, but the merge checkout has a directory at that path`
+      const file = parents(path).find((dir) => files.has(dir))
+      if (file !== undefined) return `fetch ${target} declares the output ${path}, but the merge checkout has a file at ${file}`
+    }
+  return null
+}
+
 /** The units.json of merge, also kept in the calibration round for the report. */
 export function unitsManifest(results: UnitResult[]): UnitsManifest {
   return { units: results.map((result) => ({ id: result.id, status: result.status, attempts: result.attempts, ...(result.reason !== undefined ? { reason: result.reason } : {}) })) }
