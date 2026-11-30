@@ -178,6 +178,8 @@ export type Trace = {
   counts: Record<Point, number>
   /** Errors outside the engine, for example an alarm that threw. */
   errors: string[]
+  /** Each ledger key whose last value in factory_ledger_log is not its value in factory_ledger, as `<object> <run> <key>`. */
+  ledgerDrift: string[]
 }
 
 const terminal = ['passed', 'failed', 'error']
@@ -248,6 +250,7 @@ export function violations(trace: Trace, reference: Trace): string[] {
     const [a, b] = [text(actual), text(expected)]
     if (a !== b) found.push(`${name} differ from the reference: ${difference(a, b)}`)
   }
+  if (trace.ledgerDrift.length > 0) found.push(`the ledger log does not give the ledger: ${trace.ledgerDrift.slice(0, 3).join(', ')}`)
   same('the report lines', trace.report, reference.report)
   same('the commits', trace.commits, reference.commits, maskMessage)
   same('the comments', trace.comments, reference.comments)
@@ -377,6 +380,7 @@ function objectStorage(sim: Simulation, instance: Instance) {
     transactionSync<T>(operation: () => T): T {
       alive()
       const name = `sim_${++savepoints}`
+      const steps = sim.steps.length
       object.db.exec(`savepoint ${name}`)
       try {
         const result = operation()
@@ -385,6 +389,8 @@ function objectStorage(sim: Simulation, instance: Instance) {
       } catch (error) {
         object.db.exec(`rollback to ${name}`)
         object.db.exec(`release ${name}`)
+        // A rolled-back transaction finished no step.
+        sim.steps.length = steps
         throw error
       }
     },
@@ -899,6 +905,7 @@ export async function simulate(seed: number, kind: RunKind, faults: Fault[], lim
     }
     return {
       calls: sim.calls,
+      ledgerDrift: [...sim.objects.values()].flatMap(ledgerDrift),
       comments: mock.state.comments.map((comment) => ({ body: comment.body, issue: comment.issue })),
       commits,
       counts: { ...sim.counts },
@@ -921,6 +928,18 @@ export async function simulate(seed: number, kind: RunKind, faults: Fault[], lim
     rmSync(repo, { force: true, recursive: true })
     rmSync(mock.machineRoot, { force: true, recursive: true })
   }
+}
+
+/** The keys of an object whose ledger the log does not give: the last logged value of each key is its value in factory_ledger. */
+function ledgerDrift(object: SimObject): string[] {
+  const tables = object.db.prepare("select name from sqlite_master where type = 'table' and name in ('factory_ledger', 'factory_ledger_log')").all()
+  if (tables.length < 2) return []
+  type Row = { run: string; key: string; value: string }
+  const logged = new Map((object.db.prepare('select run, key, value from factory_ledger_log order by id').all() as Row[]).map((row) => [`${row.run} ${row.key}`, row.value]))
+  const ledger = object.db.prepare('select run, key, value from factory_ledger').all() as Row[]
+  const drift = ledger.filter((row) => logged.get(`${row.run} ${row.key}`) !== row.value).map((row) => `${object.name} ${row.run} ${row.key}`)
+  const kept = new Set(ledger.map((row) => `${row.run} ${row.key}`))
+  return [...drift, ...[...logged.keys()].filter((key) => !kept.has(key)).map((key) => `${object.name} ${key} (only in the log)`)]
 }
 
 /** The most alarm calls of a reference run. It has no faults, so it ends long before. */

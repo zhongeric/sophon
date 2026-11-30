@@ -65,7 +65,7 @@ The principles of the development workflow hold. These follow from them.
 | 5 Build | build | builder, on a branch of the notebook | Writes only `analysis/<id>/`, so a prereg puts a changed search there, not in the domain's package. Checkpoints and static rules as today. |
 | 6 Calibrate | done-looks-like | host | Runs the domain's `known` and `inject` commands on the search partition. A fan-out config (section 6.3) replaces them: the box runs `plan` on a clean checkout, then `fetch` for each target. A plan target in the holdout file fails the round, and no unit starts. Each unit is a ledger step on a scan box, in a pool of `parallel` units (default 32). A unit over 3 times its expected time, on a lost box, or with a non-zero exit starts again on another box, at most 3 times. Then `merge` gets it as failed. `merge` on a new clean checkout, with the declared `fetch` outputs at their paths, gives the `known` and `inject` outputs. A `fetch` output in the units directory, or with a file and a directory at the same path, fails the round. Recall under the prereg threshold goes back to the builder, in two rounds at most. After the second round, the host stops with a blocker and asks the user. After a calibration passes, the host runs `analyze` on a new clean checkout of the calibrated commit, as a detached job. A failed analysis goes back to the builder one time, in a round of its own, then the host stops with a blocker. |
 | 7 Sweep | none | host, on scan boxes | Runs one time for each frozen prereg, after the analysis passes. The sweep `plan` runs on a clean checkout. A plan target in the holdout file fails the sweep before any fetch. `fetch` runs for each target on a scan box with egress, in a pool of `fetch_parallel`. `unit` runs for each unit on a scan box without egress. Each fetch and each unit is a ledger step, with 3 restarts at most. A unit whose fetch failed fails without a start. `merge` on a new clean checkout, with the declared outputs of each done fetch at their paths, gives the candidate table, an artifact. A `fetch` output in the units directory, or with a file and a directory at the same path, fails the sweep. The data files go to the data store. A failed sweep stops the run with a blocker. |
-| 8 Screen | light reviewer | screeners on a cheap model, in batches | Each label cites an artifact. One screener labels each batch. A `not sure` label goes to a second screener on the other family. |
+| 8 Screen | light reviewer | screeners, in batches | Each label cites an artifact. One screener labels each batch. A `not sure` label goes to a second screener on the other family. |
 | 9 Vet | full review loop | skeptic tracks. Then the analyst answers, as the patch agent does. Then late skeptics on the other family | Context-free skeptics. The evidence check on artifacts. The analyst lists every objection as addressed or conceded. A conceded critical or high objection goes to the user. The domain's checks are host findings. The skeptics, the analyst and the writer get the analysis outputs as artifacts. After analyst changes, the host runs the analysis again. A failure stops the run with a blocker. |
 | 10 Holdout | none | host | The egress refuses the holdout to agents from the start of the run. It refuses the holdout to box commands only after RG1. The host permits only `evaluate` in stage 10 and `reproduce` in stage 11 to read the holdout. In this stage, the host runs the domain's `evaluate` command on the holdout, with the frozen prereg. Its output is the outcome: recovered, inconsistent, excluded or insufficient. |
 | 11 Dossier | ready PR | writer, then the code review loop on the analysis code | Each number cites an artifact. Each item of the domain's checklist has a status: ruled out, open or not tested. Coverage and completeness. After review fixes, the analysis runs again. A failed analysis or a changed analysis hash fails the run, and the PR stays a draft. The host runs the domain's `reproduce` command on a clean box and compares the hashes of the calibration and of the analysis. |
@@ -77,7 +77,7 @@ conceded objection. A blocker still stops the run.
 ### Scout
 
 A second, smaller workflow watches for new developments. A cron reads the domain's `feeds`, for example new papers,
-alerts and data releases. Screeners on the cheap tier match each item against the open programs and the notebook's
+alerts and data releases. Screeners match each item against the open programs and the notebook's
 interests. The host posts a weekly digest issue and opens proposal issues. A proposal becomes a program only when the
 user labels it. Scout is read-only and periodic: a cron trigger and a Durable Object alarm. Phase R4 builds it.
 
@@ -103,8 +103,7 @@ user labels it. Scout is read-only and periodic: a cron trigger and a Durable Ob
   A spawn over a limit fails with an error that the agent sees.
 - **Diversity:** generators and skeptics get different model families and different lenses, because agents of one
   family can share a mistake. The family-swap check applies to the skeptic passes.
-- **Model tiers:** screeners on a cheap tier. Judgment roles on the strong tier. A research run has its own
-  allowed list.
+- **Models:** each role uses a model of the one allowed list of agent-factory (SD10 of the swarm spec).
 
 ## 6. Fit with the code
 
@@ -287,7 +286,7 @@ as profile guides do today.
 | RD5 | PASS means a discovery, or a calibrated result | A calibrated result. |
 | RD6 | The domain in agent-factory, or in the notebook | In the notebook. agent-factory holds only the workflow, the roles and the rails. |
 | RD7 | Local or Cloudflare first | Cloudflare. Local for tests and development. |
-| RD8 | One model tier, or tiers | Two tiers. The family swap holds for skeptics. |
+| RD8 | One model tier, or tiers | One allowed list for all workflows (SD10 of the swarm spec). The family swap holds for skeptics. |
 | RD9 | Web search for research roles: off while the holdout is locked, or open | Open. Web search runs at the provider, outside the egress and the lock. The user accepts that it can reach holdout data (RG10). |
 
 ## 10. Gaps
