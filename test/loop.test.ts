@@ -505,12 +505,12 @@ test('at the cost budget, the run posts a notice; at twice the budget, it asks, 
   assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ stopped: boolean }>('result')?.stopped, true)
 })
 
-test('a budget with a configured model without a price stops the run before any work', async () => {
+test('a budget with a configured model without its own price and without the default price stops the run before any work', async () => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   await assert.rejects(
-    runLoop(repo, 'unpriced', runsDir(), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'claude-opus-5-5': testPrices['claude-opus-5-5'] } }),
-    (error: unknown) => error instanceof StopError && /no price for: gpt-6\.2-sol$/.test(error.message),
+    runLoop(repo, 'unpriced', runsDir(), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'gpt-6.2-sol': testPrices['gpt-6.2-sol'] } }),
+    (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(turns.length, 0)
 })

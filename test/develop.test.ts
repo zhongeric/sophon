@@ -1467,12 +1467,12 @@ test('develop: a hotfix run raises the budget at twice the budget with a notice,
   assert.match(result.report, /^Budget: \$20\d\.\d{2}\. Spent: \$15\d\.\d{2}\.$/m)
 })
 
-test('develop: a budget with a configured model without a price stops the run before any work', { timeout: 120_000 }, async () => {
+test('develop: a budget with a configured model without its own price and without the default price stops the run before any work', { timeout: 120_000 }, async () => {
   const { repo } = developRepo()
   const requests: ReviewRequest[] = []
   await assert.rejects(
-    runBudget(repo, runsDir(), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'claude-opus-5-5': budgetPrices['claude-opus-5-5'] } }),
-    (error: unknown) => error instanceof StopError && /no price for: gpt-6\.2-sol$/.test(error.message),
+    runBudget(repo, runsDir(), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'gpt-6.2-sol': budgetPrices['gpt-6.2-sol'] } }),
+    (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(requests.length, 0)
 })
