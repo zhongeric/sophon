@@ -249,8 +249,8 @@ commands are the oracle and the tests, as jobs.
 
 ### 9.1 Models
 
-- The allowed list of agent-factory, for all workflows, is Opus 5.5, Opus 5.6, Astra 6, Astra 6.2 and Fable 5.2. The
-  host refuses each other model (SG14).
+- The allowed list of agent-factory, for all workflows, is Opus 5.5, Opus 5.6, Astra 6, Astra 6.2, Sol 6.2 and Fable
+  5.2. The host refuses each other model (SG14).
 - Each unit names its model. The default is Opus 5.5 for each kind.
 - The build units of one parent get the same start of the prompt: the role, the interfaces and the oracle. Thus the
   prompt cache of the provider serves it.
@@ -378,7 +378,7 @@ The directive is true only when the numbers show it. Each report gives these:
 | SD7 | Git trees in the run object, or blobs by hash | Blobs, manifests and overlays. Git only at delivery. |
 | SD8 | One box for each run, nanocode hands for all agents, or a pool of jobs | A pool of jobs, with each key from its inputs. A machine runs only the work of implementation or research. A plan or program agent can get a machine as a nanocode hand for one turn, when its work needs real commands. |
 | SD9 | Each turn fits in one alarm call (D12), or a reset in a turn is normal | Normal. A job runs to its end when its caller stops, so the next call finds it. D12 stays for the current workflows until S4. |
-| SD10 | Cheap models for build units, or one list of frontier models | One allowed list for all workflows: Opus 5.5, Opus 5.6, Astra 6, Astra 6.2 and Fable 5.2. Each unit names its model. |
+| SD10 | Cheap models for build units, or one list of frontier models | One allowed list for all workflows: Opus 5.5, Opus 5.6, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2. Each unit names its model. |
 | SD11 | One PR for each run, or one for each subtree of a child of the root | The root interfaces first, then one PR for each subtree of a child of the root. Only the user or the `merge` permission merges. |
 | SD12 | A budget for each subtree, or one for the run | One for the run (G6). Units and subtrees meter their spend, but have no limit. A later policy layer can add limits and smart retries (SG15). |
 | SD13 | Each unit asks the user, or the tree answers first | The manager answers `run` questions. For the root, the host takes the recommendation (D11). The host removes duplicate `user` questions. |
@@ -401,7 +401,7 @@ The directive is true only when the numbers show it. Each report gives these:
 | SG11 | The job queue on Cloudflare | A queue in pool objects, divided by job key, until a measurement shows that Cloudflare Queues are necessary. |
 | SG12 | A store for 10^6 logs on Node | SQLite for S1 and S2. Postgres when a scripted run of 10^6 units needs it. |
 | SG13 | Open-weight models, for example Qwen and Kimi, for very simple tasks | Not in the allowed list. The user adds them later. |
-| SG14 | Models that nanocode-ts does not list | The pinned build lists neither Opus 5.6 nor Astra 6.2. S0 moves the pin to a build with Astra 6.2. Opus 5.6 stays out of the defaults until a build lists it. |
+| SG14 | Models that nanocode-ts does not list | The pinned build lists neither Opus 5.6, Astra 6.2 nor Sol 6.2. S0 moves the pin to a build with Astra 6.2 and Sol 6.2. Opus 5.6 stays out of the defaults until a build lists it. |
 | SG15 | Limits on spend and retries for each unit or subtree | None in the core. The run budget of G6 stops a run that spends too much. A later policy layer can add limits and smart retries. |
 
 ## 16. Build plan
