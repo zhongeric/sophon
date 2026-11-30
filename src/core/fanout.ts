@@ -226,15 +226,22 @@ export async function fetchedFiles(fetched: Record<string, DomainOutputs>, artif
 }
 
 /**
- * The reason to refuse the fetch outputs of merge, or null. A declared output path must not be a file of the merge
- * checkout (`checkout`) or a path under the units directory, because the host writes the file over it without a sign.
+ * The reason to refuse the fetch outputs of merge, or null. An output can replace a file of the merge checkout
+ * (`checkout`), as in unitInputs. An output in the units directory, at a directory of the checkout, or under a file of
+ * the checkout is refused, because the host cannot write it there.
  */
 export function fetchCollision(fetched: Record<string, DomainOutputs>, checkout: Iterable<string>): string | null {
-  const paths = new Set(checkout)
+  const files = new Set(checkout)
+  const parents = (path: string) => path.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'))
+  const dirs = new Set([...files].flatMap(parents))
   for (const [target, outputs] of Object.entries(fetched))
-    for (const path of Object.keys(outputs).sort())
-      if (paths.has(path) || path === unitsDir || path.startsWith(`${unitsDir}/`))
-        return `fetch ${target} declares the output ${path}, but the merge checkout already has a file at that path`
+    for (const path of Object.keys(outputs).sort()) {
+      if (path === unitsDir || path.startsWith(`${unitsDir}/`))
+        return `fetch ${target} declares the output ${path}, but that path is in the units directory of merge`
+      if (dirs.has(path)) return `fetch ${target} declares the output ${path}, but the merge checkout has a directory at that path`
+      const file = parents(path).find((dir) => files.has(dir))
+      if (file !== undefined) return `fetch ${target} declares the output ${path}, but the merge checkout has a file at ${file}`
+    }
   return null
 }
 

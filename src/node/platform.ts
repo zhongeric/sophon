@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
@@ -319,6 +319,14 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
       const tree = join(dir, `clean-${cleanCheckouts}`)
       if (existsSync(tree)) await git(options.repo, 'worktree', 'remove', '--force', tree)
       await git(options.repo, 'worktree', 'add', '--detach', tree, commit)
+      if (files.length > 0) {
+        const replacements = new Set(files.map((file) => file.path))
+        // Only exact committed paths can replace symlinks. A fresh checkout has no symlink above a tracked path.
+        for (const entry of (await git(tree, 'ls-files', '--stage', '-z')).split('\0')) {
+          const path = entry.slice(entry.indexOf('\t') + 1)
+          if (entry.startsWith('120000 ') && replacements.has(path)) unlinkSync(join(tree, path))
+        }
+      }
       writeInputs(tree, files)
       return { ...localMachine(tree), id: crypto.randomUUID(), read: diskFileSystem(tree).read }
     },

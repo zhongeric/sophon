@@ -253,15 +253,32 @@ test('sweep: merge inputs over the limit fail the sweep before the merge box', a
   assert.deepEqual(merges, [])
 })
 
-test('sweep: a fetch output at the path of a commit file fails the sweep before the merge box, with the target and the path', async () => {
+test('sweep: a fetch output at the path of a commit file replaces it at merge', async () => {
   const { boxes } = fakeBoxes()
   const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
-  const { sweep, merges } = context(plan, boxes)
+  const { sweep } = context(plan, boxes)
   sweep.files = async () => [{ path: 'nb.py', data: bytes('print(1)') }, { path: 'data/field-b.txt', data: bytes('old') }]
+  const cleanBox = sweep.cleanBox
+  let merged: InputFile[] = []
+  sweep.cleanBox = async (key, files) => {
+    if (key.endsWith('.merge')) merged = files ?? []
+    return cleanBox(key, files)
+  }
   const result = await runSweep(sweep)
-  assert.equal(result.reason, 'sweep merge: fetch field-b declares the output data/field-b.txt, but the merge checkout already has a file at that path')
+  assert.equal(result.reason, '')
+  assert.equal(decode(merged.find((file) => file.path === 'data/field-b.txt')?.data ?? new Uint8Array()), 'data of field-b')
+})
+
+test('sweep: a fetch output under a file of the merge checkout fails the sweep before the units, with the target and the path', async () => {
+  const { boxes, started } = fakeBoxes()
+  const plan = { targets: ['field-a', 'field-b'], units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
+  const { sweep, merges } = context(plan, boxes)
+  sweep.files = async () => [{ path: 'nb.py', data: bytes('print(1)') }, { path: 'data', data: bytes('old') }]
+  const result = await runSweep(sweep)
+  assert.equal(result.reason, 'sweep merge: fetch field-a declares the output data/field-a.txt, but the merge checkout has a file at data')
   assert.equal(result.table, null)
   assert.deepEqual(merges, [])
+  assert.deepEqual(started.filter((job) => job.name.startsWith('u-')), [])
 })
 
 test('sweep: two targets with the same data give one object in the data store', async () => {

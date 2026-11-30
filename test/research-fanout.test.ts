@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -7,10 +7,11 @@ import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { runDomainCommand } from '../src/core/research-commands.ts'
 import { research } from '../src/core/workflows/research.ts'
+import { git } from '../src/node/git.ts'
 import { nodeResearch } from '../src/node/platform.ts'
 import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
-import { archive, fanOutConfig, notebook, prices, researchInput, researchScript, runResearch } from './support/research.ts'
+import { archive, fanOutConfig, notebook, prices, researchInput, researchScript, runResearch, sweepConfig } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
 
 const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-fanout-runs-'))
@@ -72,17 +73,38 @@ test('research fan-out: a lost unit starts again, and merge gets the fetch outpu
   assert.ok(notices.some((text) => /, has 3 units of 180 expected seconds\.$/.test(text)), notices.join('\n'))
 })
 
-test('research fan-out: a fetch output at the path of a commit file fails the round before merge, with the target and the path', { timeout: 300_000 }, async () => {
-  const collide = { ...fanOutConfig, commands: { ...fanOutConfig.commands, fetch: `${fanOutConfig.commands.fetch} collide` } }
-  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: collide } })
+test('research fan-out: a fetch output at the path of a commit file replaces it at merge', { timeout: 300_000 }, async () => {
+  const { repo, base } = notebook({ config, committed: { 'runs/hyp-001/data/field-a.manifest.json': 'stale' } })
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
   const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'f4'), { channel, dispatch: scriptedDispatch(researchScript(), []) })
-  assert.equal(result.status, 'blocked', result.report)
-  const rounds = calibrations(deps.ledger)
-  assert.equal(rounds[0]?.pass, false)
-  assert.equal(rounds[0]?.reason, 'merge: fetch field-a declares the output research/checklist.md, but the merge checkout already has a file at that path')
-  assert.doesNotMatch(result.report, /calibrate\.hyp-001\.1\.merge/)
+  assert.equal(result.status, 'ready', result.report)
+  assert.equal(calibrations(deps.ledger).at(-1)?.pass, true)
 })
+
+for (const scenario of [
+  { name: 'calibration', research: fanOutConfig, alias: 'runs/hyp-001/data/field-a.manifest.json' },
+  { name: 'sweep', research: sweepConfig(), alias: 'data/field-000.txt' },
+]) {
+  test(`research fan-out: ${scenario.name} merge replaces a committed file alias without writing through it`, { timeout: 300_000 }, async () => {
+    const original = join(scenario.alias, '..', 'stale.txt')
+    const { repo } = notebook({ config: { checks: { smoke: 'true' }, research: scenario.research }, committed: { [original]: 'stale' } })
+    symlinkSync('stale.txt', join(repo, scenario.alias))
+    await git(repo, 'add', '--', scenario.alias)
+    await git(repo, 'commit', '-m', 'file alias')
+    const base = (await git(repo, 'rev-parse', 'HEAD')).trim()
+    const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+    const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, `alias-${scenario.name}`), { channel, dispatch: scriptedDispatch(researchScript(), []) })
+    assert.equal(result.status, 'ready', result.report)
+    assert.equal(calibrations(deps.ledger).at(-1)?.pass, true)
+
+    const data = new TextEncoder().encode('replacement')
+    const box = await deps.cleanBox(base, 'check-alias', [{ path: scenario.alias, data }])
+    assert.deepEqual(await box.read(scenario.alias), data)
+    assert.deepEqual(await box.read(original), new TextEncoder().encode('stale'))
+    assert.equal((await box.run(`test ! -L '${scenario.alias}'`, { env: [], timeoutMs: 10_000 })).exit_code, 0)
+    await assert.rejects(deps.cleanBox(base, 'check-parent', [{ path: `${scenario.alias}/child`, data }]), /goes through the symlink/)
+  })
+}
 
 test('research fan-out: a budget runs past intake and counts only the model cost, with no compute cost in the cap question or the notices', { timeout: 120_000 }, async () => {
   const { repo, base } = notebook({ config })

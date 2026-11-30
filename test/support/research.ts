@@ -70,10 +70,10 @@ export function sweepConfig(options: { targets?: number; holdout?: boolean; fetc
  * comma list. With OMIT_ANALYSIS, reproduce does not give the analysis output.
  *
  * The fan-out commands give the same known and inject files: plan gives the units known, inject-1 and inject-2 on the
- * targets field-a and field-b, fetch writes data/<target>.txt and runs/<id>/data/<target>.manifest.json (with the option
- * collide, also research/checklist.md, a commit file), each unit checks
+ * targets field-a and field-b, fetch writes data/<target>.txt and runs/<id>/data/<target>.manifest.json, each unit checks
  * its data file and that the holdout file is absent, and writes a part of the rows. merge exits with code 2 when the
- * manifest of a plan target is absent, else it joins the parts into out/<id>/known.txt and inject.txt.
+ * manifest of a plan target is absent or is not the fetched one, else it joins the parts into out/<id>/known.txt and
+ * inject.txt.
  *
  * The sweep commands: sweep-plan gives the targets field-000 to field-<N - 1>, and one unit u-<target> for each target.
  * sweep-fetch gets the archive page of its target through AGENT_FACTORY_EGRESS and writes data/<target>.txt.
@@ -108,7 +108,7 @@ const written = (path, text) => {
 console.log(command + ' of ' + id + ' in ' + process.cwd())
 const dataManifest = (target) => 'runs/' + id + '/data/' + target + '.manifest.json'
 if (command === 'plan') console.log(JSON.stringify({ targets, units }))
-else if (command === 'fetch') console.log(JSON.stringify({ outputs: { ...written('data/' + arg + '.txt', 'data of ' + arg), ...written(dataManifest(arg), JSON.stringify({ target: arg })), ...(option === 'collide' ? written('research/checklist.md', 'fetched') : {}) } }))
+else if (command === 'fetch') console.log(JSON.stringify({ outputs: { ...written('data/' + arg + '.txt', 'data of ' + arg), ...written(dataManifest(arg), JSON.stringify({ target: arg })) } }))
 else if (command === 'unit') {
   const unit = units.find((entry) => entry.id === arg)
   const target = unit.targets[0]
@@ -116,7 +116,7 @@ else if (command === 'unit') {
   const text = arg === 'known' ? analysis.rows('known') : half(analysis.rows('inject'), arg === 'inject-1' ? 0 : 1)
   console.log(JSON.stringify({ outputs: written('part.txt', text) }))
 } else if (command === 'merge') {
-  if (targets.some((target) => !existsSync(dataManifest(target)))) process.exit(2)
+  if (targets.some((target) => !existsSync(dataManifest(target)) || readFileSync(dataManifest(target), 'utf8') !== JSON.stringify({ target }))) process.exit(2)
   const manifest = JSON.parse(readFileSync(arg + '/units.json', 'utf8'))
   if (manifest.units.some((unit) => unit.status !== 'done')) process.exit(1)
   const part = (unit) => readFileSync(arg + '/' + unit + '/part.txt', 'utf8')
@@ -158,9 +158,9 @@ export const prices: Prices = {
 /**
  * A notebook with a research config on main, a bare origin with main, and prereg/hyp-001-v1.md from an earlier run.
  * The working copy has an uncommitted holdout without a refuse list, and the files of `uncommitted`.
- * `config` replaces the config on main.
+ * `config` replaces the config on main, and main also has the files of `committed`.
  */
-export function notebook(options: { config?: Record<string, unknown>; uncommitted?: Record<string, string> } = {}): { repo: string; origin: string; base: string } {
+export function notebook(options: { config?: Record<string, unknown>; committed?: Record<string, string>; uncommitted?: Record<string, string> } = {}): { repo: string; origin: string; base: string } {
   const dir = mkdtempSync(join(tmpdir(), 'factory-notebook-'))
   const origin = join(dir, 'origin.git')
   const repo = join(dir, 'repo')
@@ -184,6 +184,7 @@ export function notebook(options: { config?: Record<string, unknown>; uncommitte
     'research/guides/method.md': 'METHOD GUIDE: cite the archive.\n',
     'research/run.mjs': runScript,
     'prereg/hyp-001-v1.md': earlierPrereg,
+    ...options.committed,
   })
   run('add', '-A')
   run('commit', '-q', '-m', 'notebook')

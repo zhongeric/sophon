@@ -990,8 +990,8 @@ type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOu
 
 /**
  * Stage 6 of a fan-out config: plan and fetch on one clean checkout, the units on the scan boxes, then merge on a new
- * clean checkout with the fetch outputs at their paths and the units directory. A fetch output at the path of a file of
- * that checkout fails the round. A scan box never gets the holdout file or a holdout target (RG1).
+ * clean checkout with the fetch outputs at their paths and the units directory. A fetch output that merge cannot get
+ * (fetchCollision) fails the round. A scan box never gets the holdout file or a holdout target (RG1).
  */
 async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string; round: number; head: string; threshold: number }): Promise<CalibrationRound> {
   const { deps, input } = stages
