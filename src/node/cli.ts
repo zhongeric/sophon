@@ -13,6 +13,7 @@ import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git, type GitSource } from './git.ts'
 import { fileLedger } from './ledger.ts'
+import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeRun } from './platform.ts'
 
 const exec = promisify(execFile)
@@ -43,6 +44,7 @@ Options:
   --wait <minutes>       With --pr, how long to wait for answers before the run pauses (default 60)
   --budget <usd>         Cost budget in USD. At the budget, the run asks you to raise it or to stop.
                          With --run, it replaces the recorded budget.
+  --host-machine         Run the checks and tests on this machine, not in a Docker container of containers/build
 
 Questions for you go to the PR as a comment with --pr, to the terminal when it is interactive,
 and to a file in the run directory otherwise. A run that waits for answers exits with status 3;
@@ -64,6 +66,7 @@ async function main(): Promise<number> {
       full: { type: 'boolean' },
       head: { type: 'string' },
       help: { short: 'h', type: 'boolean' },
+      'host-machine': { type: 'boolean' },
       models: { type: 'string' },
       pr: { type: 'string' },
       repo: { type: 'string' },
@@ -91,7 +94,8 @@ async function main(): Promise<number> {
 
   const wasm = fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm'))
   const waitMs = Number(values.wait ?? defaultWaitMinutes) * 60_000
-  const run = await nodeRun({ config: input.config, runId: input.runId, runsDir, source })
+  const machine = cliMachine(values['host-machine'], (line) => console.error(line))
+  const run = await nodeRun({ config: input.config, machine, runId: input.runId, runsDir, source })
   run.ledger.put('git', source)
   let result: Awaited<ReturnType<typeof codeReviewLoop>>
   try {

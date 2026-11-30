@@ -332,8 +332,8 @@ decision that the run made (D11).
 
 The builder needs a real toolchain: `forge`, `node`, package installs. The review loop needs one only for tests.
 
-- **Local (Node):** the builder uses a git worktree and runs commands on this machine, with the trust limits in the
-  README.
+- **Local (Node):** the builder uses a git worktree. Its commands run in a Docker container of `containers/build` that
+  mounts only the worktree, as the user of this machine. `--host-machine` runs them on this machine.
 - **Cloudflare:** the brain stays in the Durable Object. The builder's tools run on a Cloudflare Container, one per
   run, attached to the run. Built in phase 3:
   - One `DevelopmentRuns` Durable Object per issue holds the ledger, the agent sessions, the GitHub token, and each

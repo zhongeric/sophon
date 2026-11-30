@@ -15,6 +15,7 @@ import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
 import { fileLedger } from './ledger.ts'
+import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeDevelop } from './platform.ts'
 
 const defaultWaitMinutes = 60
@@ -47,6 +48,7 @@ Options:
   --wait <minutes>       How long to wait for answers or CI before the run pauses (default 60)
   --budget <usd>         Cost budget in USD for the run and its review loop. At the budget, the run asks you to
                          raise it or to stop. With --run, it replaces the recorded budget.
+  --host-machine         Run the checks and tests on this machine, not in a Docker container of containers/build
 
 Questions go to the terminal when it is interactive. Otherwise the intake and spec questions go to a file in
 the run directory, and the review questions go to the PR. A paused run exits with status 3; resume it with
@@ -65,6 +67,7 @@ async function main(): Promise<number> {
       'claude-plan': { type: 'boolean' },
       full: { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
+      'host-machine': { type: 'boolean' },
       hotfix: { type: 'boolean' },
       issue: { type: 'string' },
       models: { type: 'string' },
@@ -94,12 +97,14 @@ async function main(): Promise<number> {
   const interactive = process.stdin.isTTY === true
   const terminal = terminalChannel(process.stdin, process.stderr)
   const run = gh(repo)
+  const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeDevelop({
     channel: interactive ? terminal : fileChannel(resolve(runsDir, input.runId)),
     ci: { pollMs, startMs: ciStartMs, waitMs },
     credentials,
     input,
-    log: (line) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`),
+    log,
+    machine: cliMachine(values['host-machine'], log),
     module: await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm')))),
     prices,
     pulls: ghPullRequests(repo, input.baseRef),
