@@ -123,7 +123,7 @@ npm run review -- --run <id>                     # resume a run, also with npm r
 - **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
   status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
   times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). `CONTAINER_PRICES` is `{"vcpu_second": <usd>, "gib_second": <usd>, "disk_gb_second": <usd>, "instances": {"<type>": <override>}}`. The Worker has default prices. A local run without `CONTAINER_PRICES` counts only the model cost. Reports show the usage.
+  `cache_write`, `output`). A budget counts only the model cost. Reports show the usage.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
@@ -145,8 +145,8 @@ done
 ```
 
 `ALLOWED_USERS` is the GitHub logins, comma-separated, that can start runs and answer questions. Budgets need a `MODEL_PRICES`
-secret. `CONTAINER_PRICES` replaces the default standard-4 prices. The `secret` of a research credential is the name of a
-Worker secret that you set with `npx wrangler secret put <NAME>`. It cannot be a host secret or a Worker setting.
+secret. The `secret` of a research credential is the name of a Worker secret that you set with
+`npx wrangler secret put <NAME>`. It cannot be a host secret or a Worker setting.
 
 `npm run remote` starts and follows runs. It reads `FACTORY_URL` and `ADMIN_TOKEN` from the environment or from
 `.secrets/cloudflare.env`. For other tools, `https://<worker>/openapi.json` describes the same routes. A run that stops on

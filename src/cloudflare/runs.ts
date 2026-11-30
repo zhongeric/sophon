@@ -54,8 +54,6 @@ export type Env = {
   MODELS?: string
   /** JSON with the USD per million tokens of each model ID, for the Usage section and the cost budget. See README.md. */
   MODEL_PRICES?: string
-  /** JSON that overrides the default container prices (defaultContainerPrices), for the Usage section and the cost budget. See README.md. */
-  CONTAINER_PRICES?: string
   CI_TIMEOUT_MINUTES?: string
   PAUSE_POLL_SECONDS?: string
   /** The wall time in seconds that one alarm call plans for. A turn starts only when it fits, and its commands end by then. Default: 780. */

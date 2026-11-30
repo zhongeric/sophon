@@ -142,10 +142,9 @@ test('on Cloudflare, the research route checks its input, and status shows the i
   assert.equal((await status(9)).runs[0]?.run, fromLabel.run)
 })
 
-test('on Cloudflare, a research run with a budget and a fan-out config uses the default container prices', { timeout: 120_000 }, async () => {
-  // The Worker has no CONTAINER_PRICES, so the run must use the default prices and not stop.
+test('on Cloudflare, a research run with a budget and a fan-out config does not stop and asks for a cap with no compute cost', { timeout: 120_000 }, async () => {
   assert.equal((await fetch(`${worker.url}/research/acme/app/12`, { body: JSON.stringify({ base: 'fan-out', budget: 30 }), headers, method: 'POST' })).status, 202)
-  await until(
+  const intake = await until(
     async () => {
       const run = (await status(12)).runs[0]
       if (run?.state === 'error') assert.fail(`the run stopped: ${run.note}\n${describe()}`)
@@ -156,7 +155,9 @@ test('on Cloudflare, a research run with a budget and a fan-out config uses the 
   )
   const run = (await status(12)).runs[0]
   assert.notEqual(run?.state, 'error', run?.note)
-  const uncounted = /CONTAINER_PRICES is not set|compute cost is not counted/
-  assert.ok(!on(12).some((entry) => uncounted.test(entry.body)), describe())
-  assert.ok(!(await status(12)).runs.some((entry) => uncounted.test(entry.note)), JSON.stringify(await status(12)))
+  // MODEL_PRICES has a price for each model, so the cap question recommends the budget of the run.
+  assert.match(intake.body, /- [a-z]\) 30 USD \(recommended\)/, describe())
+  const compute = /container.prices?|compute cost/i
+  assert.ok(!on(12).some((entry) => compute.test(entry.body)), describe())
+  assert.ok(!(await status(12)).runs.some((entry) => compute.test(entry.note)), JSON.stringify(await status(12)))
 })

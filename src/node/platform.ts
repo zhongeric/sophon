@@ -16,7 +16,7 @@ import { analysisConfig, researchEgress } from '../core/research-steps.ts'
 import { loadResearchDomain, type ResearchConfig, type ResearchDomain, type ResearchFiles } from '../core/research.ts'
 import { StopError } from '../core/stop.ts'
 import { rateLimiter, sweepEgressHandler } from '../core/sweep-egress.ts'
-import type { ContainerPrices, Prices } from '../core/usage.ts'
+import type { Prices } from '../core/usage.ts'
 import { codeReviewLoop, type LoopDeps } from '../core/workflows/code-review-loop.ts'
 import type { DevelopDeps, DevelopInput } from '../core/workflows/develop.ts'
 import type { ResearchDeps, ResearchInput } from '../core/workflows/research.ts'
@@ -256,8 +256,6 @@ export type NodeResearchOptions = {
   module: WebAssembly.Module
   dispatch?: Contracts.RuntimeOptions['dispatch']
   prices?: Prices
-  /** USD per vCPU second and GiB second, from CONTAINER_PRICES. The local machine costs nothing. */
-  containerPrices?: ContainerPrices
   /** Where the egress finds the secrets of the research config. Default: process.env. */
   env?: Record<string, string | undefined>
   /** Replaces the global fetch of the egress, for tests. */
@@ -348,7 +346,6 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
     scanBoxes: localScanBoxes(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
     data,
     compute: { runBox: null },
-    ...(options.containerPrices ? { containerPrices: options.containerPrices } : {}),
     egress,
   }
 }

@@ -49,12 +49,9 @@ const calibrations = (ledger: Ledger): Round[] => {
 
 test('research fan-out: a lost unit starts again, and merge gives the hashes of known and inject', { timeout: 300_000 }, async () => {
   const { repo, base } = notebook({ config })
-  const { channel, notices, posted } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const { channel, notices } = memoryChannel({ pick: '/answer\nQ1: a' })
   const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'f1'), { channel, dispatch: scriptedDispatch(researchScript(), []), scanBoxes: losing })
   assert.equal(result.status, 'ready', result.report)
-  // The intake comes before plan, so the cap question says that the compute cost is unknown.
-  const cap = posted.find((post) => post.batch === 'intake')?.questions.find((question) => question.rule === 'spend')
-  assert.match(cap?.why ?? '', /The compute cost is unknown until stage 6 runs plan\./)
   const rounds = calibrations(deps.ledger)
   assert.equal(rounds[0]?.fanout?.retries, 1)
   assert.deepEqual(rounds[0]?.fanout?.units.filter((unit) => unit.status === 'failed'), [])
@@ -72,27 +69,22 @@ test('research fan-out: a lost unit starts again, and merge gives the hashes of 
   assert.match(result.report, /\| calibrate\.hyp-001\.1\.plan \| local \|/)
   assert.match(result.report, /\| calibrate\.hyp-001\.1\.merge \| local \|/)
   assert.match(result.report, /\| unit\.hyp-001\.1\.inject-2\.2 \| local \|/)
-  assert.ok(notices.some((text) => /has 3 units of 180 expected seconds\. The expected compute cost is unknown/.test(text)), notices.join('\n'))
+  assert.ok(notices.some((text) => /, has 3 units of 180 expected seconds\.$/.test(text)), notices.join('\n'))
 })
 
-test('research fan-out: a budget without CONTAINER_PRICES runs, counts only the model cost, and posts one notice', { timeout: 120_000 }, async () => {
+test('research fan-out: a budget runs past intake and counts only the model cost, with no compute cost in the cap question or the notices', { timeout: 120_000 }, async () => {
   const { repo, base } = notebook({ config })
-  const runs = runsDir()
   const input = researchInput(base, 'f2', { budget: 40 })
   const { channel, notices, posted } = memoryChannel({ pick: '/answer\nQ1: None' })
   const turns: Turn[] = []
-  const { result } = await runResearch(repo, runs, input, { channel, dispatch: scriptedDispatch(researchScript(), turns) })
+  const { result } = await runResearch(repo, runsDir(), input, { channel, dispatch: scriptedDispatch(researchScript(), turns) })
   // The run goes past intake to the pick, where the user picks no hypothesis.
   assert.equal(result.status, 'stopped', result.report)
   assert.ok(turns.some((turn) => turn.role === 'surveyor'))
   const cap = posted.find((post) => post.batch === 'intake')?.questions.find((question) => question.rule === 'spend')
-  assert.match(cap?.why ?? '', /CONTAINER_PRICES is not set, so the cap counts only the model cost\./)
-  const uncounted = () => notices.filter((text) => /compute cost is not counted/.test(text))
-  assert.equal(uncounted().length, 1, notices.join('\n'))
-  assert.match(uncounted()[0] ?? '', /CONTAINER_PRICES is not set/)
-  // A resume does not post the notice again.
-  await runResearch(repo, runs, input, { channel, dispatch: scriptedDispatch(researchScript(), []) })
-  assert.equal(uncounted().length, 1, notices.join('\n'))
+  assert.ok(cap)
+  assert.doesNotMatch(cap.why, /container.prices?|compute cost/i)
+  assert.ok(!notices.some((text) => /container.prices?|compute cost/i.test(text)), notices.join('\n'))
 })
 
 test('research fan-out: a plan that runs again on a new copy adds its seconds to the compute meter', { timeout: 300_000 }, async () => {
