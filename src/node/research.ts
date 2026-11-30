@@ -17,6 +17,7 @@ import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
 import { fileLedger } from './ledger.ts'
+import { cliMachine } from './machine.ts'
 import { nodeResearch } from './platform.ts'
 
 const defaultWaitMinutes = 60
@@ -47,6 +48,8 @@ Options:
   --wait <minutes>       How long to wait for answers before the run pauses (default 60)
   --budget <usd>         Cost budget in USD. The cap that you give at intake replaces it. With --run, it replaces
                          the recorded budget.
+  --host-machine         Run the commands of branches and clean checkouts on this machine, not in a Docker
+                         container of containers/build. The units of a fan-out always run on this machine.
 
 Questions go to the terminal when it is interactive, else to a file in the run directory, and the review questions
 go to the PR. A paused run exits with status 3; resume it with --run <id>.
@@ -61,6 +64,7 @@ async function main(): Promise<number> {
       budget: { type: 'string' },
       'claude-plan': { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
+      'host-machine': { type: 'boolean' },
       models: { type: 'string' },
       parallel: { type: 'string' },
       program: { type: 'string' },
@@ -90,11 +94,13 @@ async function main(): Promise<number> {
   const interactive = process.stdin.isTTY === true
   const terminal = terminalChannel(process.stdin, process.stderr)
   const run = gh(repo)
+  const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeResearch({
     channel: interactive ? terminal : waiting(fileChannel(dir), waitMs),
     credentials,
     input,
-    log: (line) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`),
+    log,
+    machine: cliMachine(values['host-machine'], log),
     module: await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm')))),
     prices,
     pulls: ghPullRequests(repo, input.baseRef),

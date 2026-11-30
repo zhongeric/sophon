@@ -25,7 +25,7 @@ import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, worktreePath, type GitCommits, type GitSource } from './git.ts'
 import { fileLedger } from './ledger.ts'
-import { localMachine } from './machine.ts'
+import { localMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
 import { nodeSigning } from './signing.ts'
 
@@ -159,7 +159,7 @@ export function dirFiles(dir: string): Files {
 export type NodeRun = Pick<LoopDeps, 'ledger' | 'repo' | 'checker' | 'signing' | 'files' | 'store' | 'guides'> & { dir: string }
 
 /** The platform of one run on this machine: runs/<id>/ holds the ledger, the worktree, the journals and the report. */
-export async function nodeRun(options: { runsDir: string; runId: string; source: GitSource; config: RepoConfig }): Promise<NodeRun> {
+export async function nodeRun(options: { runsDir: string; runId: string; source: GitSource; config: RepoConfig; machine?: MachineFactory }): Promise<NodeRun> {
   const dir = resolve(options.runsDir, options.runId)
   mkdirSync(dir, { recursive: true })
   const tree = join(dir, 'tree')
@@ -170,7 +170,7 @@ export async function nodeRun(options: { runsDir: string; runId: string; source:
     dir,
     ledger: fileLedger(join(dir, 'state.json')),
     repo,
-    checker: commandChecker(repo, options.config, localMachine(tree)),
+    checker: commandChecker(repo, options.config, (options.machine ?? localMachine)(tree)),
     signing: nodeSigning(options.source.repo, commits),
     files: dirFiles(dir),
     store: sqliteStore(join(dir, 'agents.sqlite'), join(dir, 'agents')),
@@ -194,6 +194,8 @@ export type NodeDevelopOptions = {
   prices?: Prices
   ci: DevelopDeps['ci']
   log(line: string): void
+  /** Gives the machine of each worktree. Default: this machine. */
+  machine?: MachineFactory
 }
 
 /**
@@ -210,6 +212,7 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
   // The answer for the development branch. Each review pass of that branch uses it and does not call GitHub again.
   let recorded: SigningRecord | undefined
   const host = { credentials: options.credentials, dispatch: options.dispatch, log: options.log, module: options.module, prices: options.prices }
+  const machine = options.machine ?? localMachine
   return {
     ...host,
     dir,
@@ -227,11 +230,11 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
       },
     },
     pulls: options.pulls,
-    checker: (branch) => commandChecker(branch, input.config, localMachine(worktreePath(branchesDir, branch.name))),
+    checker: (branch) => commandChecker(branch, input.config, machine(worktreePath(branchesDir, branch.name))),
     async review({ runId, ask, head, branch, full, pr, budget, base, from }) {
       // A base merge moves the merge base of the change, so the review gets the current one (D16).
       const source = { repo: options.repo, base: base ?? input.base, head, ...(from === undefined ? {} : { from }) }
-      const run = await nodeRun({ config: input.config, runId, runsDir: options.runsDir, source })
+      const run = await nodeRun({ config: input.config, machine, runId, runsDir: options.runsDir, source })
       run.ledger.put('git', source)
       const loopInput = { allowedModels: input.allowedModels, ask, config: input.config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}), ...(budget !== undefined ? { budgetOverride: budget } : {}), stopAtBudget: true }
       // The pass runs again after a raise with a new remaining budget, so the budget is an override, not the recorded value.
@@ -261,6 +264,8 @@ export type NodeResearchOptions = {
   /** Replaces the global fetch of the egress, for tests. */
   fetch?: typeof fetch
   log(line: string): void
+  /** Gives the machine of each branch worktree and clean checkout. Default: this machine. The scan units always run on this machine. */
+  machine?: MachineFactory
 }
 
 /**
@@ -284,7 +289,8 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
   let cleanCheckouts = 0
   const env = options.env ?? process.env
   const host = { credentials: options.credentials, dispatch: options.dispatch, log: options.log, module: options.module, prices: options.prices }
-  const machine = (branch: Branch) => localMachine(worktreePath(branchesDir, branch.name))
+  const machineOf = options.machine ?? localMachine
+  const machine = (branch: Branch) => machineOf(worktreePath(branchesDir, branch.name))
   const data = dirDataStore(join(dir, 'data'))
   const egress = {
     artifacts: nodeArtifacts(dir),
@@ -328,12 +334,12 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
         }
       }
       writeInputs(tree, files)
-      return { ...localMachine(tree), id: crypto.randomUUID(), read: diskFileSystem(tree).read }
+      return { ...machineOf(tree), id: crypto.randomUUID(), read: diskFileSystem(tree).read }
     },
     async review({ runId, ask, head, full, pr, budget }) {
       const reviewSource = { repo: options.repo, base: input.base, head }
       const reviewConfig = analysisConfig(config)
-      const run = await nodeRun({ config: reviewConfig, runId, runsDir: options.runsDir, source: reviewSource })
+      const run = await nodeRun({ config: reviewConfig, machine: machineOf, runId, runsDir: options.runsDir, source: reviewSource })
       run.ledger.put('git', reviewSource)
       const loopInput = {
         allowedModels: input.allowedModels,
