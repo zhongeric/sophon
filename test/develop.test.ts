@@ -1588,6 +1588,46 @@ test('Node GitHub: failureLog keeps a not ok block far from the end of a long lo
   }
 })
 
+test('Node GitHub: open tries again after an error of GitHub, and finds a PR that a failed create made', async (t) => {
+  const dir = runsDir(t)
+  const calls = join(dir, 'calls')
+  const gh = (script: string) => writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$1 $2" >> "${calls}"\n${script}\n`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path ?? ''}`
+  const waits: number[] = []
+  const pulls = ghPullRequests(dir, 'main', { sleep: async (ms) => void waits.push(ms) })
+  const lines = () => readFileSync(calls, 'utf8').split('\n').filter(Boolean)
+  try {
+    // The first create fails, and the second makes the PR.
+    const made = join(dir, 'made')
+    gh(`case "$1 $2" in
+"pr list") printf '[]' ;;
+"pr create") if [ -e "${made}" ]; then echo https://github.com/acme/app/pull/7; else touch "${made}"; echo 'GraphQL: Something went wrong' >&2; exit 1; fi ;;
+esac`)
+    assert.deepEqual(await pulls.open({ head: 'factory/x', title: 't', body: 'b' }), { number: 7, url: 'https://github.com/acme/app/pull/7' })
+    assert.deepEqual(lines(), ['pr list', 'pr create', 'pr list', 'pr create'])
+    assert.deepEqual(waits, [5_000])
+
+    // A create that fails after it made the PR: the next attempt finds it.
+    writeFileSync(calls, '')
+    const listed = join(dir, 'listed')
+    gh(`case "$1 $2" in
+"pr list") if [ -e "${listed}" ]; then printf '[{"number":8,"url":"https://github.com/acme/app/pull/8"}]'; else printf '[]'; fi ;;
+"pr create") touch "${listed}"; echo 'HTTP 502' >&2; exit 1 ;;
+esac`)
+    assert.deepEqual(await pulls.open({ head: 'factory/y', title: 't', body: 'b' }), { number: 8, url: 'https://github.com/acme/app/pull/8' })
+    assert.deepEqual(lines(), ['pr list', 'pr create', 'pr list'])
+
+    // After three failed attempts, the error goes to the caller.
+    gh(`echo 'GraphQL: Something went wrong' >&2\nexit 1`)
+    await assert.rejects(pulls.open({ head: 'factory/z', title: 't', body: 'b' }), /Something went wrong/)
+    assert.deepEqual(waits, [5_000, 5_000, 5_000, 10_000])
+  } finally {
+    if (path === undefined) delete process.env.PATH
+    else process.env.PATH = path
+  }
+})
+
 test('Node GitHub: rerunFailedJobs posts the rerun of the failed jobs, and a 403 of gh is a refusal result', async (t) => {
   const dir = runsDir(t)
   const calls = join(dir, 'calls')

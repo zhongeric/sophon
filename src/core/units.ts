@@ -152,11 +152,16 @@ export function checkShards(unit: Pick<Unit, 'id' | 'scope'>, input: unknown, co
 
 /**
  * The files of `files` that `output` names, as a relative path or at the end of an absolute one. The oracle of a
- * program in mode unit finds its failed shards with it. A name that is part of a longer name does not count.
+ * program in mode unit finds its failed shards with it. A name that is part of a longer name does not count. A base
+ * name alone, for example in a list of a check test, counts when no other file of `files` has it.
  */
 export function namedFiles(output: string, files: string[]): string[] {
   const escape = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return files.filter((file) => output.includes(file) && new RegExp(`(?<![\\w.-])${escape(file)}(?![\\w-]|\\.\\w)`).test(output))
+  const named = (name: string, before: string) => output.includes(name) && new RegExp(`(?<![${before}])${escape(name)}(?![\\w-]|\\.\\w)`).test(output)
+  const baseName = (file: string) => file.slice(file.lastIndexOf('/') + 1)
+  const bases = new Map<string, number>()
+  for (const file of files) bases.set(baseName(file), (bases.get(baseName(file)) ?? 0) + 1)
+  return files.filter((file) => named(file, '\\w.-') || (bases.get(baseName(file)) === 1 && named(baseName(file), '\\w./-')))
 }
 
 /** The problems of an oracle: its commands resolve from the base config, and its files are outside `scope`. */

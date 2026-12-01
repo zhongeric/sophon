@@ -113,12 +113,13 @@ async function runSwarm(t: TempOwner, script: (view: View) => Script, options: {
     source: repo,
   }
   const channel = options.channel ?? memoryChannel().channel
-  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: () => {}, module, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
+  const logs: string[] = []
+  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
   const deps = { ...made, wakeMs: options.wakeMs ?? 0 }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
   const result = await swarm(input, deps).catch((error: unknown) => error as Error)
-  return { deps, input, pulls, result, show, turns, view }
+  return { deps, input, logs, pulls, result, show, turns, view }
 }
 const ready = (result: Awaited<ReturnType<typeof runSwarm>>['result']) => {
   assert.ok(!(result instanceof Error), String(result))
@@ -140,6 +141,11 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   assert.equal(result.pr?.url, 'https://github.com/acme/app/pull/9')
   assert.equal(run.pulls.state.opened[0]?.head, 'factory/swarm-1')
   assert.equal(run.pulls.state.opened[0]?.title, 'Add sub and mul')
+  const body = run.pulls.state.opened[0]?.body ?? ''
+  assert.ok(body.startsWith('Adds sub and mul.\n\n<details><summary>'), body)
+  assert.match(body, /The root oracle passed on the union of the units: tests on test\/sub\.test\.ts, test\/mul\.test\.ts\./)
+  assert.match(body, /^\| r\.2 \| build \| gpt-6\.2-sol \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
+  assert.ok(body.trimEnd().endsWith('</details>'), body)
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
   assert.equal(run.show('test/mul.test.ts'), tests.mul)
@@ -158,6 +164,9 @@ test('the root starts units, gets their reports in one turn, and reports done wh
     /^\| r\.2 \| 1 \| no price \|$/m,
   ])
     assert.match(result.report, row)
+  // The log tells the directions, the reports and the summary of the tree.
+  for (const line of ['r: started r.1 (build), r.2 (build)', 'r.1: reported done', 'r.2: reported done', 'r: reported done', 'summary: 1 units: 1 running'])
+    assert.ok(run.logs.includes(line), run.logs.join('\n'))
   // The run of a ledger that finished ends again without a model turn.
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
@@ -222,6 +231,7 @@ test('the host refuses the done report of the root while its union fails the roo
   })
   const result = ready(run.result)
   assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r'), /DONE REFUSED Error: the oracle fails[^]*test\/ops\.test\.ts/)
+  assert.ok(run.logs.some((line) => line.startsWith('r: the host refused report: the oracle fails.')), run.logs.join('\n'))
   assert.equal(run.show('src/ops.ts'), sources.ops)
   assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/ops\.ts \| done: wrote ops \| 1 \| 1 \|$/m)
 })
@@ -496,4 +506,45 @@ test('a program unit runs its script on its shards, and directs a build unit for
   assert.match(result.report, /^\| r\.1 \| program \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: A generator writes sub, and mul is residue\. \| 2 \| 2 \|$/m)
   assert.match(result.report, /^\| r\.1\.1 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
   assert.match(result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
+})
+
+test('an oracle failure that names no file fails no shard, and the program passes when a build unit fixes the file', async (t) => {
+  const config = { ...todoConfig, checks: { ...todoConfig.checks, quiet: '! grep -rq TODO src' } }
+  const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:quiet'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
+  const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:quiet', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
+  const first = [
+    ...write({ '.program/gen.mjs': generator }),
+    `text('UNIT ' + JSON.stringify(await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: 'unit' })) + '\\n')`,
+    call('start', { units: [residue] }),
+    call('wait_reports'),
+  ].join('\n')
+  const run = await runSwarm(
+    t,
+    (view) => async (turn) => {
+      const id = idOf(turn)
+      const step = turnOf(view, turn)
+      if (id === 'r') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1']))
+          return { text: 'ok' }
+        }
+        return step === 1 ? rootStart(plan({ units: [program] }), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+      }
+      if (id === 'r.1') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1.1']))
+          return { text: 'ok' }
+        }
+        return { cell: step === 1 ? first : done('A generator writes sub, and a unit writes mul.') }
+      }
+      return builds({ 'r.1.1': 'mul' })(turn)
+    },
+    { config },
+  )
+  ready(run.result)
+  const unit = JSON.parse(/^UNIT (.*)$/m.exec(outputs(run.turns, (turn) => idOf(turn) === 'r.1'))?.[1] ?? 'null')
+  assert.deepEqual([unit.shards, unit.passed, unit.failed], [2, 2, 0])
+  assert.match(unit.failure, /^The oracle fails, and its output names no file of a shard[^]*check:quiet/)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
 })

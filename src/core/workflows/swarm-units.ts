@@ -36,6 +36,9 @@ export type SwarmContext = {
 
 export const rootId = 'r'
 
+/** The log gets the summary of the tree at most one time in each summaryMs (section 6). */
+const summaryMs = 10_000
+
 /** The directory of the script of a program unit. The jobs of the script get it, and delivery does not. */
 const programDir = '.program'
 
@@ -78,7 +81,10 @@ type TurnEnd = { wait: true } | { report: UnitReport }
 /** One shard of a program run: its files, the changes of the script to them, and why the shard failed. */
 type ShardRun = { files: string[]; status: 'passed' | 'failed'; output: Overlay; failure: string }
 
-/** The last script run of a program unit. `failure` is a failure of the oracle that names no file of a shard. It fails the run. */
+/**
+ * The last script run of a program unit. `failure` is a failure of the oracle that names no file of a shard. The run
+ * then shows no failed shard, and the union of the program must pass its oracle all the same.
+ */
 export type ProgramRun = { number: number; command: string; mode: OracleMode; shards: ShardRun[]; failure: string }
 
 /** A user question of the run, with each unit that asked it. The host asks it one time (section 10.1). */
@@ -223,7 +229,7 @@ const reportTool: Contracts.HostTool = {
       status: { type: 'string', enum: ['done', 'failed', 'blocked'] },
       summary: { type: 'string', description: 'What you did, or why you failed or are blocked' },
       questions: reportQuestions,
-      title: { type: 'string', description: 'The root only, with done: the title of the PR' },
+      title: { type: 'string', description: 'The root only, with done: the title of the PR, as the recent commit titles of the repository write it' },
     },
     required: ['status', 'summary'],
     additionalProperties: false,
@@ -391,7 +397,6 @@ export function unitTree(context: SwarmContext) {
     if (record.unit.kind === 'program') {
       const run = programRun(ledger, record.unit.id)
       if (!run) problems.push('call run_program first')
-      else if (run.failure) problems.push('your last run fails with an oracle output that names no file of a shard')
       const failed = (run?.shards ?? []).filter((shard) => shard.status === 'failed').flatMap((shard) => shard.files)
       const missing = failed.filter((file) => !children.some((child) => inScope(file, child.unit.scope)))
       if (missing.length > 0) problems.push(`these files of failed shards are in the scope of no unit: ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? `, and ${missing.length - 20} more` : ''}`)
@@ -840,10 +845,38 @@ export function unitTree(context: SwarmContext) {
     return programReport(run)
   }
 
+  /** The log line of a tool call that changes the tree or tells a result, so that a person can follow the run. */
+  function callLine(name: string, input: Record<string, unknown>, result: unknown): string | null {
+    const output = result as Record<string, unknown>
+    if (name === 'start') return `started ${(output.started as Pick<Unit, 'id' | 'kind'>[]).map((unit) => `${unit.id} (${unit.kind})`).join(', ')}`
+    if (name === 'report') return `reported ${String(input.status)}`
+    if (name === 'run_program') return `script run ${String(output.run)}: ${String(output.passed)} of ${String(output.shards)} shards passed`
+    if (name === 'run_oracle') return `run_oracle ${(result as { status: string }[]).some((each) => each.status === 'fail') ? 'fails' : 'passes'}`
+    if (name === 'replace') return `replaced ${String(output.replaced)} with ${String(output.started)}`
+    if (name === 'cancel') return `cancelled ${String(output.cancelled)}`
+    if (name === 'message') return `sent a message to ${String(output.sent)}`
+    if (name === 'answer') return `answered ${String(input.unit)}`
+    return null
+  }
+
   function toolsOf(id: string): HostTools {
     const record = get(id)
     const tool = (definition: Contracts.HostTool, call: (record: UnitRecord, input: never) => unknown, direction = true): HostTools => ({
-      [definition.name]: { definition, call: (input, info) => serial(id, async () => call(caller(id, info, direction), input as never)) },
+      [definition.name]: {
+        definition,
+        call: (input, info) =>
+          serial(id, async () => {
+            try {
+              const result = await call(caller(id, info, direction), input as never)
+              const line = callLine(definition.name, input as Record<string, unknown>, result)
+              if (line) context.host.log(`${id}: ${line}`)
+              return result
+            } catch (error) {
+              context.host.log(`${id}: the host refused ${definition.name}: ${firstLine(error)}`)
+              throw error
+            }
+          }),
+      },
     })
     if (record.unit.kind === 'build')
       return {
@@ -963,6 +996,19 @@ export function unitTree(context: SwarmContext) {
     return last.status === 'blocked' && last.questions.length > 0 ? null : last
   }
 
+  /** The units by state, an idle unit by its last report, and the open user questions: the summary of section 6. */
+  function summaryLine(): string {
+    const records = treeOf(ledger)
+    const counts = new Map<string, number>()
+    for (const record of records) {
+      const waits = isManager(record) && live(record).some(active)
+      const state = record.state === 'ended' ? (record.ended ?? 'ended') : record.state === 'running' ? 'running' : waits ? 'waiting' : (record.reports.at(-1)?.status ?? 'waiting')
+      counts.set(state, (counts.get(state) ?? 0) + 1)
+    }
+    const open = userQuestions().filter((entry) => entry.answer === null).length
+    return `summary: ${records.length} units: ${[...counts].map(([state, count]) => `${count} ${state}`).join(', ')}${open > 0 ? `; ${open} open user questions` : ''}`
+  }
+
   /** Runs the tree until the root ends. A resumed run starts again from the records in the ledger. */
   async function run(): Promise<UnitReport> {
     if (!unitRecord(ledger, rootId)) {
@@ -970,6 +1016,7 @@ export function unitTree(context: SwarmContext) {
       put(newRecord(unit, null, 0, {}))
     }
     const running = new Map<string, Promise<void>>()
+    let summary = { line: '', at: -Infinity }
     for (;;) {
       const next = changed
       if (failure || rootEnd()) break
@@ -993,6 +1040,11 @@ export function unitTree(context: SwarmContext) {
               }),
           )
         else wake = Math.min(wake, wakeAt(id))
+      }
+      const line = summaryLine()
+      if (line !== summary.line && clock.now() >= summary.at + summaryMs) {
+        context.host.log(line)
+        summary = { line, at: clock.now() }
       }
       askUser()
       if (running.size === 0 && !asking && wake === Infinity) {
@@ -1025,7 +1077,7 @@ function programReport(run: ProgramRun) {
     shards: run.shards.length,
     passed: run.shards.length - failed.length,
     failed: failed.length,
-    ...(run.failure ? { failure: `The oracle fails, and its output names no file of a shard, so the whole run fails. Change the script or the shards, and run again.\n${run.failure}` } : {}),
+    ...(run.failure ? { failure: `The oracle fails, and its output names no file of a shard, so no shard shows the failure. Change the script and run again, or start build units for the files that fail. Your union must pass your oracle.\n${run.failure}` } : {}),
     failed_shards: failed.slice(0, shown).map(({ shard, files, failure }) => ({ shard, files: files.slice(0, 20), failure: failure.slice(-2_000) })),
     ...(failed.length > shown ? { more_failed_shards: failed.slice(shown, shown + 1_000).map(({ shard }) => shard) } : {}),
   }
