@@ -60,6 +60,19 @@ test('a command in the container cannot read the files next to the worktree, and
   }
 })
 
+test('the containers of two worktrees run their commands at the same time, and one container runs one command at a time', options, async (t) => {
+  const [one, two] = [dockerMachine(runDir(t), { image }), dockerMachine(runDir(t), { image })]
+  const sleep = (machine: typeof one) => machine.run('sleep 3', { env: [], timeoutMs: 60_000 })
+  // The first commands start the containers, which can take long. The times below count only the commands.
+  await Promise.all([one.run('true', { env: [], timeoutMs: 60_000 }), two.run('true', { env: [], timeoutMs: 60_000 })])
+  let started = Date.now()
+  await Promise.all([sleep(one), sleep(two)])
+  assert.ok(Date.now() - started < 5_500, `two containers took ${Date.now() - started} ms`)
+  started = Date.now()
+  await Promise.all([sleep(one), sleep(one)])
+  assert.ok(Date.now() - started >= 6_000, `one container took ${Date.now() - started} ms`)
+})
+
 test('a command over its time limit is killed, and the container runs the next command', options, async (t) => {
   const machine = dockerMachine(runDir(t), { image })
   const killed = await machine.run('sleep 30', { env: [], timeoutMs: 1_000 })
