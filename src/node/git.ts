@@ -155,7 +155,7 @@ async function worktrees(repo: string): Promise<{ path: string; branch: string |
 }
 
 /** True when `path` is `dir` or inside it. git gives real paths, so a symlinked temp directory compares by its real path too. */
-function isUnder(path: string, dir: string): boolean {
+export function isUnder(path: string, dir: string): boolean {
   const roots = [resolve(dir), ...(existsSync(dir) ? [realpathSync(dir)] : [])]
   return roots.some((root) => path === root || path.startsWith(root + sep))
 }
