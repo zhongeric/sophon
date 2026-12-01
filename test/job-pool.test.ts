@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -213,4 +213,69 @@ test('a failed setup is not kept, and runs again at the next call', async (t) =>
   const [passed] = await pool.run([], [{ name: 'look', command: 'cat README.md' }])
   assert.deepEqual([passed?.name, passed?.status, passed?.output], ['look', 'pass', 'readme\n'])
   assert.notEqual(passed?.kept, true)
+})
+
+
+/**
+ * Calls a pool like `poolOf` in another Node process, and kills that process with SIGKILL when `started` holds, as when
+ * the host stops. The job of the call stays on the machine.
+ */
+async function stoppedHost(repo: string, base: string, command: string, started: () => boolean, more: { config?: RepoConfig } = {}) {
+  const options = { base, config: more.config ?? config, dir: join(repo, '.slots'), image: 'host', repo, size: 1 }
+  const script = `
+    import { nodeJobPool } from ${JSON.stringify(new URL('../src/node/job-pool.ts', import.meta.url).href)}
+    import { localMachine } from ${JSON.stringify(new URL('../src/node/machine.ts', import.meta.url).href)}
+    const store = { put: async () => { throw new Error('no blobs') }, get: async () => null }
+    const pool = nodeJobPool({ ...${JSON.stringify(options)}, machine: localMachine, store })
+    await pool.run([], [{ name: 'slow', command: ${JSON.stringify(command)} }])
+    setInterval(() => {}, 1000)
+  `
+  const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'inherit'] })
+  const exited = new Promise<number | null>((done) => host.on('exit', (code) => done(code)))
+  const ended: { code?: number | null } = {}
+  void exited.then((code) => (ended.code = code))
+  const deadline = Date.now() + 60_000
+  while (!started()) {
+    if ('code' in ended) throw new Error(`the host process ended with ${ended.code} before the job started`)
+    if (Date.now() > deadline) throw new Error('the job did not start in time')
+    await new Promise((done) => setTimeout(done, 20))
+  }
+  host.kill('SIGKILL')
+  await exited
+}
+
+test('a job runs to its end when the host stops, and a new pool on the same directory waits for it in its slot and keeps its result', async (t) => {
+  const { repo, base } = repository(t)
+  const store = memoryData()
+  const { log } = counter(t)
+  const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((line) => line !== '') : [])
+  const command = `echo start >> ${log} && sleep 2 && echo end >> ${log} && echo done`
+  await stoppedHost(repo, base, command, () => lines().includes('start'))
+
+  // The pool has one slot, and the job of the stopped host holds it until the job ends.
+  const pool = poolOf(repo, base, store)
+  const [[resumed], [other]] = await Promise.all([pool.run([], [{ name: 'slow', command }]), pool.run([], [{ name: 'other', command: `echo other >> ${log}` }])])
+  assert.deepEqual([resumed?.name, resumed?.status, resumed?.exit_code, resumed?.output], ['slow', 'pass', 0, 'done\n'], resumed?.output)
+  assert.equal(other?.status, 'pass', other?.output)
+  assert.deepEqual(lines(), ['start', 'end', 'other'])
+
+  const [kept] = await poolOf(repo, base, store).run([], [{ name: 'slow', command }])
+  assert.deepEqual([kept?.status, kept?.output, kept?.kept], ['pass', 'done\n', true])
+  assert.deepEqual(lines(), ['start', 'end', 'other'])
+})
+
+test('the time limit of a job applies after the host stops, and the job ends as killed', async (t) => {
+  const { repo, base } = repository(t)
+  const { log } = counter(t)
+  const limited: RepoConfig = { ...config, timeout_ms: 3_000 }
+  const command = `echo start >> ${log} && sleep 30 && echo end >> ${log}`
+  await stoppedHost(repo, base, command, () => existsSync(log), { config: limited })
+
+  const started = Date.now()
+  const [killed] = await poolOf(repo, base, memoryData(), 1, { config: limited }).run([], [{ name: 'slow', command }])
+  assert.equal(killed?.status, 'fail', killed?.output)
+  assert.equal(killed?.exit_code, null)
+  assert.match(killed?.output ?? '', /killed after 3000 ms/)
+  assert.ok(Date.now() - started < 15_000, `the job ended after ${Date.now() - started} ms`)
+  assert.equal(readFileSync(log, 'utf8'), 'start\n')
 })
