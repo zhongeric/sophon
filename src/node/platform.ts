@@ -271,7 +271,8 @@ export type NodeSwarmOptions = {
 /**
  * The platform of one swarm run on this machine: runs/<id>/ holds the ledger, the journals, the blobs of the overlays,
  * the report, a checkout of the base for agents to read, the checkouts of the job pool, and the branch of the PR.
- * `release` removes the checkouts of a run that ended, with the files of their setup. The branch and the ledger stay.
+ * `release` removes the checkouts of a run that ended, with the files of their setup, and the containers of their jobs.
+ * The branch and the ledger stay.
  */
 export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & { dir: string; release(): Promise<void> }> {
   const { input } = options
@@ -312,7 +313,10 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
       await branches.push(work)
       return options.pulls.open({ head: branch, title, body })
     },
-    release: () => removeWorktreesUnder(options.repo, dir),
+    async release() {
+      await machine.release?.(dir)
+      await removeWorktreesUnder(options.repo, dir)
+    },
   }
 }
 

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { dockerMachine } from '../src/node/machine.ts'
+import { dockerMachine, localMachine, removeContainersUnder } from '../src/node/machine.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
 /** A small image, so that the tests do not build the toolchains of containers/build. */
@@ -79,4 +79,39 @@ test('a command over its time limit is killed, and the container runs the next c
   assert.equal(killed.exit_code, null)
   assert.match(killed.output, /killed after 1000 ms$/)
   assert.deepEqual(await machine.run('echo next', { env: [], timeoutMs: 60_000 }), { exit_code: 0, output: 'next\n' })
+})
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
+
+test('a local job runs detached, another machine on the same tree finds its result, and an unknown key gives null', async (t) => {
+  const tree = runDir(t)
+  const ended = { exit_code: 3, output: 'hello\n' }
+  assert.deepEqual(await localMachine(tree).runJob('key-1', 'cat input.txt && exit 3', { env: ['PATH'], timeoutMs: 60_000 }), ended)
+  assert.deepEqual(await localMachine(tree).findJob('key-1', { timeoutMs: 60_000 }), ended)
+  assert.equal(await localMachine(tree).findJob('key-2', { timeoutMs: 60_000 }), null)
+})
+
+test('a local job whose wrapper ends without an exit code is lost, and a new machine gives null and stops its command', async (t) => {
+  const tree = runDir(t)
+  const log = join(dirname(tree), 'runs.log')
+  const running = localMachine(tree).runJob('key', `echo start >> ${log} && sleep 1 && echo end >> ${log}`, { env: ['PATH'], timeoutMs: 60_000 })
+  while (!existsSync(log) || !existsSync(`${tree}.jobs/key.group`)) await sleep(20)
+  // The wrapper ends as in a kill of its machine. Its command runs on in a process group of its own.
+  process.kill(Number(readFileSync(`${tree}.jobs/key.pid`, 'utf8')), 'SIGKILL')
+  await assert.rejects(running, /ended without an exit code/)
+  assert.equal(await localMachine(tree).findJob('key', { timeoutMs: 60_000 }), null)
+  await sleep(1_500)
+  assert.equal(readFileSync(log, 'utf8'), 'start\n')
+})
+
+test('a container job runs detached, a new machine on the same tree finds its result, and the release of the run removes the container', options, async (t) => {
+  const tree = runDir(t)
+  const machine = dockerMachine(tree, { image })
+  assert.deepEqual(await machine.runJob('key', 'cat input.txt', { env: [], timeoutMs: 60_000 }), { exit_code: 0, output: 'hello\n' })
+  assert.deepEqual(await machine.runJob('slow', 'sleep 30', { env: [], timeoutMs: 1_000 }), { exit_code: null, output: '\n[host] killed after 1000 ms' })
+  // A new machine, as in a new host process, uses the container of the earlier one for the jobs that it finds.
+  const found = dockerMachine(tree, { image })
+  assert.deepEqual(await found.findJob('key', { timeoutMs: 60_000 }), { exit_code: 0, output: 'hello\n' })
+  await removeContainersUnder(dirname(tree))
+  assert.equal(await found.findJob('key', { timeoutMs: 60_000 }), null)
 })
