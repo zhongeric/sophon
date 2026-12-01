@@ -157,6 +157,109 @@ test('agentUsage gives the row of one agent with its subagents, and nothing for 
   assert.equal(agentUsage(ledger, 'constructor'), undefined)
 })
 
+/** A memory ledger that records the key and the JSON bytes of each put and each get. */
+function countingLedger() {
+  const inner = memoryLedger()
+  const puts: { key: string; bytes: number }[] = []
+  const gets: { key: string; bytes: number }[] = []
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? '')
+  const ledger: Ledger = {
+    get<T>(key: string) {
+      const value = inner.get<T>(key)
+      gets.push({ key, bytes: bytes(value) })
+      return value
+    },
+    put(key, value) {
+      puts.push({ key, bytes: bytes(value) })
+      inner.put(key, value)
+    },
+  }
+  return { ledger, puts, gets }
+}
+
+test('after model calls of 1,000 agents, one more model call puts only keys whose size does not depend on the count of agents', () => {
+  const prices: Prices = { m2: price }
+  const after = (count: number) => {
+    const { ledger, puts, gets } = countingLedger()
+    recordUsage(ledger, 'agent-0', 'm2', [call('run-0', 1, { input_tokens: 1000, output_tokens: 100 })])
+    // The other agents have calls without tokens, so that the sums of the run are the same at each count.
+    for (let i = 1; i < count; i++) recordUsage(ledger, `agent-${i}`, i % 2 === 0 ? 'm2' : 'm1', [call(`run-${i}`, 1)])
+    puts.length = 0
+    recordUsage(ledger, 'agent-0', 'm2', [call('run-0', 2, { input_tokens: 10, output_tokens: 1 })])
+    const put = [...puts]
+    gets.length = 0
+    const spend = spendOf(ledger, prices)
+    const spendGets = [...gets]
+    return { ledger, put, spend, spendGets }
+  }
+  const few = after(10)
+  const many = after(1000)
+  assert.ok(many.put.length > 0)
+  assert.deepEqual(many.put, few.put)
+  assert.ok(many.put.every((entry) => entry.bytes < 1000), JSON.stringify(many.put))
+  // spendOf reads only the tokens of each model, not the rows of the agents.
+  assert.deepEqual(many.spendGets, few.spendGets)
+  assert.ok(many.spendGets.every((entry) => entry.bytes < 1000), JSON.stringify(many.spendGets))
+
+  const usage = usageOf(many.ledger)
+  assert.equal(usage.agents.length, 1000)
+  assert.deepEqual(usage.agents.map((row) => row.step).slice(0, 3), ['agent-0', 'agent-1', 'agent-2'])
+  assert.equal(usage.agents[999]?.step, 'agent-999')
+  assert.deepEqual(usage.total, { input: 1010, cached: 0, cache_write: 0, output: 101 })
+  assert.deepEqual(agentUsage(many.ledger, 'agent-0'), { step: 'agent-0', model: 'm2', tokens: { input: 1010, cached: 0, cache_write: 0, output: 101 } })
+  assert.deepEqual(agentUsage(many.ledger, 'agent-1'), { step: 'agent-1', model: 'm1', tokens: zeroTokens() })
+  assert.deepEqual(many.spend, { usd: costOf(usage.total, price), unpriced: ['m1'] })
+  assert.deepEqual(many.spend, few.spend)
+})
+
+test('a ledger with the old usage key gives the same usageOf, agentUsage and spendOf after more model calls', (t) => {
+  // Integer USD for each token, so that the order of the sums gives no round-off.
+  const prices: Prices = {
+    m1: { input: 1e6, cached_input: 2e6, cache_write: 3e6, output: 4e6 },
+    m2: { input: 5e6, cached_input: 0, cache_write: 0, output: 6e6 },
+  }
+  const before: [string, string, Contracts.LoggedEvent[]][] = [
+    ['a', 'm1', [call('r1', 1, { input_tokens: 100, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 10 }, output_tokens: 20 })]],
+    ['b', 'm2', [call('r2', 1, { input_tokens: 7, output_tokens: 3 })]],
+  ]
+  const later: [string, string, Contracts.LoggedEvent[]][] = [
+    // A resumed turn replays the counted call, then makes a new call and replays one from the journal.
+    ['a', 'm1', [call('r1', 1, { input_tokens: 100, output_tokens: 20 }), call('r1', 2, { input_tokens: 50, output_tokens: 5 }), call('r1', 3, { input_tokens: 9 }, true)]],
+    ['c', 'm2', [call('r4', 1, { input_tokens: 3, output_tokens: 1 })]],
+    ['b', 'm2', [call('r2', 1, { input_tokens: 7, output_tokens: 3 }), call('r5', 1, { input_tokens: 2 })]],
+    ['d', 'm3', [call('r6', 1, { input_tokens: 4, output_tokens: 4 })]],
+  ]
+  const fresh = memoryLedger()
+  for (const [agent, model, events] of [...before, ...later]) recordUsage(fresh, agent, model, events)
+
+  // The record that recordUsage put under one key before this change.
+  const path = join(tempDir(t, 'factory-usage-'), 'state.json')
+  fileLedger(path).put('usage', {
+    agents: {
+      a: { model: 'm1', tokens: { input: 100, cached: 40, cache_write: 10, output: 20 }, seen: { r1: 1 } },
+      b: { model: 'm2', tokens: { input: 7, cached: 0, cache_write: 0, output: 3 }, seen: { r2: 1 } },
+    },
+    total: { input: 107, cached: 40, cache_write: 10, output: 23 },
+  })
+  const old = fileLedger(path)
+  assert.deepEqual(usageOf(old), usageOf((() => {
+    const ledger = memoryLedger()
+    for (const [agent, model, events] of before) recordUsage(ledger, agent, model, events)
+    return ledger
+  })()))
+  const resumed = fileLedger(path)
+  for (const [agent, model, events] of later) recordUsage(resumed, agent, model, events)
+
+  for (const ledger of [resumed, fileLedger(path)]) {
+    assert.deepEqual(usageOf(ledger), usageOf(fresh))
+    assert.deepEqual(usageOf(ledger).agents.map((row) => row.step), ['a', 'b', 'c', 'd'])
+    for (const agent of ['a', 'b', 'c', 'd', 'e']) assert.deepEqual(agentUsage(ledger, agent), agentUsage(fresh, agent))
+    assert.deepEqual(spendOf(ledger, prices), spendOf(fresh, prices))
+  }
+  assert.deepEqual(usageOf(fresh).total, { input: 166, cached: 40, cache_write: 10, output: 33 })
+  assert.deepEqual(spendOf(fresh, prices).unpriced, ['m3'])
+})
+
 test('the Usage section shows each step, no price, a precomputed row, the total and the budget', () => {
   const ledger = memoryLedger()
   recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 1000, output_tokens: 100 })])
@@ -245,7 +348,7 @@ test('at the budget, concurrent checks post one notice for the round, and the ru
 
   // A resumed run reads the notice of the round from the ledger, and does not post it again.
   const round = ledger.get<{ round: number }>('budget')?.round
-  await gate({}, fileLedgerCopy(t, ledger, ['budget', 'usage', `budget-notice.${round}`])).check()
+  await gate({}, fileLedgerCopy(t, ledger, [...ledger.entries.keys()])).check()
   assert.equal(notices.length, 1)
 
   // A new budget is a new round, with its own notice.
