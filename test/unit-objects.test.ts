@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { systemClock } from '../src/core/clock.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import type { Envelope, Transport } from '../src/core/message-types.ts'
-import { localUnitObjects } from '../src/node/unit-objects.ts'
+import { runObject, type UnitFactory } from '../src/core/unit-host.ts'
+import { objectLedger } from '../src/core/unit-objects.ts'
+import { localHost, localUnitObjects } from '../src/node/unit-objects.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { memoryUnits } from './support/memory-units.ts'
 import { logicKey, logicTree, memoryBlobs, startLogicTree, wrongLogicUnits, type LogicState } from './support/unit-logic.ts'
-import { startTree, treeKey, treeReceive, treeUnits, wrongUnits, type TreeState } from './support/unit-tree.ts'
+import { childSizes, startTree, treeKey, treeReceive, treeUnits, wrongUnits, type TreeState } from './support/unit-tree.ts'
 
 type Fault = 'none' | 'lose-first-answer'
 
@@ -161,4 +164,158 @@ test('on Node, the scripted UnitLogic on hosts in memory: each unit waits with w
     const fewer = measure === 'wakeUps' || perLarge >= perSmall / 1.2
     assert.ok(perLarge <= perSmall * 1.2 && fewer, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
   }
+})
+
+/**
+ * The services of a scripted work tree on the host of unit-objects.ts: the size of the tree, the time of the work of
+ * each unit, the time that the run object waits before it starts the root, the units whose first wake fails, and the
+ * counts of the wakes that run at the same time.
+ */
+type WorkServices = {
+  size: number
+  workMs: number
+  startAfterMs: number
+  failOnce: Set<string>
+  running: Map<string, number>
+  most: { all: number; one: number }
+  worked: string[]
+}
+/** The state of a unit: its parent, the reports that it waits for, the units of its subtree that reported, and its steps. */
+type WorkState = { parent: string; waiting: number; units: number; worked: boolean; reported: boolean }
+/** The state of the run object: when it asked for its wake-up, when it started the root, and the report of the root. */
+type RunState = { asked: number; started: number | null; units: number | null }
+const workKey = 'work'
+const runKey = 'run'
+const workRoot = 'w'
+
+const workServices = (size: number, options: { failOnce?: string[] } = {}): WorkServices => ({
+  size,
+  workMs: 10,
+  startAfterMs: 50,
+  failOnce: new Set(options.failOnce),
+  running: new Map(),
+  most: { all: 0, one: 0 },
+  worked: [],
+})
+
+/**
+ * The logic of the work tree. The run object asks for a wake-up, and starts the root at that time. A unit starts its
+ * children at the start message. Its wake does its work one time, and sends its report when it did its work and each
+ * child reported.
+ */
+const workFactory: UnitFactory<WorkServices> = (host) => {
+  const { ledger, services, clock } = host
+  const reportWhenDone = () => {
+    const state = ledger.get<WorkState>(workKey)
+    if (!state || !state.worked || state.waiting > 0 || state.reported) return
+    host.send(state.parent, { type: 'report', units: state.units })
+    ledger.put(workKey, { ...state, reported: true })
+  }
+  return {
+    receive(envelope) {
+      const body = envelope.body as { type?: string; size?: number; units?: number }
+      if (host.id === runObject) {
+        ledger.put(runKey, { ...ledger.get<RunState>(runKey)!, units: body.units! })
+        return
+      }
+      if (body.type === 'start') {
+        const sizes = childSizes(body.size!)
+        sizes.forEach((size, index) => host.send(`${host.id}.${index + 1}`, { type: 'start', size }))
+        ledger.put(workKey, { parent: envelope.from, waiting: sizes.length, units: 1, worked: false, reported: false } satisfies WorkState)
+        return
+      }
+      const state = ledger.get<WorkState>(workKey)!
+      ledger.put(workKey, { ...state, waiting: state.waiting - 1, units: state.units + body.units! })
+    },
+    async wake() {
+      if (host.id === runObject) {
+        const state = ledger.get<RunState>(runKey)
+        if (!state) {
+          ledger.put(runKey, { asked: clock.now(), started: null, units: null } satisfies RunState)
+          host.wakeAt(clock.now() + services.startAfterMs)
+          return
+        }
+        if (state.started !== null) return
+        if (clock.now() < state.asked + services.startAfterMs) return host.wakeAt(state.asked + services.startAfterMs)
+        host.send(workRoot, { type: 'start', size: services.size })
+        ledger.put(runKey, { ...state, started: clock.now() })
+        return
+      }
+      const own = (services.running.get(host.id) ?? 0) + 1
+      services.running.set(host.id, own)
+      const all = [...services.running.values()].reduce((sum, count) => sum + count, 0)
+      services.most = { all: Math.max(services.most.all, all), one: Math.max(services.most.one, own) }
+      try {
+        if (!ledger.get<WorkState>(workKey)!.worked) {
+          if (services.failOnce.delete(host.id)) throw new Error(`${host.id}: the scripted failure of its first wake`)
+          await clock.sleep(services.workMs)
+          services.worked.push(host.id)
+          ledger.put(workKey, { ...ledger.get<WorkState>(workKey)!, worked: true })
+        }
+        reportWhenDone()
+      } finally {
+        services.running.set(host.id, services.running.get(host.id)! - 1)
+      }
+    },
+  }
+}
+
+test('on Node, the host runs the logic of each object: wake-ups at their time, at most parallel wakes, and one wake at a time for each object', async () => {
+  const store = memoryLedger()
+  let messages = 0
+  const services = workServices(40)
+  const host = localHost({
+    ledger: store,
+    transport: (deliver) => async (envelope) => {
+      messages++
+      return deliver(envelope)
+    },
+  })
+  const objects = host({ factory: workFactory, services, clock: systemClock, parallel: 3 })
+  await objects.run()
+  const run = objects.ledger(runObject).get<RunState>(runKey)
+  assert.ok(run && run.units === 40 && run.started !== null, JSON.stringify(run))
+  // The run object started the root only at the time of its wake-up.
+  assert.ok(run.started - run.asked >= services.startAfterMs, JSON.stringify(run))
+  const ids = treeUnits(workRoot, 40).map((unit) => unit.id)
+  assert.deepEqual([...services.worked].sort(), [...ids].sort())
+  assert.deepEqual(services.most, { all: 3, one: 1 })
+  // 39 starts and 39 reports in the tree, the start of the root and its report to the run object.
+  assert.equal(messages, 80)
+  for (const id of ids) {
+    assert.equal(objectLedger(store, id).get<WorkState>(workKey)?.reported, true, id)
+    assert.deepEqual(objects.ledger(id).get(workKey), objectLedger(store, id).get(workKey))
+  }
+})
+
+test('on Node, a run rejects with the error of a wake, stops, and a new host on the same ledgers completes the run', async () => {
+  const store = memoryLedger()
+  const services = workServices(12, { failOnce: [`${workRoot}.3`] })
+  const first = localHost({ ledger: store })({ factory: workFactory, services, clock: systemClock, parallel: 2 })
+  await assert.rejects(first.run(), /the scripted failure of its first wake/)
+  assert.equal(first.ledger(runObject).get<RunState>(runKey)?.units, null)
+  // After it rejects, the host calls no wake.
+  const worked = services.worked.length
+  await systemClock.sleep(100)
+  assert.equal(services.worked.length, worked)
+  const second = localHost({ ledger: store })({ factory: workFactory, services, clock: systemClock, parallel: 2 })
+  await second.run()
+  assert.equal(second.ledger(runObject).get<RunState>(runKey)?.units, 12)
+  // Each unit did its work one time over the two hosts.
+  assert.deepEqual([...services.worked].sort(), treeUnits(workRoot, 12).map((unit) => unit.id).sort())
+})
+
+test('on Node, the host keeps the state of each object only in the ledger that objectLedger gives', async () => {
+  const store = memoryLedger()
+  const ledgers = new Map<string, Ledger>()
+  const ledgerOf = (id: string) => {
+    let ledger = ledgers.get(id)
+    if (!ledger) ledgers.set(id, (ledger = memoryLedger()))
+    return ledger
+  }
+  const objects = localHost({ ledger: store, objectLedger: ledgerOf })({ factory: workFactory, services: workServices(5), clock: systemClock, parallel: 4 })
+  await objects.run()
+  assert.equal(ledgerOf(runObject).get<RunState>(runKey)?.units, 5)
+  assert.deepEqual([...ledgers.keys()].sort(), [runObject, ...treeUnits(workRoot, 5).map((unit) => unit.id)].sort())
+  assert.deepEqual([...store.entries.keys()].filter((key) => !key.startsWith('host:')), [])
 })
