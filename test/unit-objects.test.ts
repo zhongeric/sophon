@@ -4,6 +4,8 @@ import type { Ledger } from '../src/core/ledger.ts'
 import type { Envelope, Transport } from '../src/core/message-types.ts'
 import { localUnitObjects } from '../src/node/unit-objects.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { memoryUnits } from './support/memory-units.ts'
+import { logicKey, logicTree, memoryBlobs, startLogicTree, wrongLogicUnits, type LogicState } from './support/unit-logic.ts'
 import { startTree, treeKey, treeReceive, treeUnits, wrongUnits, type TreeState } from './support/unit-tree.ts'
 
 type Fault = 'none' | 'lose-first-answer'
@@ -96,4 +98,67 @@ test('on Node, settle stops with an error when the messages stay pending', async
   })
   assert.equal(await objects.deliver(startTree('stuck', 5)), true)
   await assert.rejects(objects.settle({ rounds: 3 }), /pending/)
+})
+
+/**
+ * Runs the scripted UnitLogic of unit-logic.ts on the hosts in memory, with both faults: the first answer of each
+ * delivery is lost, and the first wake of each unit after its wait throws. It counts the log rows, the requests and
+ * the wake-ups.
+ */
+async function runLogicTree(root: string, size: number) {
+  const ledgers = new Map<string, Ledger>()
+  let rows = 0
+  let requests = 0
+  const lost = new Set<string>()
+  const blobs = memoryBlobs()
+  const units = memoryUnits({
+    factory: logicTree,
+    services: { blobs },
+    retryMs: 10,
+    ledger: (id) => {
+      let ledger = ledgers.get(id)
+      if (!ledger) ledgers.set(id, (ledger = memoryLedger()))
+      const own = ledger
+      return {
+        get: <T>(key: string) => own.get<T>(key),
+        put(key: string, value: unknown) {
+          rows++
+          own.put(key, value)
+        },
+      }
+    },
+    transport: (deliver: Transport): Transport => async (envelope: Envelope) => {
+      requests++
+      const accepted = await deliver(envelope)
+      const key = `${envelope.from}>${envelope.to}#${envelope.seq}`
+      if (!lost.has(key)) {
+        lost.add(key)
+        throw new Error(`the fault lost the answer to ${key}`)
+      }
+      return accepted
+    },
+  })
+  assert.equal(await units.deliver(startLogicTree({ root, size, waitMs: 20, fault: true })), true)
+  await units.settle({ timeoutMs: 120_000 })
+  const read = (id: string) => ledgers.get(id)?.get<LogicState>(logicKey)
+  return { read, blobs: blobs.blobs.size, units: ledgers.size, rows, requests, wakeUps: units.wakeUps(), lost: lost.size }
+}
+
+test('on Node, the scripted UnitLogic on hosts in memory: each unit waits with wakeAt, writes its blob and reports one time with faults, and the cost of each unit stays the same at 100 and 1,000 units', { timeout: 300_000 }, async () => {
+  const small = await runLogicTree('logic-small', 100)
+  const large = await runLogicTree('logic-large', 1_000)
+  for (const [run, root, size] of [[small, 'logic-small', 100], [large, 'logic-large', 1_000]] as const) {
+    assert.equal(run.units, size)
+    assert.equal(run.lost, 2 * (size - 1))
+    assert.deepEqual(await wrongLogicUnits(root, size, true, run.read), [])
+    assert.equal(run.blobs, size)
+    // Each unit has a wake-up at the end of its wait, and one more after the wake that threw.
+    assert.ok(run.wakeUps >= 2 * size, `${run.wakeUps} wake-ups for ${size} units`)
+  }
+  for (const measure of ['requests', 'rows', 'wakeUps'] as const) {
+    const [perSmall, perLarge] = [small[measure] / 100, large[measure] / 1_000]
+    // The timers decide how many extra wakeUps a unit gets while it waits, so only their growth counts.
+    const fewer = measure === 'wakeUps' || perLarge >= perSmall / 1.2
+    assert.ok(perLarge <= perSmall * 1.2 && fewer, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
+  }
 })

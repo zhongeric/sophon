@@ -1,0 +1,13 @@
+{
+  // The Worker of the UnitLogic test of test/unit-objects-cloudflare.test.ts only: unit objects that host the scripted
+  // logic of unit-logic.ts, and a bucket for its blobs. wrangler.jsonc does not bind them, so this test has its own config.
+  "name": "agent-factory-unit-logic",
+  "main": "unit-logic-worker.js",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "class_name": "LogicUnitObjects", "name": "UNIT_OBJECTS" }]
+  },
+  "migrations": [{ "new_sqlite_classes": ["LogicUnitObjects"], "tag": "v1" }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "agent-factory-unit-logic" }]
+}
