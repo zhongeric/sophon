@@ -27,7 +27,7 @@ import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, removeWorktreesUnder, worktreePath, type GitCommits, type GitSource } from './git.ts'
 import { nodeJobPool } from './job-pool.ts'
-import { fileLedger } from './ledger.ts'
+import { fileLedger, swarmLedger } from './ledger.ts'
 import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
 import { nodeSigning } from './signing.ts'
@@ -281,6 +281,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
   const branches = gitBranches(options.repo, branchesDir)
   const blobs = dirDataStore(join(dir, 'blobs'))
   const machine = options.machine ?? { factory: localMachine, image: 'host' }
+  const state = join(dir, 'state.sqlite')
   return {
     dir,
     module: options.module,
@@ -289,7 +290,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     prices: options.prices,
     log: options.log,
     channel: options.channel,
-    ledger: fileLedger(join(dir, 'state.json')),
+    ledger: swarmLedger(dir, options.log),
     files: dirFiles(dir),
     store: sqliteStore(join(dir, 'agents.sqlite'), join(dir, 'agents')),
     guides: await nodeGuides(input.config),
@@ -297,10 +298,20 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     blobs,
     jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), image: machine.image, machine: machine.factory, repo: options.repo, size: options.slots ?? 2, store: blobs }),
     storage() {
-      const log = join(dir, 'state.log.jsonl')
       const size = (path: string): number =>
         !existsSync(path) ? 0 : lstatSync(path).isDirectory() ? readdirSync(path).reduce((sum, name) => sum + size(join(path, name)), 0) : statSync(path).size
-      return { rows: existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0, bytes: size(join(dir, 'state.json')) + size(join(dir, 'blobs')) }
+      // A run from before SG12 keeps its ledger in state.json and its log in state.log.jsonl.
+      if (!existsSync(state)) {
+        const log = join(dir, 'state.log.jsonl')
+        return { rows: existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0, bytes: size(join(dir, 'state.json')) + size(join(dir, 'blobs')) }
+      }
+      const db = new DatabaseSync(state, { readOnly: true })
+      try {
+        const rows = Number(db.prepare('SELECT count(*) AS rows FROM puts').get()?.rows ?? 0)
+        return { rows, bytes: size(state) + size(`${state}-wal`) + size(join(dir, 'blobs')) }
+      } finally {
+        db.close()
+      }
     },
     async deliver({ branch, layers, message, title, body }) {
       const work = await branches.branch(branch, input.base)

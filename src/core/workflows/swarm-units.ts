@@ -330,13 +330,8 @@ export function unitTree(context: SwarmContext) {
     changed = new Promise<void>((next) => (resolveChanged = next))
     resolve()
   }
+  /** The abort of each turn that has its slot. A queued or idle unit has no entry. */
   const aborts = new Map<string, AbortController>()
-  const serials = new Map<string, <T>(run: () => Promise<T>) => Promise<T>>()
-  /** The tools of one unit run one at a time, so that two calls in one cell never see the same siblings. */
-  const serial = <T>(id: string, run: () => Promise<T>) => {
-    if (!serials.has(id)) serials.set(id, limiter(1))
-    return serials.get(id)!(run)
-  }
 
   // Layers and unions
 
@@ -1038,11 +1033,13 @@ export function unitTree(context: SwarmContext) {
 
   function toolsOf(id: string): HostTools {
     const record = get(id)
+    // The tools of one turn run one at a time, so that two calls in one cell never see the same siblings.
+    const serial = limiter(1)
     const tool = (definition: Contracts.HostTool, call: (record: UnitRecord, input: never) => unknown, direction = true): HostTools => ({
       [definition.name]: {
         definition,
         call: (input, info) =>
-          serial(id, async () => {
+          serial(async () => {
             try {
               const result = await call(caller(id, info, direction), input as never)
               const line = callLine(definition.name, input as Record<string, unknown>, result)
@@ -1095,12 +1092,9 @@ export function unitTree(context: SwarmContext) {
 
   // Workspaces
 
-  const workspaces = new Map<string, Promise<Contracts.WorkspaceHost>>()
-  /** The workspace of a unit, the same for each of its turns. Its writes stop when the unit ends. */
+  /** A new workspace for each turn, on the overlay of the unit in the ledger, so the unit keeps its changes. Its writes stop when the unit ends. */
   function workspaceOf(record: UnitRecord): Promise<Contracts.WorkspaceHost> {
     const { unit } = record
-    let workspace = workspaces.get(unit.id)
-    if (workspace) return workspace
     const writable = (allow: (path: string) => boolean) => (path: string) => get(unit.id).state !== 'ended' && !isStrictPath(path) && allow(path)
     const below = layered(layersOf(record))
     let repo: FileSystem.FileSystem
@@ -1120,9 +1114,7 @@ export function unitTree(context: SwarmContext) {
     }
     const review: Record<string, string> =
       record.parent === null ? { '/ask.md': input.ask, '/oracle-commands.txt': oracleCommandList(input.config) } : { '/ask.md': input.ask, '/unit.md': unitText(record), ...(isManager(record) ? { '/oracle-commands.txt': oracleCommandList(input.config) } : {}) }
-    workspace = createWorkspace({ repo, review, guides: deps.guides.mounts })
-    workspaces.set(unit.id, workspace)
-    return workspace
+    return createWorkspace({ repo, review, guides: deps.guides.mounts })
   }
 
   async function specOf(record: UnitRecord): Promise<AgentSpec> {
@@ -1142,16 +1134,28 @@ export function unitTree(context: SwarmContext) {
   // The scheduler
 
   let stopping = false
-  /** Runs one turn. A turn that ends with an error is a failed report, except for the root, a budget stop and a pause. */
+  /**
+   * Runs one turn. The turn builds its spec and its workspace only when it gets its slot, and releases them when it ends,
+   * so a queued turn holds no workspace. A turn that ends with an error is a failed report, except for the root, a budget
+   * stop and a pause.
+   */
   async function runOne(id: string, turn: TurnRecord) {
-    const controller = new AbortController()
-    aborts.set(id, controller)
     try {
-      const record = get(id)
-      // The nudge of runTurn names the tool that ends the turn.
-      const tool = isManager(record) && waits(id) ? 'wait_reports' : 'report'
-      const spec = await specOf(record)
-      const end = await context.slots(() => (deps.turn ?? runTurn)<TurnEnd>(context.host, spec, turn.prompt, tool, { request: turn.request, key: endKey(id, turn.request), signal: controller.signal }))
+      const end = await context.slots<TurnEnd>(async () => {
+        const record = get(id)
+        // A unit that ended while its turn waited for a slot does not run.
+        if (record.state === 'ended') return { wait: true }
+        const controller = new AbortController()
+        aborts.set(id, controller)
+        try {
+          // The nudge of runTurn names the tool that ends the turn.
+          const tool = isManager(record) && waits(id) ? 'wait_reports' : 'report'
+          const spec = await specOf(record)
+          return await (deps.turn ?? runTurn)<TurnEnd>(context.host, spec, turn.prompt, tool, { request: turn.request, key: endKey(id, turn.request), signal: controller.signal })
+        } finally {
+          aborts.delete(id)
+        }
+      })
       finishTurn(id, turn.request, end)
     } catch (error) {
       if (error instanceof BudgetStop || error instanceof PausedError || stopping) throw error
@@ -1160,7 +1164,6 @@ export function unitTree(context: SwarmContext) {
       context.host.log(`${id}: the turn ended with an error: ${firstLine(error)}`)
       finishTurn(id, turn.request, { report: { status: 'failed', summary: `the turn ended with an error: ${firstLine(error)}`, questions: [] } })
     } finally {
-      aborts.delete(id)
       turnsEnded += 1
       // Only the unit whose turn ended reads its usage, before the next pass of the scheduler.
       charge(id, agentUsage(ledger, id))

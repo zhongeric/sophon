@@ -17,3 +17,20 @@ test('the scheduler reads the ledger about as many times for each unit at 1,000 
   const message = `${perUnit(large).toFixed(1)} reads for each unit at ${large.units} units, ${perUnit(small).toFixed(1)} at ${small.units} units`
   assert.ok(perUnit(large) <= 1.5 * perUnit(small), message)
 })
+
+test('a tree of 10,000 units holds at most 10 KB of heap for each unit, and its time for each unit stays near the time at 1,000 units', async () => {
+  // Each plan unit has 100 build units in both runs, so only the size of the tree changes.
+  const small = await treeRun(10, 100)
+  const large = await treeRun(100, 100)
+  for (const [run, units, files] of [[small, 1_011, 1_000], [large, 10_101, 10_000]] as const) {
+    assert.equal(run.result.status, 'ready', run.result.report)
+    assert.equal(run.units, units)
+    assert.equal(run.delivered.length, files)
+  }
+  const kb = (run: ScaleRun) => run.peakHeap / run.units / 1024
+  const ms = (run: ScaleRun) => run.ms / run.units
+  const heap = `${kb(large).toFixed(1)} KB of heap for each unit at ${large.units} units, ${kb(small).toFixed(1)} KB at ${small.units} units`
+  assert.ok(kb(large) <= 10, heap)
+  const time = `${ms(large).toFixed(2)} ms for each unit at ${large.units} units, ${ms(small).toFixed(2)} ms at ${small.units} units`
+  assert.ok(ms(large) <= 1.5 * ms(small), time)
+})

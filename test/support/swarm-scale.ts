@@ -9,6 +9,7 @@ import { defaultAllowedModels } from '../../src/core/workflows/code-review-loop.
 import { defaultSwarmModels, swarm, type SwarmDeps, type SwarmInput, type SwarmResult } from '../../src/core/workflows/swarm.ts'
 import { sqliteStore } from '../../src/node/platform.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
+import { heapAfterGc } from './heap.ts'
 import { memoryLedger } from './ledger.ts'
 import { memoryData } from './research.ts'
 import { processTempDir } from './temp.ts'
@@ -61,17 +62,35 @@ export function scriptedTurns(script: (turn: ScriptedTurn) => Promise<void>): ty
   }
 }
 
-/** A ledger in memory that counts its reads. */
-export function countingLedger(): Ledger & { reads(): number } {
+/**
+ * A ledger in memory that counts its reads. At a put, at most one time in each `sampleMs`, it samples the heap after a
+ * GC: `peak` gives the largest sample, and `gcMs` the time of the samples.
+ */
+export function countingLedger(sampleMs = 100): Ledger & { reads(): number; sample(): void; peak(): number; gcMs(): number } {
   const ledger = memoryLedger()
   let reads = 0
+  let peak = 0
+  let gcMs = 0
+  let last = performance.now()
+  const sample = () => {
+    const start = performance.now()
+    peak = Math.max(peak, heapAfterGc())
+    last = performance.now()
+    gcMs += last - start
+  }
   return {
     get: <T>(key: string) => {
       reads += 1
       return ledger.get<T>(key)
     },
-    put: (key, value) => ledger.put(key, value),
+    put: (key, value) => {
+      ledger.put(key, value)
+      if (performance.now() - last >= sampleMs) sample()
+    },
     reads: () => reads,
+    sample,
+    peak: () => peak,
+    gcMs: () => gcMs,
   }
 }
 
@@ -117,12 +136,16 @@ export function treeScript(plans: number, builds: number): (turn: ScriptedTurn) 
   }
 }
 
-/** The result of a tree run: the swarm result, the count of units, the reads of the ledger, and the delivered files. */
-export type ScaleRun = { result: SwarmResult; units: number; reads: number; delivered: string[] }
+/**
+ * The result of a tree run: the swarm result, the count of units, the reads of the ledger, and the delivered files.
+ * `peakHeap` is the largest heap after a GC, less the heap before the run, in bytes. `ms` is the wall time of the run
+ * without the time of the GCs.
+ */
+export type ScaleRun = { result: SwarmResult; units: number; reads: number; delivered: string[]; peakHeap: number; ms: number }
 
 /**
- * A swarm run of `treeScript` with scripted turns, a counted ledger in memory, a job pool that runs nothing and
- * wakeMs 0. A model request fails at once, so the run fails when the engine does not use the scripted turns.
+ * A swarm run of `treeScript` with scripted turns, a counted ledger in memory that samples the heap, a job pool
+ * that runs nothing and wakeMs 0. A model request fails at once, so the run fails when the engine does not use the scripted turns.
  */
 export async function treeRun(plans: number, builds: number): Promise<ScaleRun> {
   const dir = processTempDir('factory-scale-')
@@ -162,6 +185,17 @@ export async function treeRun(plans: number, builds: number): Promise<ScaleRun> 
     turn: scriptedTurns(treeScript(plans, builds)),
     log: () => {},
   }
+  const before = heapAfterGc()
+  const started = performance.now()
   const result = await swarm(input, deps)
-  return { result, units: 1 + plans + plans * builds, reads: ledger.reads(), delivered: Object.keys(delivered).sort() }
+  ledger.sample()
+  const ms = performance.now() - started - ledger.gcMs()
+  return {
+    result,
+    units: 1 + plans + plans * builds,
+    reads: ledger.reads(),
+    delivered: Object.keys(delivered).sort(),
+    peakHeap: Math.max(0, ledger.peak() - before),
+    ms,
+  }
 }

@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, truncateSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { Ledger } from '../core/ledger.ts'
 
 /** The serialized size from which the file gets at most one write in each interval. */
@@ -79,4 +80,90 @@ export function fileLedger(path: string): Ledger {
       timer.unref()
     },
   }
+}
+
+/**
+ * The ledger of a swarm run as one SQLite file (SG12). The table puts keeps each put in order (SD5), and the table state
+ * keeps the last value of each key. The memory holds at most `cache` values and one number for the size of the state,
+ * so that it does not grow with the count of keys. While the state is under 1 MB, each put also writes the whole state
+ * to `view`, as fileLedger does. Then the view stops, and `log` gets one line with the path of the store.
+ */
+export function sqliteLedger(path: string, options: { view: string; cache?: number; log?(line: string): void }): Ledger & { close(): void } {
+  const limit = options.cache ?? 1_000
+  const log = options.log ?? (() => {})
+  mkdirSync(dirname(path), { recursive: true })
+  const db = new DatabaseSync(path)
+  // A put commits before it returns. WAL with synchronous=NORMAL makes the many puts of a large run fast.
+  db.exec('PRAGMA journal_mode = WAL')
+  db.exec('PRAGMA synchronous = NORMAL')
+  db.exec('PRAGMA busy_timeout = 5000')
+  db.exec('CREATE TABLE IF NOT EXISTS puts (key TEXT NOT NULL, value TEXT)')
+  db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+  const insert = db.prepare('INSERT INTO puts (key, value) VALUES (?, ?)')
+  const upsert = db.prepare('INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+  const remove = db.prepare('DELETE FROM state WHERE key = ?')
+  const select = db.prepare('SELECT value FROM state WHERE key = ?')
+  const sizeOf = db.prepare('SELECT length(key) + length(value) AS size FROM state WHERE key = ?')
+  const all = db.prepare('SELECT key, value FROM state ORDER BY rowid')
+  const total = db.prepare('SELECT coalesce(sum(length(key) + length(value)), 0) AS size FROM state').get()
+  let size = Number(total?.size ?? 0)
+  let logged = false
+  // The JSON text of the recently used values. The order of the map is the order of use.
+  const cache = new Map<string, string>()
+  const remember = (key: string, text: string): void => {
+    cache.delete(key)
+    cache.set(key, text)
+    if (cache.size <= limit) return
+    const [oldest] = cache.keys()
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  const writeView = (): void => {
+    const state: Record<string, unknown> = {}
+    for (const row of all.all()) state[String(row.key)] = JSON.parse(String(row.value))
+    mkdirSync(dirname(options.view), { recursive: true })
+    writeFileSync(`${options.view}.tmp`, JSON.stringify(state, null, 2))
+    renameSync(`${options.view}.tmp`, options.view)
+  }
+  return {
+    get<T>(key: string) {
+      let text = cache.get(key)
+      if (text === undefined) {
+        const row = select.get(key)
+        if (!row) return undefined
+        text = String(row.value)
+      }
+      remember(key, text)
+      return JSON.parse(text) as T
+    },
+    put(key, value) {
+      // JSON has no undefined, so a put of undefined removes the key, as in the view of fileLedger.
+      const text = JSON.stringify(value) as string | undefined
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const old = sizeOf.get(key)
+        insert.run(key, text ?? null)
+        if (text === undefined) remove.run(key)
+        else upsert.run(key, text)
+        db.exec('COMMIT')
+        size += (text === undefined ? 0 : key.length + text.length) - Number(old?.size ?? 0)
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      if (text === undefined) cache.delete(key)
+      else remember(key, text)
+      if (size < largeSize) return writeView()
+      if (logged) return
+      logged = true
+      log(`the state is 1 MB or more, so ${options.view} stops at this put. The state is in ${path}`)
+    },
+    close: () => db.close(),
+  }
+}
+
+/** The ledger of the swarm run in `dir`: SQLite, or the state.json of a run from before SG12, which a resume keeps. */
+export function swarmLedger(dir: string, log?: (line: string) => void): Ledger & { close(): void } {
+  const view = join(dir, 'state.json')
+  if (existsSync(view) && !existsSync(join(dir, 'state.sqlite'))) return { ...fileLedger(view), close() {} }
+  return sqliteLedger(join(dir, 'state.sqlite'), { view, ...(log ? { log } : {}) })
 }
