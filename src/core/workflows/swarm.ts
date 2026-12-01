@@ -1,5 +1,6 @@
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
+import type { runTurn } from '../agent.ts'
 import { isProtected, type RepoConfig } from '../checks.ts'
 import type { Clock } from '../clock.ts'
 import { countJobs, jobCounts } from '../job-keys.ts'
@@ -67,6 +68,8 @@ export type SwarmDeps = {
   clock?: Clock
   /** The least time between two turns of a manager for the reports of its children. Default: 60 s (section 4.3). */
   wakeMs?: number
+  /** Runs each agent turn in place of runTurn. A test gives scripted turns that call the tools of the unit with no model. */
+  turn?: typeof runTurn
   /** The rows of the ledger log and the bytes of the run state and the blobs, for the control cost of section 13. */
   storage?(): { rows: number; bytes: number }
   log(line: string): void
