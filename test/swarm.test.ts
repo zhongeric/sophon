@@ -114,12 +114,13 @@ async function runSwarm(script: (view: View) => Script, options: { config?: Reco
     source: repo,
   }
   const channel = options.channel ?? memoryChannel().channel
-  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: () => {}, module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
+  const logs: string[] = []
+  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
   const deps = { ...made, wakeMs: options.wakeMs ?? 0 }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
   const result = await swarm(input, deps).catch((error: unknown) => error as Error)
-  return { deps, input, pulls, result, show, turns, view }
+  return { deps, input, logs, pulls, result, show, turns, view }
 }
 const ready = (result: Awaited<ReturnType<typeof runSwarm>>['result']) => {
   assert.ok(!(result instanceof Error), String(result))
@@ -159,6 +160,9 @@ test('the root starts units, gets their reports in one turn, and reports done wh
     /^\| r\.2 \| 1 \| no price \|$/m,
   ])
     assert.match(result.report, row)
+  // The log tells the directions, the reports and the summary of the tree.
+  for (const line of ['r: started r.1 (build), r.2 (build)', 'r.1: reported done', 'r.2: reported done', 'r: reported done', 'summary: 1 units: 1 running'])
+    assert.ok(run.logs.includes(line), run.logs.join('\n'))
   // The run of a ledger that finished ends again without a model turn.
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
@@ -223,6 +227,7 @@ test('the host refuses the done report of the root while its union fails the roo
   })
   const result = ready(run.result)
   assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r'), /DONE REFUSED Error: the oracle fails[^]*test\/ops\.test\.ts/)
+  assert.ok(run.logs.some((line) => line.startsWith('r: the host refused report: the oracle fails.')), run.logs.join('\n'))
   assert.equal(run.show('src/ops.ts'), sources.ops)
   assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/ops\.ts \| done: wrote ops \| 1 \| 1 \|$/m)
 })
