@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gunzip, tar, untar } from '../src/cloudflare/tar.ts'
+import { tempDir } from './support/temp.ts'
 
-test('GitHub-style tarballs read back with long non-ASCII paths, symlinks and modes', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-tar-'))
+test('GitHub-style tarballs read back with long non-ASCII paths, symlinks and modes', async (t) => {
+  const repo = tempDir(t, 'factory-tar-')
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo })
   const long = `${'とても長いファイルの名前'.repeat(4)}.md`
   run('init', '-q', '-b', 'main')
@@ -25,7 +25,7 @@ test('GitHub-style tarballs read back with long non-ASCII paths, symlinks and mo
   assert.equal((byPath.get('run.sh')!.mode & 0o111) !== 0, true)
 })
 
-test('archives for the build container read back in GNU tar, with long paths, symlinks and modes', () => {
+test('archives for the build container read back in GNU tar, with long paths, symlinks and modes', (t) => {
   const long = `${'very-long-directory-name/'.repeat(6)}とても長い名前.ts`
   const text = (value: string) => new TextEncoder().encode(value)
   const archive = tar([
@@ -33,7 +33,7 @@ test('archives for the build container read back in GNU tar, with long paths, sy
     { data: text('#!/bin/sh\n'), mode: 0o755, path: 'run.sh', target: '', type: 'file' },
     { data: new Uint8Array(), mode: 0o777, path: 'link.ts', target: long, type: 'symlink' },
   ])
-  const dir = mkdtempSync(join(tmpdir(), 'factory-untar-'))
+  const dir = tempDir(t, 'factory-untar-')
   execFileSync('tar', ['-x', '-f', '-', '-C', dir], { input: archive })
   assert.equal(execFileSync('cat', [join(dir, long)]).toString(), 'long\n')
   assert.equal(execFileSync('cat', [join(dir, 'link.ts')]).toString(), 'long\n')

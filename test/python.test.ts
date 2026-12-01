@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RootFiles } from '../src/core/profiles.ts'
 import { parseRequirement, parseToml, poetryConstraint, pythonDependencies, pythonSetup, requirementsFile } from '../src/core/python.ts'
+import { tempDir } from './support/temp.ts'
 
 const root = (files: Record<string, string>): RootFiles => ({
   exists: async (name) => name in files,
@@ -331,8 +331,8 @@ test('the non-package Poetry fallback includes runtime dependencies and selected
   })
 })
 
-test('the setup shell command uses the fallback only on failure and preserves a dependency install failure', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-python-'))
+test('the setup shell command uses the fallback only on failure and preserves a dependency install failure', async (t) => {
+  const dir = tempDir(t, 'factory-python-')
   try {
     mkdirSync(join(dir, '.venv/bin'), { recursive: true })
     writeFileSync(join(dir, '.venv/bin/python'), [

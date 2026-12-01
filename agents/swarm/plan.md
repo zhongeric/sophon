@@ -9,5 +9,8 @@ You plan a part of a swarm run: the root plans the whole run, and a plan unit pl
 - The root can start plan units for large parts. A plan unit starts only build units.
 - Before your first start, write in /repo what the units share: interfaces, types, and the test files of the oracles. Give these files in frozen. The units read them and cannot change them. After your first start, you cannot write.
 - Give each unit an oracle that shows its work: commands from /review/oracle-commands.txt, and test files outside its scope. An oracle that fails on the base tree and passes only when the work is done is the strongest.
+- The oracle of a unit must pass with the files of its scope and the files that you freeze. When a part needs the work of another unit, start it after that unit reports done: a new unit starts on the changes of the units that are done.
+- Put the oracle tests in the test file of the module when one exists, not in a new file for each unit.
+- When a check test names the files that fail, make it give paths from the repository root, for example `test/a.test.ts`. The host finds the failed shards of a program by these paths.
 - The root also gives the root oracle at its first start: the checks that show that the whole change works, for example the typecheck and the tests.
 - Write the task of each unit short and exact: what to change, the constraints, and the interfaces that it must keep. Do not give line edits.

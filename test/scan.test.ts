@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, truncateSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readdirSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { containerBox, type Box, type BoxResult } from '../src/cloudflare/box.ts'
 import { maxUnitMs, scanSlot, slotInactivityMs, type SlotState, type SlotStore, type Unit } from '../src/cloudflare/scan-slot.ts'
 import { artifactSizeLimit } from '../src/core/artifacts.ts'
 import { localContainer } from './support/container.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const encode = (value: string) => new TextEncoder().encode(value)
 const decode = (value: Uint8Array) => new TextDecoder().decode(value)
@@ -23,8 +23,8 @@ function memoryStore(initial: SlotState | null = null): SlotStore {
 }
 
 /** A scan slot over a local container, with the inactivity timeout of a scan box. */
-function slotFixture() {
-  const root = mkdtempSync(join(tmpdir(), 'factory-scan-'))
+function slotFixture(t: TempOwner) {
+  const root = tempDir(t, 'factory-scan-')
   const container = localContainer(root)
   const store = memoryStore()
   const box = containerBox(container, { enableInternet: false, inactivityMs: () => slotInactivityMs(store.read()), onStart: () => {} })
@@ -49,8 +49,8 @@ async function finished(slot: ReturnType<typeof scanSlot>): Promise<BoxResult> {
 
 const quick: Unit = { argv: ['true'], inputs: [], timeoutMs: 60_000 }
 
-test('a scan box starts its container with no network, and its inactivity timeout covers the time limit of the job', async () => {
-  const { container, slot } = slotFixture()
+test('a scan box starts its container with no network, and its inactivity timeout covers the time limit of the job', async (t) => {
+  const { container, slot } = slotFixture(t)
   const limit = maxUnitMs
   await slot.start({ argv: ['bash', '-c', 'cat in.txt; printf " %s %s" "$NUMBA_CACHE_DIR" "$NUMBA_CPU_NAME"'], inputs: [{ data: encode('in'), path: 'in.txt' }], timeoutMs: limit })
   assert.deepEqual(container.starts, [{ enableInternet: false }])
@@ -59,13 +59,13 @@ test('a scan box starts its container with no network, and its inactivity timeou
   assert.deepEqual(await finished(slot), { exit_code: 0, output: 'in /opt/numba-cache generic' })
 
   // A build box keeps the network and its fixed timeout.
-  const build = localContainer(mkdtempSync(join(tmpdir(), 'factory-scan-')))
+  const build = localContainer(tempDir(t, 'factory-scan-'))
   await containerBox(build, { inactivityMs: 60_000, onStart: () => {} }).start()
   assert.deepEqual([build.starts, build.timeouts], [[{ enableInternet: true }], [60_000]])
 })
 
-test('a scan box refuses a second unit while the job of its last unit runs', async () => {
-  const { slot, store } = slotFixture()
+test('a scan box refuses a second unit while the job of its last unit runs', async (t) => {
+  const { slot, store } = slotFixture(t)
   const { job } = await slot.start({ ...quick, argv: ['sleep', '30'] })
   assert.deepEqual(await slot.poll(), { state: 'running' })
   await assert.rejects(slot.start(quick), new RegExp(`the slot pool-1/slot-1 still runs the job ${job.replace(/\./g, '\\.')}`))
@@ -76,8 +76,8 @@ test('a scan box refuses a second unit while the job of its last unit runs', asy
   assert.equal((await finished(slot)).exit_code, 0)
 })
 
-test('a scan box refuses a second unit while the first unit starts', async () => {
-  const { box, store } = slotFixture()
+test('a scan box refuses a second unit while the first unit starts', async (t) => {
+  const { box, store } = slotFixture(t)
   // Two objects of one slot share the store, as two RPC calls to one Durable Object do.
   const [first, second] = [scanSlot(box, store, 'pool-1/slot-1'), scanSlot(box, store, 'pool-1/slot-1')]
   const unit = { ...quick, argv: ['sleep', '30'] }
@@ -160,8 +160,8 @@ for (const failStart of [false, true]) {
   })
 }
 
-test('each unit starts in a clean unit directory, and the slot keeps only the outputs of its last unit', async () => {
-  const { dir, root, slot } = slotFixture()
+test('each unit starts in a clean unit directory, and the slot keeps only the outputs of its last unit', async (t) => {
+  const { dir, root, slot } = slotFixture(t)
   const binary = Uint8Array.from({ length: 256 }, (_, index) => index)
   const first = await slot.start({ ...quick, argv: ['cp', 'in/a.bin', 'a.out'], inputs: [{ data: binary, path: 'in/a.bin' }] })
   assert.equal((await finished(slot)).exit_code, 0)
@@ -200,8 +200,8 @@ test('a scan slot refuses bad names, units and paths before it calls the box', a
   assert.deepEqual(calls, [])
 })
 
-test('a scan slot names a missing output file, and refuses an output over the size limit', async () => {
-  const { dir, slot } = slotFixture()
+test('a scan slot names a missing output file, and refuses an output over the size limit', async (t) => {
+  const { dir, slot } = slotFixture(t)
   await slot.start({ ...quick, argv: ['touch', 'huge.bin'] })
   assert.equal((await finished(slot)).exit_code, 0)
   truncateSync(join(dir, 'huge.bin'), artifactSizeLimit + 1)

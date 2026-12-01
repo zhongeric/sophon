@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { SigningRecord } from '../src/core/signing.ts'
@@ -9,10 +8,11 @@ import { StopError } from '../src/core/stop.ts'
 import type { Gh } from '../src/node/channels.ts'
 import { gitBranches, gitRepo, worktreePath, type GitCommits } from '../src/node/git.ts'
 import { githubRepository, nodeSigning } from '../src/node/signing.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 /** A repository that signs each commit, with a gpg.program that always fails: there is no usable key. */
-function signingRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-signing-'))
+function signingRepo(t: TempOwner): string {
+  const repo = tempDir(t, 'factory-signing-')
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   run('init', '-q', '-b', 'main')
   run('config', 'user.email', 'test@example.com')
@@ -47,8 +47,8 @@ function scriptedGh(answers: Record<string, unknown>) {
 
 const signed: SigningRecord = { origin: true, branches: [{ branch: 'main', rulesets: ['Protect main'], classic: 'none' }], mode: 'signed' }
 
-test('unsigned mode commits and merges with commit.gpgsign on and no key', async () => {
-  const repo = signingRepo()
+test('unsigned mode commits and merges with commit.gpgsign on and no key', async (t) => {
+  const repo = signingRepo(t)
   const base = revParse(repo, 'HEAD')
   const commits: GitCommits = { unsigned: false }
   const tree = gitRepo({ repo, base: 'main', head: 'main' }, repo, 'unused', commits)
@@ -59,7 +59,7 @@ test('unsigned mode commits and merges with commit.gpgsign on and no key', async
   await tree.commit('unsigned')
   assert.notEqual(revParse(repo, 'HEAD'), base)
 
-  const dir = mkdtempSync(join(tmpdir(), 'factory-signing-branches-'))
+  const dir = tempDir(t, 'factory-signing-branches-')
   const branches = gitBranches(repo, dir, commits)
   const left = await branches.branch('factory/left', base)
   const right = await branches.branch('factory/right', base)
@@ -72,16 +72,16 @@ test('unsigned mode commits and merges with commit.gpgsign on and no key', async
   assert.equal(parents.length, 3)
 })
 
-test('check without a GitHub origin gives unsigned commits and calls no gh', async () => {
-  const repo = signingRepo()
+test('check without a GitHub origin gives unsigned commits and calls no gh', async (t) => {
+  const repo = signingRepo(t)
   const signing = nodeSigning(repo, { unsigned: false }, noGh)
   assert.deepEqual(await signing.check(['main']), { origin: false, branches: [], mode: 'unsigned' })
   execFileSync('git', ['remote', 'add', 'origin', 'https://gitlab.com/o/r.git'], { cwd: repo })
   assert.deepEqual(await signing.check(['main']), { origin: false, branches: [], mode: 'unsigned' })
 })
 
-test('check with a GitHub origin and no branch calls no gh', async () => {
-  const repo = signingRepo()
+test('check with a GitHub origin and no branch calls no gh', async (t) => {
+  const repo = signingRepo(t)
   execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:o/r.git'], { cwd: repo })
   assert.deepEqual(await nodeSigning(repo, { unsigned: false }, noGh).check([]), { origin: true, branches: [], mode: 'unsigned' })
 })
@@ -93,8 +93,8 @@ test('only a github.com URL names a GitHub repository', () => {
   for (const url of ['https://github.example.com/o/r', 'git@gitlab.com:o/r.git', '/tmp/origin.git', 'https://notgithub.com/o/r']) assert.equal(githubRepository(url), null, url)
 })
 
-test('check reads the rules of the branch through gh api', async () => {
-  const repo = signingRepo()
+test('check reads the rules of the branch through gh api', async (t) => {
+  const repo = signingRepo(t)
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], { cwd: repo })
   const none = scriptedGh({ 'repos/o/r/rules/branches/factory%2Fdev-x?per_page=100&page=1': [] })
   assert.deepEqual(await nodeSigning(repo, { unsigned: false }, none.run).check(['factory/dev-x']), {
@@ -118,8 +118,8 @@ test('check reads the rules of the branch through gh api', async () => {
   await assert.rejects(nodeSigning(repo, { unsigned: false }, offline.run).check(['main']), (error) => error instanceof Error && !(error instanceof StopError) && /error connecting/.test(error.message))
 })
 
-test('apply of a signed record stops when git cannot sign', async () => {
-  const repo = signingRepo()
+test('apply of a signed record stops when git cannot sign', async (t) => {
+  const repo = signingRepo(t)
   const commits: GitCommits = { unsigned: true }
   const before = refs(repo)
   await assert.rejects(
@@ -130,8 +130,8 @@ test('apply of a signed record stops when git cannot sign', async () => {
   assert.equal(refs(repo), before)
 })
 
-test('apply of a signed record stops when a rule requires signatures and commit.gpgsign is off', async () => {
-  const repo = signingRepo()
+test('apply of a signed record stops when a rule requires signatures and commit.gpgsign is off', async (t) => {
+  const repo = signingRepo(t)
   execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: repo })
   await assert.rejects(
     nodeSigning(repo, { unsigned: true }, noGh).apply(signed),
@@ -139,16 +139,16 @@ test('apply of a signed record stops when a rule requires signatures and commit.
   )
 })
 
-test('apply of a signed record with only an unreadable classic protection continues when commit.gpgsign is off', async () => {
-  const repo = signingRepo()
+test('apply of a signed record with only an unreadable classic protection continues when commit.gpgsign is off', async (t) => {
+  const repo = signingRepo(t)
   execFileSync('git', ['config', 'commit.gpgsign', 'false'], { cwd: repo })
   const commits: GitCommits = { unsigned: true }
   await nodeSigning(repo, commits, noGh).apply({ origin: true, branches: [{ branch: 'main', rulesets: [], classic: 'unreadable' }], mode: 'signed' })
   assert.equal(commits.unsigned, false)
 })
 
-test('apply of an unsigned record sets unsigned commits', async () => {
-  const repo = signingRepo()
+test('apply of an unsigned record sets unsigned commits', async (t) => {
+  const repo = signingRepo(t)
   const commits: GitCommits = { unsigned: false }
   await nodeSigning(repo, commits, noGh).apply({ origin: false, branches: [], mode: 'unsigned' })
   assert.equal(commits.unsigned, true)

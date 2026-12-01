@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileLedger } from '../src/node/ledger.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { tempDir } from './support/temp.ts'
 
-test('the file ledger appends each put to the log beside it, also after a resume, and the file keeps the last values', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-ledger-'))
+test('the file ledger appends each put to the log beside it, also after a resume, and the file keeps the last values', (t) => {
+  const dir = tempDir(t, 'factory-ledger-')
   const first = fileLedger(join(dir, 'state.json'))
   first.put('attempts', 1)
   first.put('step:intake', { result: 'a' })

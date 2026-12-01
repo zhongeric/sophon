@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
@@ -18,6 +16,7 @@ import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { archive, memoryData, notebook, prices, researchInput, researchScript, sweepConfig } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const research: ResearchConfig = {
   egress: ['archive.example.org'],
@@ -297,7 +296,7 @@ test('sweep: a second call does not run a finished fetch or unit again', async (
 type Deps = Awaited<ReturnType<typeof nodeResearch>>
 
 /** Runs the research workflow on a sweep notebook after change(deps), and gives the error and the model turns. */
-async function stopsWith(runId: string, change: (deps: Deps) => void): Promise<{ error: unknown; turns: Turn[] }> {
+async function stopsWith(t: TempOwner, runId: string, change: (deps: Deps) => void): Promise<{ error: unknown; turns: Turn[] }> {
   const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: sweepConfig() } })
   const turns: Turn[] = []
   const input = researchInput(base, runId)
@@ -314,7 +313,7 @@ async function stopsWith(runId: string, change: (deps: Deps) => void): Promise<{
     pulls: fakePulls().pulls,
     repo,
     reviewChannel: async () => memoryChannel().channel,
-    runsDir: mkdtempSync(join(tmpdir(), 'factory-sweep-runs-')),
+    runsDir: tempDir(t, 'factory-sweep-runs-'),
   })
   change(deps)
   try {
@@ -325,14 +324,14 @@ async function stopsWith(runId: string, change: (deps: Deps) => void): Promise<{
   }
 }
 
-test('sweep: a sweep config stops at the start without scan boxes, without egress or without a data store', { timeout: 120_000 }, async () => {
+test('sweep: a sweep config stops at the start without scan boxes, without egress or without a data store', { timeout: 120_000 }, async (t) => {
   const cases: [string, (deps: Deps) => void, RegExp][] = [
     ['s1', (deps) => void delete deps.scanBoxes, /gives no scan boxes for the sweep/],
     ['s2', (deps) => void (deps.scanBoxes &&= { ...deps.scanBoxes, egress: false }), /give no egress to the sweep fetches/],
     ['s3', (deps) => void delete deps.data, /gives no data store for the sweep files/],
   ]
   for (const [runId, change, message] of cases) {
-    const { error, turns } = await stopsWith(runId, change)
+    const { error, turns } = await stopsWith(t, runId, change)
     assert.ok(error instanceof StopError, String(error))
     assert.match(error.message, message)
     assert.equal(turns.length, 0)

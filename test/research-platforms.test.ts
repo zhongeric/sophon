@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { baseResearch } from '../src/cloudflare/config.ts'
@@ -10,6 +9,7 @@ import type { ResearchConfig } from '../src/core/research.ts'
 import { StopError } from '../src/core/stop.ts'
 import { loadRepoConfig, loadResearch } from '../src/node/platform.ts'
 import { mockServices } from './support/mock-services.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const research: ResearchConfig = {
   egress: ['archive.example.org'],
@@ -41,8 +41,8 @@ const mainFiles = {
   'research/guides/old/legacy.md': 'nested, not a guide\n',
 }
 
-function researchRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-research-'))
+function researchRepo(t: TempOwner): string {
+  const repo = tempDir(t, 'factory-research-')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   git('init', '-q', '-b', 'main')
   git('config', 'user.email', 'test@example.com')
@@ -74,8 +74,8 @@ async function stops(promise: Promise<unknown>, message: string) {
   })
 }
 
-test('on Cloudflare, the research domain comes from the base branch through the contents API', async () => {
-  const repo = researchRepo()
+test('on Cloudflare, the research domain comes from the base branch through the contents API', async (t) => {
+  const repo = researchRepo(t)
   const mock = await mockServices(repo, {
     botLogin: 'factory-bot',
     name: 'app',
@@ -112,18 +112,18 @@ test('on Cloudflare, the research domain comes from the base branch through the 
   }
 })
 
-test('locally, the research paths resolve against the repository root, also with a config file in another directory', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-research-'))
+test('locally, the research paths resolve against the repository root, also with a config file in another directory', async (t) => {
+  const repo = tempDir(t, 'factory-research-')
   write(repo, mainFiles)
   symlinkSync('method.md', join(repo, 'research/guides/link.md'))
   symlinkSync('missing.md', join(repo, 'research/guides/gone.md'))
   // Symlinks to a file or a directory outside the repository.
-  const outside = mkdtempSync(join(tmpdir(), 'factory-outside-'))
+  const outside = tempDir(t, 'factory-outside-')
   write(outside, { 'holdout.json': holdout('outside-target'), 'checklist.md': '- Outside item\n', 'guide.md': 'outside\n' })
   symlinkSync(join(outside, 'guide.md'), join(repo, 'research/guides/out.md'))
   symlinkSync(join(outside, 'holdout.json'), join(repo, 'research/outside-holdout.json'))
   symlinkSync(outside, join(repo, 'research/ext'))
-  const elsewhere = mkdtempSync(join(tmpdir(), 'factory-config-'))
+  const elsewhere = tempDir(t, 'factory-config-')
   write(elsewhere, { 'research/holdout.json': holdout('elsewhere-target'), 'research/guides/method.md': 'elsewhere\n' })
   const path = join(elsewhere, 'config.json')
   writeFileSync(path, JSON.stringify({ checks: { smoke: 'true' }, research }))

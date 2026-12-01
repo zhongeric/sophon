@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { baseConfig } from '../src/cloudflare/config.ts'
@@ -8,6 +7,7 @@ import { github } from '../src/cloudflare/github.ts'
 import { hasCi, parseRepoConfig, requireChecks, resolveRepoConfig } from '../src/core/checks.ts'
 import { profileDefaults, type RootFiles } from '../src/core/profiles.ts'
 import { loadRepoConfig } from '../src/node/platform.ts'
+import { tempDir } from './support/temp.ts'
 
 const root = (files: Record<string, string>): RootFiles => ({
   exists: async (name) => name in files,
@@ -194,8 +194,8 @@ test('the ci field is an object of named commands or null, and a config without 
   assert.equal(hasCi(resolveRepoConfig(foundry, { ci })), true)
 })
 
-test('locally, a repository without .agent-factory.json gets the defaults of its working copy, and needs at least one check', async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-config-'))
+test('locally, a repository without .agent-factory.json gets the defaults of its working copy, and needs at least one check', async (t) => {
+  const repo = tempDir(t, 'factory-config-')
   await assert.rejects(loadRepoConfig(repo), /has no checks/)
   writeFileSync(join(repo, 'package.json'), manifest({ scripts: { typecheck: 'tsc' } }))
   writeFileSync(join(repo, 'tsconfig.json'), '{}')
@@ -208,7 +208,7 @@ test('locally, a repository without .agent-factory.json gets the defaults of its
   assert.deepEqual((await loadRepoConfig(repo, elsewhere)).checks, { smoke: 'true' })
   await assert.rejects(loadRepoConfig(repo, join(repo, 'missing.json')), /missing.json does not exist/)
 
-  const python = mkdtempSync(join(tmpdir(), 'factory-config-'))
+  const python = tempDir(t, 'factory-config-')
   writeFileSync(join(python, 'requirements.txt'), 'numpy\n')
   mkdirSync(join(python, 'requirements'))
   writeFileSync(join(python, 'requirements', 'dev.txt'), 'ruff\n')

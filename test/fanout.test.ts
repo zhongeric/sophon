@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
@@ -29,6 +28,7 @@ import { computeOf } from '../src/core/usage.ts'
 import { diskFileSystem } from '../src/node/disk.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { tempDir } from './support/temp.ts'
 
 const research: ResearchConfig = {
   egress: ['archive.example.org'],
@@ -343,8 +343,8 @@ test('fanout: a lost job ends its compute entry at the last poll that saw it run
   assert.equal(kept, start + 60_000)
 })
 
-test('fanout: unit inputs give a symlink to a commit file as its bytes, and refuse other symlinks', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-fanout-'))
+test('fanout: unit inputs give a symlink to a commit file as its bytes, and refuse other symlinks', async (t) => {
+  const root = tempDir(t, 'factory-fanout-')
   mkdirSync(join(root, 'research'))
   mkdirSync(join(root, 'sub'))
   writeFileSync(join(root, 'a.txt'), 'a')
@@ -361,8 +361,8 @@ test('fanout: unit inputs give a symlink to a commit file as its bytes, and refu
   await assert.rejects(treeInputs(diskFileSystem(root), ['research/holdout.json']), /the symlink data,/)
 })
 
-test('fanout: fetched data replaces symlink aliases for each unit without changing the commit inputs', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-fanout-'))
+test('fanout: fetched data replaces symlink aliases for each unit without changing the commit inputs', async (t) => {
+  const root = tempDir(t, 'factory-fanout-')
   mkdirSync(join(root, 'sub'))
   writeFileSync(join(root, 'a.csv'), 'old')
   symlinkSync('a.csv', join(root, 'b.csv'))

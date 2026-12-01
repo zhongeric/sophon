@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { mockServices } from './support/mock-services.ts'
+import { tempDir } from './support/temp.ts'
 import { startWorker, until } from './support/wrangler.ts'
 
 let mock: Awaited<ReturnType<typeof mockServices>>
@@ -12,7 +10,7 @@ const describe = () => `jobs: ${JSON.stringify(mock.state.jobs)}\nworker:\n${wor
 const call = (method: string, body: unknown) => fetch(`${worker.url}/${method}`, { body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, method: 'POST' })
 
 before(async () => {
-  mock = await mockServices(mkdtempSync(join(tmpdir(), 'factory-repo-')), {
+  mock = await mockServices(tempDir({ after }, 'factory-repo-'), {
     botLogin: 'factory-bot',
     name: 'app',
     owner: 'acme',

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { dispatcher, MissingCredentialError } from '../src/core/providers.ts'
 import { credential } from '../src/node/credentials.ts'
+import { tempDir } from './support/temp.ts'
 
 const request = (endpoint: string, headers: [string, string][] = []) => ({
   body: new Uint8Array(),
@@ -23,8 +23,8 @@ test('keys come from the environment, and a missing key stops the run', () => {
   assert.throws(() => credential('codex', { env: {} }), MissingCredentialError)
 })
 
-test('the plan login is read from nc, and an expired one stops the run', () => {
-  const home = mkdtempSync(join(tmpdir(), 'factory-nc-'))
+test('the plan login is read from nc, and an expired one stops the run', (t) => {
+  const home = tempDir(t, 'factory-nc-')
   const save = (expires_at: number) =>
     writeFileSync(join(home, 'claude.json'), JSON.stringify({ claude: { revision: 1, payload: JSON.stringify({ state: { kind: 'Ready', token: { access: 'tok', expires_at } } }) } }))
   save(Date.now() + 3_600_000)

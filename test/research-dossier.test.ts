@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { PausedError } from '../src/core/questions.ts'
@@ -12,8 +11,9 @@ import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { archive, notebook, prices, researchConfig, researchInput, researchScript, runResearch, type ResearchScriptOptions } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-research-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-research-runs-')
 const refs = (origin: string) => execFileSync('git', ['--git-dir', origin, 'for-each-ref', '--format=%(refname)']).toString()
 const outputs = (turns: Turn[], role: string) =>
   turns
@@ -23,24 +23,24 @@ const outputs = (turns: Turn[], role: string) =>
 const firstTurns = (turns: Turn[], role: string) => turns.filter((turn) => turn.role === role && turn.output === null)
 
 /** One run on a notebook with the pick of hyp-001 only. `replies` adds channel replies. `files` gives the fixes of a review pass. */
-async function dossierRun(runId: string, options: ResearchScriptOptions = {}, replies: Record<string, string> = {}, files?: Record<string, string>) {
+async function dossierRun(t: TempOwner, runId: string, options: ResearchScriptOptions = {}, replies: Record<string, string> = {}, files?: Record<string, string>) {
   const { repo, origin, base } = notebook()
-  const runs = runsDir()
+  const runs = runsDir(t)
   const turns: Turn[] = []
   const channel = memoryChannel({ pick: '/answer\nQ1: a', ...replies })
   const input = researchInput(base, runId)
   const run = await runResearch(repo, runs, input, {
     channel: channel.channel,
     dispatch: scriptedDispatch(researchScript(options), turns),
-    ...(files ? { review: fixingReview(repo, files) } : {}),
+    ...(files ? { review: fixingReview(t, repo, files) } : {}),
   })
   return { ...run, repo, origin, runs, input, turns, channel }
 }
 
 /** A review pass that passes with one fix commit of `files` on a branch from the PR head. */
-function fixingReview(repo: string, files: Record<string, string>): ResearchDeps['review'] {
+function fixingReview(t: TempOwner, repo: string, files: Record<string, string>): ResearchDeps['review'] {
   return async ({ runId, head }) => {
-    const dir = join(mkdtempSync(join(tmpdir(), 'factory-review-fix-')), 'tree')
+    const dir = join(tempDir(t, 'factory-review-fix-'), 'tree')
     const branch = `factory/${runId}`
     execFileSync('git', ['worktree', 'add', '-q', '-b', branch, dir, head], { cwd: repo, stdio: 'pipe' })
     for (const [path, text] of Object.entries(files)) {
@@ -57,8 +57,8 @@ function fixingReview(repo: string, files: Record<string, string>): ResearchDeps
 
 const analyzeModule = (recall: number, rows: string) => `export const recall = ${recall}\nexport const rows = (command) => command + ' ${rows}'\n`
 
-test('research: build, calibration with a fix round, vet, dossier, reproduction, push, PR and review', { timeout: 300_000 }, async () => {
-  const run = await dossierRun('d1')
+test('research: build, calibration with a fix round, vet, dossier, reproduction, push, PR and review', { timeout: 300_000 }, async (t) => {
+  const run = await dossierRun(t, 'd1')
   const { result, deps, turns, origin, pulls } = run
   assert.equal(result.status, 'ready', result.report)
   const branch = 'factory/research-d1'
@@ -144,7 +144,7 @@ test('research: build, calibration with a fix round, vet, dossier, reproduction,
 })
 
 for (const phase of ['analyst', 'dossier'] as const) {
-  test(`research: a resume skips completed ${phase} scope checks and checks each unfinished commit`, { timeout: 600_000 }, async () => {
+  test(`research: a resume skips completed ${phase} scope checks and checks each unfinished commit`, { timeout: 600_000 }, async (t) => {
     const { repo, base } = notebook()
     const input = researchInput(base, `${phase}-interrupted`)
     const commitKey = (id: string) => phase === 'analyst' ? `step:commit.${id}.1` : `step:dossier.${id}`
@@ -164,7 +164,7 @@ for (const phase of ['analyst', 'dossier'] as const) {
       pulls: pulls.pulls,
       repo,
       reviewChannel: async () => memoryChannel().channel,
-      runsDir: runsDir(),
+      runsDir: runsDir(t),
     })
     await assert.rejects(
       research(input, {
@@ -213,8 +213,8 @@ for (const phase of ['analyst', 'dossier'] as const) {
   })
 }
 
-test('research: a second failed calibration blocks the run before the push', { timeout: 120_000 }, async () => {
-  const { result, origin, pulls, turns } = await dossierRun('d2', { lowRecall: true })
+test('research: a second failed calibration blocks the run before the push', { timeout: 120_000 }, async (t) => {
+  const { result, origin, pulls, turns } = await dossierRun(t, 'd2', { lowRecall: true })
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /Calibration round 2 of hyp-001 failed \(known recall 0\.6, threshold 0\.9\)/)
   assert.match(result.report, /\(local, not pushed\)/)
@@ -223,8 +223,8 @@ test('research: a second failed calibration blocks the run before the push', { t
   assert.deepEqual(pulls.opened, [])
 })
 
-test('research: a reproduction that gives other hashes blocks the run before the push', { timeout: 120_000 }, async () => {
-  const { result, origin, pulls } = await dossierRun('d3', { unstable: true })
+test('research: a reproduction that gives other hashes blocks the run before the push', { timeout: 120_000 }, async (t) => {
+  const { result, origin, pulls } = await dossierRun(t, 'd3', { unstable: true })
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /The reproduction on a clean checkout of [0-9a-f]{12} failed/)
   assert.match(result.report, /out\/hyp-001\/known\.txt: expected [0-9a-f]{64}, reproduce gave [0-9a-f]{64}/)
@@ -232,24 +232,24 @@ test('research: a reproduction that gives other hashes blocks the run before the
   assert.deepEqual(pulls.opened, [])
 })
 
-test('research: the user stops the run at a conceded objection, so no dossier exists', { timeout: 120_000 }, async () => {
-  const { result, origin, turns } = await dossierRun('d4', {}, { 'held.hyp-001.1': '/answer\nQ1: b' })
+test('research: the user stops the run at a conceded objection, so no dossier exists', { timeout: 120_000 }, async (t) => {
+  const { result, origin, turns } = await dossierRun(t, 'd4', {}, { 'held.hyp-001.1': '/answer\nQ1: b' })
   assert.equal(result.status, 'stopped', result.report)
   assert.match(result.report, /You stopped the run at the conceded objections obj-001 of hyp-001, before the dossier\./)
   assert.ok(!turns.some((turn) => turn.role === 'writer'))
   assert.equal(refs(origin), 'refs/heads/main\n')
 })
 
-test('research: the host asks again when the answer to a held objection chooses no option', { timeout: 120_000 }, async () => {
+test('research: the host asks again when the answer to a held objection chooses no option', { timeout: 120_000 }, async (t) => {
   const replies = { 'held.hyp-001.1': '/answer\nQ1: do not continue', 'held.hyp-001.1.obj-001.2': '/answer\nQ1: b' }
-  const { result, channel, turns } = await dossierRun('d5', {}, replies)
+  const { result, channel, turns } = await dossierRun(t, 'd5', {}, replies)
   assert.equal(result.status, 'stopped', result.report)
   assert.ok(channel.posted.some((batch) => batch.batch === 'held.hyp-001.1.obj-001.2'))
   assert.ok(!turns.some((turn) => turn.role === 'writer'))
 })
 
-test('research: review fixes in analysis/ get a new calibration and reproduction, then the PR is ready', { timeout: 300_000 }, async () => {
-  const { result, pulls, origin } = await dossierRun('d6', {}, {}, { 'analysis/hyp-001/README.md': 'The analysis of hyp-001.\n' })
+test('research: review fixes in analysis/ get a new calibration and reproduction, then the PR is ready', { timeout: 300_000 }, async (t) => {
+  const { result, pulls, origin } = await dossierRun(t, 'd6', {}, {}, { 'analysis/hyp-001/README.md': 'The analysis of hyp-001.\n' })
   assert.equal(result.status, 'ready', result.report)
   assert.match(result.report, /fixes from factory\/d6-review-1/)
   assert.match(result.report, /Calibration round 4 at [0-9a-f]{12}: PASS/)
@@ -264,8 +264,8 @@ const heldStopCases: [string, Record<string, string>, string[]][] = [
   ['retry stop', { 'held.hyp-001.1': '/answer\nQ1: invalid\nQ2: invalid', 'held.hyp-001.1.obj-001.2': '/answer\nQ1: b' }, ['held.hyp-001.1.obj-001.2']],
 ]
 for (const [name, replies, retries] of heldStopCases) {
-  test(`research: ${name} ends the run before other held-answer retries`, { timeout: 120_000 }, async () => {
-    const { result, channel, turns, pulls } = await dossierRun(name.replaceAll(' ', '-'), { twoObjections: true }, replies)
+  test(`research: ${name} ends the run before other held-answer retries`, { timeout: 120_000 }, async (t) => {
+    const { result, channel, turns, pulls } = await dossierRun(t, name.replaceAll(' ', '-'), { twoObjections: true }, replies)
     assert.equal(result.status, 'stopped', result.report)
     assert.deepEqual(channel.posted.filter(({ batch }) => batch.startsWith('held.hyp-001.1.')).map(({ batch }) => batch), retries)
     assert.ok(!turns.some((turn) => turn.role === 'writer'))
@@ -274,14 +274,14 @@ for (const [name, replies, retries] of heldStopCases) {
 }
 
 for (const change of ['remove', 'replace'] as const) {
-  test(`research: calibration fails when a command ${change}s its declared output`, { timeout: 120_000 }, async () => {
+  test(`research: calibration fails when a command ${change}s its declared output`, { timeout: 120_000 }, async (t) => {
     const command = change === 'remove' ? 'rm out/hyp-001/inject.txt' : 'printf changed > out/hyp-001/inject.txt'
     const { repo, origin, base } = notebook({ config: {
       checks: { smoke: 'true' },
       research: { ...researchConfig, commands: { ...researchConfig.commands, inject: `${researchConfig.commands.inject}; ${command}` } },
     } })
     const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-    const { result, pulls } = await runResearch(repo, runsDir(), researchInput(base, `output-${change}`), {
+    const { result, pulls } = await runResearch(repo, runsDir(t), researchInput(base, `output-${change}`), {
       channel,
       dispatch: scriptedDispatch(researchScript(), []),
     })
@@ -294,7 +294,7 @@ for (const change of ['remove', 'replace'] as const) {
   })
 }
 
-test('research: a calibration replay after a pause on inject keeps the known outputs of the first pass', { timeout: 300_000 }, async () => {
+test('research: a calibration replay after a pause on inject keeps the known outputs of the first pass', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config: {
     checks: { smoke: 'true' },
     research: { ...researchConfig, commands: { ...researchConfig.commands, inject: `${researchConfig.commands.inject}; printf changed > out/hyp-001/known.txt` } },
@@ -315,7 +315,7 @@ test('research: a calibration replay after a pause on inject keeps the known out
     pulls: pulls.pulls,
     repo,
     reviewChannel: async () => memoryChannel().channel,
-    runsDir: runsDir(),
+    runsDir: runsDir(t),
   })
   // Like the Worker: the same step key gives the same checkout, and a replay gives the result of a finished command.
   type Box = Awaited<ReturnType<ResearchDeps['cleanBox']>>
@@ -352,12 +352,12 @@ test('research: a calibration replay after a pause on inject keeps the known out
 })
 
 for (const change of ['stdout', 'remove', 'replace', 'restore'] as const) {
-  test(`research: a replacement checkout verifies known outputs again (${change})`, { timeout: 300_000 }, async () => {
-    await replacementCalibration(change)
+  test(`research: a replacement checkout verifies known outputs again (${change})`, { timeout: 300_000 }, async (t) => {
+    await replacementCalibration(t, change)
   })
 }
 
-async function replacementCalibration(change: 'stdout' | 'remove' | 'replace' | 'restore') {
+async function replacementCalibration(t: TempOwner, change: 'stdout' | 'remove' | 'replace' | 'restore') {
   const { repo, base } = notebook({ config: {
     checks: { smoke: 'true' },
     research: { ...researchConfig, commands: { ...researchConfig.commands, inject: `cat out/hyp-001/known.txt > /dev/null && ${researchConfig.commands.inject}` } },
@@ -377,7 +377,7 @@ async function replacementCalibration(change: 'stdout' | 'remove' | 'replace' | 
     pulls: fakePulls().pulls,
     repo,
     reviewChannel: async () => memoryChannel().channel,
-    runsDir: runsDir(),
+    runsDir: runsDir(t),
   })
   let paused = false
   const knownOutputs: string[] = []
@@ -424,29 +424,29 @@ async function replacementCalibration(change: 'stdout' | 'remove' | 'replace' | 
   assert.equal(new TextDecoder().decode(kept), knownOutputs[1])
 }
 
-test('research: a review fix outside analysis/ fails the run and the PR stays draft', { timeout: 300_000 }, async () => {
-  const { result, pulls } = await dossierRun('d7', {}, {}, { 'research/run.mjs': 'process.exit(1)\n' })
+test('research: a review fix outside analysis/ fails the run and the PR stays draft', { timeout: 300_000 }, async (t) => {
+  const { result, pulls } = await dossierRun(t, 'd7', {}, {}, { 'research/run.mjs': 'process.exit(1)\n' })
   assert.equal(result.status, 'failed', result.report)
   assert.match(result.report, /The review loop changed paths outside analysis\/: research\/run\.mjs/)
   assert.deepEqual(pulls.ready, [])
 })
 
-test('research: a failed calibration after the review fixes fails the run and the PR stays draft', { timeout: 300_000 }, async () => {
-  const { result, pulls } = await dossierRun('d8', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.1, 'rows') })
+test('research: a failed calibration after the review fixes fails the run and the PR stays draft', { timeout: 300_000 }, async (t) => {
+  const { result, pulls } = await dossierRun(t, 'd8', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.1, 'rows') })
   assert.equal(result.status, 'failed', result.report)
   assert.match(result.report, /Calibration round 4 of hyp-001 failed \(known recall 0\.1, threshold 0\.9\).* after the review fixes/)
   assert.deepEqual(pulls.ready, [])
 })
 
-test('research: review fixes that change the outputs of the dossier keep the PR draft', { timeout: 300_000 }, async () => {
-  const { result, pulls } = await dossierRun('d9', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.95, 'new rows') })
+test('research: review fixes that change the outputs of the dossier keep the PR draft', { timeout: 300_000 }, async (t) => {
+  const { result, pulls } = await dossierRun(t, 'd9', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.95, 'new rows') })
   assert.equal(result.status, 'failed', result.report)
   assert.match(result.report, /the calibration of hyp-001 gives another known recall or other output hashes than dossier\/hyp-001\.md cites/)
   assert.deepEqual(pulls.ready, [])
 })
 
-test('research: a recall-only review fix keeps the PR draft on resume', { timeout: 300_000 }, async () => {
-  const { result, pulls, input, deps, turns } = await dossierRun('recall-resume', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.96, 'rows') })
+test('research: a recall-only review fix keeps the PR draft on resume', { timeout: 300_000 }, async (t) => {
+  const { result, pulls, input, deps, turns } = await dossierRun(t, 'recall-resume', {}, {}, { 'analysis/hyp-001/analyze.mjs': analyzeModule(0.96, 'rows') })
   assert.equal(result.status, 'failed', result.report)
   assert.match(result.report, /another known recall or other output hashes/)
   const count = turns.length

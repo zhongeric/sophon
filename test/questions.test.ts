@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Ledger } from '../src/core/ledger.ts'
@@ -19,6 +18,7 @@ import {
 } from '../src/core/questions.ts'
 import { fileChannel } from '../src/node/channels.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { tempDir } from './support/temp.ts'
 
 const questions: Question[] = [
   { id: 'Q1', question: 'Round down or up?', why: 'src/fee.ts', options: ['down', 'up'], recommendation: 'down', level: 'user', rule: 'scope' },
@@ -310,8 +310,8 @@ test('the PR channel mentions each answerer one time, without bots, before the q
   assert.deepEqual(await post(['sophon-factory[bot]', 'Dependabot[BOT]']), [text])
 })
 
-test('the file channel writes the questions and reads the reply file', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-questions-'))
+test('the file channel writes the questions and reads the reply file', async (t) => {
+  const dir = tempDir(t, 'factory-questions-')
   const channel = fileChannel(dir)
   const posted = await channel.post('run-1', 'ask', questions)
   assert.equal(await channel.answers(posted, questions), null)
@@ -351,8 +351,8 @@ test('the PR channel with the notice option gives the notice to it and posts no 
   assert.deepEqual(bodies, [`@maintainer\n\n${render('run-1', 'ask', questions)}`])
 })
 
-test('the file channel writes each notice to notices.md in the run directory', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-questions-'))
+test('the file channel writes each notice to notices.md in the run directory', async (t) => {
+  const dir = tempDir(t, 'factory-questions-')
   const channel = fileChannel(dir)
   await channel.notice?.('run-1', 'first notice')
   await channel.notice?.('run-1', 'second notice')

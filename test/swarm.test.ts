@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Ledger } from '../src/core/ledger.ts'
@@ -13,6 +11,7 @@ import { loadRepoConfig, nodeSwarm } from '../src/node/platform.ts'
 import { developRepo, fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { scriptedDispatch, type Reply, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const sources: Record<string, string> = {
   sub: 'export function sub(a: number, b: number): number {\n  return a - b\n}\n',
@@ -96,7 +95,7 @@ const outputs = (turns: Turn[], pick: (turn: Turn) => boolean) =>
     })
     .join('\n')
 
-async function runSwarm(script: (view: View) => Script, options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel } = {}) {
+async function runSwarm(t: TempOwner, script: (view: View) => Script, options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel } = {}) {
   const { repo, origin } = developRepo(options.config)
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const turns: Turn[] = []
@@ -115,7 +114,7 @@ async function runSwarm(script: (view: View) => Script, options: { config?: Reco
   }
   const channel = options.channel ?? memoryChannel().channel
   const logs: string[] = []
-  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, pulls: pulls.pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
+  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
   const deps = { ...made, wakeMs: options.wakeMs ?? 0 }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
@@ -128,8 +127,8 @@ const ready = (result: Awaited<ReturnType<typeof runSwarm>>['result']) => {
   return result
 }
 
-test('the root starts units, gets their reports in one turn, and reports done when the union passes the root oracle', async () => {
-  const run = await runSwarm((view) => async (turn) => {
+test('the root starts units, gets their reports in one turn, and reports done when the union passes the root oracle', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     if (idOf(turn) !== 'r') return builds(ops)(turn)
     const step = turnOf(view, turn)
     if (turn.output !== null) {
@@ -174,9 +173,9 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   assert.equal(run.turns.length, turns)
 })
 
-test('the root replaces a failed unit on another model, and the new unit starts from its changes', async () => {
+test('the root replaces a failed unit on another model, and the new unit starts from its changes', async (t) => {
   let calls = 0
-  const run = await runSwarm((view) => async (turn) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     const id = idOf(turn)
     const step = turnOf(view, turn)
     if (id === 'r') {
@@ -217,8 +216,8 @@ test('the root replaces a failed unit on another model, and the new unit starts 
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
 
-test('the host refuses the done report of the root while its union fails the root oracle, and the root starts a unit for the fix', async () => {
-  const run = await runSwarm((view) => async (turn) => {
+test('the host refuses the done report of the root while its union fails the root oracle, and the root starts a unit for the fix', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     if (idOf(turn) !== 'r') return builds(ops)(turn)
     const step = turnOf(view, turn)
     if (turn.output !== null) {
@@ -237,8 +236,8 @@ test('the host refuses the done report of the root while its union fails the roo
   assert.match(result.report, /^\| r\.3 \| build \| claude-opus-5-5 \| src\/ops\.ts \| done: wrote ops \| 1 \| 1 \|$/m)
 })
 
-test('a done report passes the static rules of the profiles on the changes of its unit', async () => {
-  const run = await runSwarm((view) => async (turn) => {
+test('a done report passes the static rules of the profiles on the changes of its unit', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     const id = idOf(turn)
     const step = turnOf(view, turn)
     if (id === 'r') {
@@ -268,9 +267,10 @@ test('a done report passes the static rules of the profiles on the changes of it
 const userQuestion = { question: 'Keep the old export names?', why: 'The ask does not say.', options: ['Keep them', 'Rename them'], recommendation: 'Keep them', level: 'user', rule: 'scope' }
 const runQuestion = { question: 'Use a loop or reduce?', why: 'Both work.', options: ['A loop', 'reduce'], recommendation: 'A loop', level: 'run' }
 
-test('a manager answers the run questions of its units, and the host asks the user each user question one time', async () => {
+test('a manager answers the run questions of its units, and the host asks the user each user question one time', async (t) => {
   const memory = memoryChannel()
   const run = await runSwarm(
+    t,
     (view) => async (turn) => {
       const id = idOf(turn)
       const step = turnOf(view, turn)
@@ -302,7 +302,7 @@ test('a manager answers the run questions of its units, and the host asks the us
   assert.match(reports, /- Q1 \(run\): Use a loop or reduce\?/)
 })
 
-test('a run waits for the answer of the user, and a resumed run goes on from its ledger', async () => {
+test('a run waits for the answer of the user, and a resumed run goes on from its ledger', async (t) => {
   const memory = memoryChannel({ 'swarm-1': null })
   const script = (view: View): Script => async (turn) => {
     const id = idOf(turn)
@@ -315,7 +315,7 @@ test('a run waits for the answer of the user, and a resumed run goes on from its
     if (id === 'r.1' && step === 1 && turn.output === null) return { cell: call('report', { status: 'blocked', summary: 'I need an answer.', questions: [userQuestion] }) }
     return builds(ops)(turn)
   }
-  const run = await runSwarm(script, { channel: memory.channel })
+  const run = await runSwarm(t, script, { channel: memory.channel })
   assert.ok(run.result instanceof PausedError, String(run.result))
   const r2 = run.turns.filter((turn) => idOf(turn) === 'r.2').length
   memory.replies['swarm-1'] = '/answer recommended'
@@ -325,9 +325,10 @@ test('a run waits for the answer of the user, and a resumed run goes on from its
   assert.equal(run.show('src/sub.ts'), sources.sub)
 })
 
-test('a manager gets the reports of its units at most one time in each wake interval', async () => {
+test('a manager gets the reports of its units at most one time in each wake interval', async (t) => {
   const wakeMs = 1_500
   const run = await runSwarm(
+    t,
     (view) => async (turn) => {
       if (idOf(turn) !== 'r') return builds(ops)(turn)
       if (turn.output !== null) return { text: 'ok' }
@@ -342,8 +343,8 @@ test('a manager gets the reports of its units at most one time in each wake inte
   for (let index = 1; index < starts.length; index++) assert.ok(starts[index]! - starts[index - 1]! >= wakeMs, JSON.stringify(starts))
 })
 
-test('the root cancels a unit, starts another in its scope, and a message gives a unit a new turn', async () => {
-  const run = await runSwarm((view) => async (turn) => {
+test('the root cancels a unit, starts another in its scope, and a message gives a unit a new turn', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     const id = idOf(turn)
     const step = turnOf(view, turn)
     if (id === 'r') {
@@ -367,10 +368,10 @@ test('the root cancels a unit, starts another in its scope, and a message gives 
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
 
-test('a plan unit directs its own build units, and neither its subagents nor a build unit can direct units', async () => {
+test('a plan unit directs its own build units, and neither its subagents nor a build unit can direct units', async (t) => {
   const subagent = `{ const agent = await tools.spawn_agent({ harness: null, model: null, output_contract: { kind: 'string' }, reasoning_mode: null, role: 'scout', task: 'Survey the scope.', thinking: null }); const s = (await tools.wait_agent({ agent_ids: [agent.agent_id], timeout_ms: 20000 })).agents[0].status; text('SUBAGENT ' + s.state + ':' + (s.output ?? s.error) + '\\n') }`
   const children = [unitOf('sub'), unitOf('mul')]
-  const run = await runSwarm((view) => async (turn) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
     const id = idOf(turn)
     const step = turnOf(view, turn)
     if (turn.subagent) {
@@ -418,8 +419,8 @@ test('a plan unit directs its own build units, and neither its subagents nor a b
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
 
-test('a root that reports failed ends the run with no PR', async () => {
-  const run = await runSwarm(() => (turn) => (turn.output === null ? { cell: call('report', { status: 'failed', summary: 'The ask needs a database.' }) } : { text: 'ok' }))
+test('a root that reports failed ends the run with no PR', async (t) => {
+  const run = await runSwarm(t, () => (turn) => (turn.output === null ? { cell: call('report', { status: 'failed', summary: 'The ask needs a database.' }) } : { text: 'ok' }))
   assert.ok(!(run.result instanceof Error))
   assert.equal(run.result.status, 'failed')
   assert.match(run.result.report, /The root reported failed: The ask needs a database\./)
@@ -443,7 +444,7 @@ const generator = [
   '}',
 ].join('\n')
 
-test('a program unit runs its script on its shards, and directs a build unit for the failed shard before its union', async () => {
+test('a program unit runs its script on its shards, and directs a build unit for the failed shard before its union', async (t) => {
   const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:todo'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
   const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:todo', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
   const runProgram = (mode: string) => `await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: '${mode}' })`
@@ -460,6 +461,7 @@ test('a program unit runs its script on its shards, and directs a build unit for
     call('wait_reports'),
   ].join('\n')
   const run = await runSwarm(
+    t,
     (view) => async (turn) => {
       const id = idOf(turn)
       const step = turnOf(view, turn)
@@ -506,7 +508,7 @@ test('a program unit runs its script on its shards, and directs a build unit for
   assert.match(result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
 })
 
-test('an oracle failure that names no file fails no shard, and the program passes when a build unit fixes the file', async () => {
+test('an oracle failure that names no file fails no shard, and the program passes when a build unit fixes the file', async (t) => {
   const config = { ...todoConfig, checks: { ...todoConfig.checks, quiet: '! grep -rq TODO src' } }
   const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:quiet'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
   const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:quiet', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
@@ -517,6 +519,7 @@ test('an oracle failure that names no file fails no shard, and the program passe
     call('wait_reports'),
   ].join('\n')
   const run = await runSwarm(
+    t,
     (view) => async (turn) => {
       const id = idOf(turn)
       const step = turnOf(view, turn)

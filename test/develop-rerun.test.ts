@@ -1,24 +1,22 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { PausedError } from '../src/core/questions.ts'
 import { developRepo, developScript, fakePulls, runDevelop, scriptedReview } from './support/develop.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-runs-')
 const repairRounds = (turns: Turn[]) =>
   turns.filter((turn) => turn.role === 'builder' && turn.output === null).flatMap((turn) => [...turn.request.matchAll(/Repair round (\d+) of/g)].at(-1)?.[1] ?? [])
 const flakySmoke = { name: 'smoke', command: 'node -e "process.exit(0)"', output: 'EADDRINUSE: address already in use' }
 
-test('develop: when a push gives a new commit, as on the Worker, a fixer that blocks still gets a rerun of the failed box check', { timeout: 240_000 }, async () => {
+test('develop: when a push gives a new commit, as on the Worker, a fixer that blocks still gets a rerun of the failed box check', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([true])
   const intentGap = { name: 'Intent reviewer affirms the original ask', ok: false, detail: 'no test checks mul(2, 3)' }
   const review = scriptedReview([{ failed: [intentGap], checks: [flakySmoke] }, []], [])
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript({ blockRepair: 1 }), turns), pulls: github.pulls, review, runId: 'blocked-remote', remoteCommits: true })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ blockRepair: 1 }), turns), pulls: github.pulls, review, runId: 'blocked-remote', remoteCommits: true })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(repairRounds(turns), ['1', '2'])
@@ -26,9 +24,9 @@ test('develop: when a push gives a new commit, as on the Worker, a fixer that bl
   assert.match(result.report, new RegExp(`^## Reruns\n\n- smoke on ${head}: flaky$`, 'm'))
 })
 
-test('develop: a resume after a rerun request without a response reads the new attempt and sends no second request', { timeout: 240_000 }, async () => {
+test('develop: a resume after a rerun request without a response reads the new attempt and sends no second request', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false], { rerun: ['pass'] })
   // GitHub starts the new attempt, but the host stops before it gets the response.
   const pulls = {

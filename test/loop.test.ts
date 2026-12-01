@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -18,8 +17,9 @@ import { fileLedger } from '../src/node/ledger.ts'
 import { nodeRun } from '../src/node/platform.ts'
 import { credentials, fixed, fixtureRepo, gitSource, lightFixed, loopInput, memoryChannel, module, runLoop, script, scriptFor, withoutKey } from './support/fixture.ts'
 import { probeNetwork, requestBytes, scriptedDispatch, webSearch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-runs-')
 
 /** Records each call of the test runner of the checker. With `setupFails`, each call gives a failed setup and runs nothing. */
 function testCalls(options: { setupFails?: boolean } = {}) {
@@ -37,10 +37,10 @@ function testCalls(options: { setupFails?: boolean } = {}) {
 
 const patchOutput = (turns: Turn[]) => turns.filter((turn) => turn.role === 'patch' && turn.output).map((turn) => turn.output).join('\n')
 
-test('a change to an agent prompt takes the strict loop: it reviews, gates, patches, swaps families, checks and passes', async () => {
+test('a change to an agent prompt takes the strict loop: it reviews, gates, patches, swaps families, checks and passes', async (t) => {
   const repo = fixtureRepo({ strict: true })
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'e2e', runsDir(), { dispatch: scriptedDispatch(probeNetwork(script, 'minimize'), turns) })
+  const result = await runLoop(repo, 'e2e', runsDir(t), { dispatch: scriptedDispatch(probeNetwork(script, 'minimize'), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -93,10 +93,10 @@ test('a change to an agent prompt takes the strict loop: it reviews, gates, patc
   assert.equal(branchLine(result, repo), `Fixes are on factory/e2e. Apply them with: git -C ${repo} merge --ff-only factory/e2e`)
 })
 
-test('a TypeScript change takes the standard loop: bugs, rules and cleanup, the gate, patch, late bugs on the other family, checks and intent', async () => {
+test('a TypeScript change takes the standard loop: bugs, rules and cleanup, the gate, patch, late bugs on the other family, checks and intent', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'standard', runsDir(), { dispatch: scriptedDispatch(probeNetwork(script, 'cleanup'), turns) })
+  const result = await runLoop(repo, 'standard', runsDir(t), { dispatch: scriptedDispatch(probeNetwork(script, 'cleanup'), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -127,7 +127,7 @@ test('a TypeScript change takes the standard loop: bugs, rules and cleanup, the 
   assert.match(result.report, /^## Intent$/m)
 })
 
-test('a pass with from reviews only the changes after it, and the checks and the intent check read the whole change (D22)', async () => {
+test('a pass with from reviews only the changes after it, and the checks and the intent check read the whole change (D22)', async (t) => {
   const repo = fixtureRepo()
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()
   const base = run('merge-base', 'main', 'feature')
@@ -138,7 +138,7 @@ test('a pass with from reviews only the changes after it, and the checks and the
   const head = run('rev-parse', 'feature')
   const checked: string[][] = []
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'scoped', runsDir(), {
+  const result = await runLoop(repo, 'scoped', runsDir(t), {
     checker: (real) => ({
       ...real,
       checks: (files) => {
@@ -162,11 +162,11 @@ test('a pass with from reviews only the changes after it, and the checks and the
   assert.match(result.report, new RegExp(`^- Reviewed: ${from.slice(0, 12)}\\.\\.${head.slice(0, 12)}, the changes after an earlier pass \\(the change starts at ${base.slice(0, 12)}\\)$`, 'm'))
 })
 
-test('--full sends a TypeScript change to the strict loop', async () => {
+test('--full sends a TypeScript change to the strict loop', async (t) => {
   const repo = fixtureRepo()
   const input = { ...(await loopInput(repo, 'full')), full: true }
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'full', runsDir(), { dispatch: scriptedDispatch(script, turns), input })
+  const result = await runLoop(repo, 'full', runsDir(t), { dispatch: scriptedDispatch(script, turns), input })
 
   assert.equal(result.pass, true, result.report)
   for (const role of ['minimize', 'rules', 'bugs', 'anti-slop', 'late-minimize', 'late-rules', 'late-bugs']) assert.ok(turns.some((turn) => turn.role === role), `${role} did not run`)
@@ -175,9 +175,9 @@ test('--full sends a TypeScript change to the strict loop', async () => {
   assert.match(result.report, /^- Step 2 gate: kept 0 of 0$/m)
 })
 
-test('a resumed run whose triage record has no loop, from before D20, runs the strict loop', async () => {
+test('a resumed run whose triage record has no loop, from before D20, runs the strict loop', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const { channel, replies } = memoryChannel({ ask: null })
   await assert.rejects(runLoop(repo, 'old-triage', dir, { channel, dispatch: scriptedDispatch(script, []) }), PausedError)
   const ledger = fileLedger(join(dir, 'old-triage', 'state.json'))
@@ -199,10 +199,10 @@ test('a resumed run whose triage record has no loop, from before D20, runs the s
   assert.match(result.report, /^- Step 2 gate: kept 0 of 0$/m)
 })
 
-test('the host refuses a patch log while a targeted test fails, and accepts it after the fix', async () => {
+test('the host refuses a patch log while a targeted test fails, and accepts it after the fix', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'break-first', runsDir(), { dispatch: scriptedDispatch(scriptFor({ tests: true, breakFirst: true }), turns) })
+  const result = await runLoop(repo, 'break-first', runsDir(t), { dispatch: scriptedDispatch(scriptFor({ tests: true, breakFirst: true }), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -216,10 +216,10 @@ test('the host refuses a patch log while a targeted test fails, and accepts it a
   assert.match(result.report, /Step 1 patch: commit [0-9a-f]{12}; applied: bugs-001 \(sub returns a - b\); skipped: clean-001 \(inlining adds nothing\)$/m)
 })
 
-test('a failed setup at the patch gate accepts the log, and the report says that the targeted tests did not run', async () => {
+test('a failed setup at the patch gate accepts the log, and the report says that the targeted tests did not run', async (t) => {
   const repo = fixtureRepo()
   const { calls, checker } = testCalls({ setupFails: true })
-  const result = await runLoop(repo, 'gate-setup', runsDir(), { checker, dispatch: scriptedDispatch(script, []) })
+  const result = await runLoop(repo, 'gate-setup', runsDir(t), { checker, dispatch: scriptedDispatch(script, []) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -227,9 +227,9 @@ test('a failed setup at the patch gate accepts the log, and the report says that
   assert.match(result.report, /Step 1 patch: commit [0-9a-f]{12}; applied: bugs-001 .*; targeted tests did not run: the setup failed$/m)
 })
 
-test('a patch agent that changed no files submits without a gate run', async () => {
+test('a patch agent that changed no files submits without a gate run', async (t) => {
   const { calls, checker } = testCalls()
-  const result = await runLoop(fixtureRepo(), 'no-edits', runsDir(), { checker, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), []) })
+  const result = await runLoop(fixtureRepo(), 'no-edits', runsDir(t), { checker, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), []) })
 
   // Only the run_tests call of the bugs reviewer reaches the test runner.
   assert.deepEqual(calls, [['test/sub.test.ts']])
@@ -259,12 +259,12 @@ function ciCalls(options: { setupFails?: boolean } = {}) {
   return { calls, checker }
 }
 
-test('with ci and no tests, the host refuses a patch log while a ci command fails, and accepts it after the fix', async () => {
+test('with ci and no tests, the host refuses a patch log while a ci command fails, and accepts it after the fix', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   const { calls, checker } = ciCalls()
   const input = await ciInput(repo, 'ci-break-first', subCi)
-  const result = await runLoop(repo, 'ci-break-first', runsDir(), { input, checker, dispatch: scriptedDispatch(scriptFor({ tests: false, breakFirst: true }), turns) })
+  const result = await runLoop(repo, 'ci-break-first', runsDir(t), { input, checker, dispatch: scriptedDispatch(scriptFor({ tests: false, breakFirst: true }), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -281,21 +281,21 @@ test('with ci and no tests, the host refuses a patch log while a ci command fail
   assert.deepEqual(result.failedChecks, [])
 })
 
-test('a patch agent that changed no files runs no ci', async () => {
+test('a patch agent that changed no files runs no ci', async (t) => {
   const repo = fixtureRepo()
   const { calls, checker } = ciCalls()
   const input = await ciInput(repo, 'ci-no-edits', subCi)
-  const result = await runLoop(repo, 'ci-no-edits', runsDir(), { input, checker, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: false }), []) })
+  const result = await runLoop(repo, 'ci-no-edits', runsDir(t), { input, checker, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: false }), []) })
 
   assert.deepEqual(calls, [])
   assert.match(result.report, /Step 1 patch: no commit; applied: none; skipped: bugs-001 \(callers depend on the sum\); clean-001 \(inlining adds nothing\)$/m)
 })
 
-test('a ci command that fails in the final checks gives the failed check with the end of its output', async () => {
+test('a ci command that fails in the final checks gives the failed check with the end of its output', async (t) => {
   const repo = fixtureRepo()
   const command = `node -e "console.log('START ' + 'filler '.repeat(1000)); console.log('the cause is at the end'); process.exit(1)"`
   const input = await ciInput(repo, 'ci-final-fail', { long: command })
-  const result = await runLoop(repo, 'ci-final-fail', runsDir(), { input, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: false }), []) })
+  const result = await runLoop(repo, 'ci-final-fail', runsDir(t), { input, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: false }), []) })
 
   assert.equal(result.pass, false, result.report)
   assert.deepEqual(result.criteria.find((criterion) => criterion.name === 'Checks green')?.detail, 'failed: ci long')
@@ -307,11 +307,11 @@ test('a ci command that fails in the final checks gives the failed check with th
   assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ failedChecks: unknown }>('result')?.failedChecks, result.failedChecks)
 })
 
-test('a failed setup at the ci gate accepts the log, and the report says that the tests did not run', async () => {
+test('a failed setup at the ci gate accepts the log, and the report says that the tests did not run', async (t) => {
   const repo = fixtureRepo()
   const { calls, checker } = ciCalls({ setupFails: true })
   const input = await ciInput(repo, 'ci-setup', subCi)
-  const result = await runLoop(repo, 'ci-setup', runsDir(), { input, checker, dispatch: scriptedDispatch(scriptFor({ tests: false }), []) })
+  const result = await runLoop(repo, 'ci-setup', runsDir(t), { input, checker, dispatch: scriptedDispatch(scriptFor({ tests: false }), []) })
 
   assert.equal(result.pass, true, result.report)
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
@@ -319,7 +319,7 @@ test('a failed setup at the ci gate accepts the log, and the report says that th
   assert.match(result.report, /Step 1 patch: commit [0-9a-f]{12}; applied: bugs-001 .*; targeted tests did not run: the setup failed$/m)
 })
 
-test('a patch agent that reverts its edit after a refusal, because the targeted test fails at the base, can skip the finding', async () => {
+test('a patch agent that reverts its edit after a refusal, because the targeted test fails at the base, can skip the finding', async (t) => {
   const { calls, checker } = testCalls()
   const base = fixed.replace('a - b', 'a + b')
   const revert: Script = (turn) =>
@@ -334,7 +334,7 @@ test('a patch agent that reverts its edit after a refusal, because the targeted 
         }
       : script(turn)
   const turns: Turn[] = []
-  const result = await runLoop(fixtureRepo(), 'revert', runsDir(), { checker, dispatch: scriptedDispatch(revert, turns) })
+  const result = await runLoop(fixtureRepo(), 'revert', runsDir(t), { checker, dispatch: scriptedDispatch(revert, turns) })
 
   assert.match(patchOutput(turns), /refused: .*the targeted tests of your edits failed \(test\/add\.test\.ts, test\/sub\.test\.ts\)/)
   assert.doesNotMatch(patchOutput(turns), /FAILING PATCH ACCEPTED/)
@@ -343,7 +343,7 @@ test('a patch agent that reverts its edit after a refusal, because the targeted 
   assert.match(result.report, /Step 1 patch: no commit; applied: none; skipped: bugs-001 \(test\/sub\.test\.ts fails at the base\); clean-001 \(inlining adds nothing\)$/m)
 })
 
-test('a patch agent that reverses a directory rename after a failed test can skip without another gate run', async () => {
+test('a patch agent that reverses a directory rename after a failed test can skip without another gate run', async (t) => {
   const { calls, checker } = testCalls()
   const revert: Script = (turn) =>
     turn.role === 'patch' && turn.output === null
@@ -357,7 +357,7 @@ test('a patch agent that reverses a directory rename after a failed test can ski
         }
       : script(turn)
   const turns: Turn[] = []
-  const result = await runLoop(fixtureRepo(), 'revert-directory', runsDir(), { checker, dispatch: scriptedDispatch(revert, turns) })
+  const result = await runLoop(fixtureRepo(), 'revert-directory', runsDir(t), { checker, dispatch: scriptedDispatch(revert, turns) })
 
   assert.match(patchOutput(turns), /refused: .*the targeted tests of your edits failed \(test\/add\.test\.ts, test\/sub\.test\.ts\)/)
   assert.doesNotMatch(patchOutput(turns), /FAILING PATCH ACCEPTED/)
@@ -374,7 +374,7 @@ const hasBranch = (repo: string, name: string) => {
   }
 }
 
-test('a shipped run deletes its fix branch as applied, without a read of the PR state', async () => {
+test('a shipped run deletes its fix branch as applied, without a read of the PR state', async (t) => {
   const repo = fixtureRepo()
   const input = { ...(await loopInput(repo, 'ship')), pr: 7, ship: { pr: 7, headRef: 'feature' } }
   const calls: string[] = []
@@ -392,7 +392,7 @@ test('a shipped run deletes its fix branch as applied, without a read of the PR 
       await real.deleteBranch()
     },
   })
-  const result = await runLoop(repo, 'ship', runsDir(), { dispatch: scriptedDispatch(script, []), input, repo: stub })
+  const result = await runLoop(repo, 'ship', runsDir(t), { dispatch: scriptedDispatch(script, []), input, repo: stub })
 
   assert.equal(result.pass, true, result.report)
   assert.deepEqual(calls, ['ship 7 feature', 'deleteBranch'])
@@ -402,11 +402,11 @@ test('a shipped run deletes its fix branch as applied, without a read of the PR 
   assert.equal(branchLine(result, repo), 'Deleted factory/ship: applied by --ship.')
 })
 
-test('a failed run whose PR closed deletes its fix branch as stranded', async () => {
+test('a failed run whose PR closed deletes its fix branch as stranded', async (t) => {
   const repo = fixtureRepo()
   const input = { ...(await loopInput(repo, 'closed')), pr: 7 }
   const dispatch = scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), [])
-  const result = await runLoop(repo, 'closed', runsDir(), { dispatch, input, repo: (real) => ({ ...real, pullState: async () => 'closed' }) })
+  const result = await runLoop(repo, 'closed', runsDir(t), { dispatch, input, repo: (real) => ({ ...real, pullState: async () => 'closed' }) })
 
   assert.equal(result.pass, false)
   assert.equal(hasBranch(repo, 'factory/closed'), false)
@@ -414,9 +414,9 @@ test('a failed run whose PR closed deletes its fix branch as stranded', async ()
   assert.equal(branchLine(result, repo), 'Deleted factory/closed: the PR closed without a merge.')
 })
 
-test('a resumed run whose fix branch the prune deleted returns its result without a git call', async () => {
+test('a resumed run whose fix branch the prune deleted returns its result without a git call', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = { ...(await loopInput(repo, 'ended')), pr: 7 }
   const closed = (real: Repo): Repo => ({ ...real, pullState: async () => 'closed' })
   const first = await runLoop(repo, 'ended', dir, { dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), []), input, repo: closed })
@@ -440,7 +440,7 @@ test('a resumed run whose fix branch the prune deleted returns its result withou
   assert.deepEqual(turns, [])
 })
 
-test('a failed delete is a note in the report, and the run still passes', async () => {
+test('a failed delete is a note in the report, and the run still passes', async (t) => {
   const repo = fixtureRepo()
   const input = { ...(await loopInput(repo, 'refused-delete')), pr: 7 }
   const stub = (real: Repo): Repo => ({
@@ -450,7 +450,7 @@ test('a failed delete is a note in the report, and the run still passes', async 
       throw new Error('remote: permission denied')
     },
   })
-  const result = await runLoop(repo, 'refused-delete', runsDir(), { dispatch: scriptedDispatch(script, []), input, repo: stub })
+  const result = await runLoop(repo, 'refused-delete', runsDir(t), { dispatch: scriptedDispatch(script, []), input, repo: stub })
 
   assert.equal(result.pass, true, result.report)
   assert.deepEqual(result.pruned?.failed, [{ name: 'factory/refused-delete', reason: 'remote: permission denied' }])
@@ -465,7 +465,7 @@ const testPrices = {
   'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
-test('at the cost budget, the run posts a notice; at twice the budget, it asks, and a stop ends the run without PASS', async () => {
+test('at the cost budget, the run posts a notice; at twice the budget, it asks, and a stop ends the run without PASS', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   // A stop from the budget question must not leave a rejection without a handler, also from the step 1 questions agent.
@@ -475,7 +475,7 @@ test('at the cost budget, the run posts a notice; at twice the budget, it asks, 
   const { channel, posted, notices, events } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
   let result: Awaited<ReturnType<typeof runLoop>>
   try {
-    result = await runLoop(repo, 'budget', runsDir(), { budget: 0.025, channel, dispatch: scriptedDispatch(script, turns), prices: testPrices })
+    result = await runLoop(repo, 'budget', runsDir(t), { budget: 0.025, channel, dispatch: scriptedDispatch(script, turns), prices: testPrices })
     // The agents that the stop ended can reject after the run returns.
     await new Promise((resolve) => setTimeout(resolve, 200))
   } finally {
@@ -505,20 +505,20 @@ test('at the cost budget, the run posts a notice; at twice the budget, it asks, 
   assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ stopped: boolean }>('result')?.stopped, true)
 })
 
-test('a budget with a configured model without its own price and without the default price stops the run before any work', async () => {
+test('a budget with a configured model without its own price and without the default price stops the run before any work', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   await assert.rejects(
-    runLoop(repo, 'unpriced', runsDir(), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'gpt-6.2-sol': testPrices['gpt-6.2-sol'] } }),
+    runLoop(repo, 'unpriced', runsDir(t), { budget: 5, dispatch: scriptedDispatch(script, turns), prices: { 'gpt-6.2-sol': testPrices['gpt-6.2-sol'] } }),
     (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(turns.length, 0)
 })
 
-test('a docs and tests only change takes the light loop: host findings, one reviewer that fixes, checks', async () => {
+test('a docs and tests only change takes the light loop: host findings, one reviewer that fixes, checks', async (t) => {
   const repo = fixtureRepo({ light: true })
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'light', runsDir(), { dispatch: scriptedDispatch(script, turns) })
+  const result = await runLoop(repo, 'light', runsDir(t), { dispatch: scriptedDispatch(script, turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.deepEqual([...new Set(turns.map((turn) => `${turn.role}:${turn.provider}`))], ['light:claude'])
@@ -552,9 +552,9 @@ test('triage sees deleted files and the old path of a rename, so a docs change t
   assert.deepEqual([result.path, result.reason, result.files], ['full', 'not-docs-or-tests', ['src/math.ts', 'test/add.test.ts']])
 })
 
-test('a resumed run does not repeat finished steps', async () => {
+test('a resumed run does not repeat finished steps', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const down: Channel = { ...memoryChannel().channel, answers: async () => { throw new Error('the channel is down') } }
   const first: Turn[] = []
   await assert.rejects(runLoop(repo, 'resume', dir, { channel: down, dispatch: scriptedDispatch(script, first) }), /the channel is down/)
@@ -567,10 +567,10 @@ test('a resumed run does not repeat finished steps', async () => {
   assert.ok(second.some((turn) => turn.role === 'patch'))
 })
 
-test('a planned stop in step 1 ends the call only after the questions agent settled', async () => {
+test('a planned stop in step 1 ends the call only after the questions agent settled', async (t) => {
   const repo = fixtureRepo()
   const input = await loopInput(repo, 'stop')
-  const run = await nodeRun({ config: input.config, runId: 'stop', runsDir: runsDir(), source: gitSource(repo) })
+  const run = await nodeRun({ config: input.config, runId: 'stop', runsDir: runsDir(t), source: gitSource(repo) })
   const reviewed = () => ['rules', 'bugs', 'cleanup'].every((id) => run.ledger.get(`step:step1.${id}`) !== undefined)
   // Each turn of step 1 fits in the budget until the step 1 reviewers finished. Then the budget is spent, so the step 1
   // host check stops the run.
@@ -590,9 +590,9 @@ test('a planned stop in step 1 ends the call only after the questions agent sett
   assert.equal(run.ledger.get('step:step1.host'), undefined)
 })
 
-test('a signing check that stops ends the run before the freeze and before any model call', async () => {
+test('a signing check that stops ends the run before the freeze and before any model call', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const turns: Turn[] = []
   const signing = (node: Signing): Signing => ({ ...node, check: async () => { throw new StopError('Cannot read the signature rules of branch feature') } })
   await assert.rejects(runLoop(repo, 'signing-stop', dir, { dispatch: scriptedDispatch(script, turns), signing }), /Cannot read the signature rules of branch feature/)
@@ -601,9 +601,9 @@ test('a signing check that stops ends the run before the freeze and before any m
   assert.equal(fileLedger(join(dir, 'signing-stop', 'state.json')).get('step:freeze'), undefined)
 })
 
-test('a resumed run uses the recorded signing answer and does not check again', async () => {
+test('a resumed run uses the recorded signing answer and does not check again', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const checks: string[][] = []
   const signing = (node: Signing): Signing => ({ ...node, check: async (branches) => (checks.push(branches), node.check(branches)) })
   const { channel, replies } = memoryChannel({ ask: null })
@@ -618,9 +618,9 @@ test('a resumed run uses the recorded signing answer and does not check again', 
   assert.match(result.report, /^- Commits: unsigned \(no GitHub origin\)$/m)
 })
 
-test('a paused run without a recorded light model resumes with the default model', async () => {
+test('a paused run without a recorded light model resumes with the default model', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const { channel, replies } = memoryChannel({ ask: null })
   await assert.rejects(runLoop(repo, 'old-models', dir, { channel, dispatch: scriptedDispatch(script, []) }), PausedError)
   const ledger = fileLedger(join(dir, 'old-models', 'state.json'))
@@ -659,9 +659,9 @@ test('host git returns raw Unicode paths in diffs and file lists', async () => {
   assert.ok(findings.some((finding) => finding.location === 'docs/café.md:1' && finding.trigger.includes('docs-latin')))
 })
 
-test('a run that crashed right after a patch commit keeps that commit when it resumes', async () => {
+test('a run that crashed right after a patch commit keeps that commit when it resumes', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   await runLoop(repo, 'crash', dir, { dispatch: scriptedDispatch(script, []) })
 
   // Forget every step from the step 1 patch on, as if the host died after the commit and before the record.
@@ -682,20 +682,20 @@ test('a run that crashed right after a patch commit keeps that commit when it re
   assert.equal(execFileSync('git', ['show', `${result.branch}:src/math.ts`], { cwd: repo }).toString(), fixed)
 })
 
-test('the loop stops before any work when step 2 does not swap families', async () => {
+test('the loop stops before any work when step 2 does not swap families', async (t) => {
   const repo = fixtureRepo()
   const input = await loopInput(repo, 'same-family')
   input.models = { ...defaultModels, step2: { ...defaultModels.step2, 'late-rules': { provider: 'codex', model: 'gpt-6.2-sol' } } }
   const turns: Turn[] = []
-  await assert.rejects(runLoop(repo, 'same-family', runsDir(), { dispatch: scriptedDispatch(script, turns), input }), /step 2 late-rules and step 1 rules both use codex/)
+  await assert.rejects(runLoop(repo, 'same-family', runsDir(t), { dispatch: scriptedDispatch(script, turns), input }), /step 2 late-rules and step 1 rules both use codex/)
   assert.equal(turns.length, 0)
 })
 
-test('the user answers the open questions before the gate, and decides the findings that need a decision', async () => {
+test('the user answers the open questions before the gate, and decides the findings that need a decision', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   const { channel, posted } = memoryChannel({ ask: '/answer\nQ1: b', 'step1.gate': '/answer\nQ1: fix it, and keep add() as it is' })
-  const result = await runLoop(repo, 'decide', runsDir(), { channel, dispatch: scriptedDispatch(scriptFor({ holdBug: true, tests: true }), turns) })
+  const result = await runLoop(repo, 'decide', runsDir(t), { channel, dispatch: scriptedDispatch(scriptFor({ holdBug: true, tests: true }), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.deepEqual(posted.map((entry) => entry.batch), ['ask', 'step1.gate'])
@@ -708,13 +708,13 @@ test('the user answers the open questions before the gate, and decides the findi
   assert.match(result.report, /## Your decisions\n\n- May sub return a negative number\? \*\*No, throw an error\*\*/)
 })
 
-test('with the standing answers of the repository, the open questions and the held findings take the recommendation, and nothing is posted', async () => {
+test('with the standing answers of the repository, the open questions and the held findings take the recommendation, and nothing is posted', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
   const { channel, posted } = memoryChannel({ ask: null, 'step1.gate': null })
   const base = await loopInput(repo, 'standing')
   const input = { ...base, config: { ...base.config, questions: 'recommended' as const } }
-  const result = await runLoop(repo, 'standing', runsDir(), { channel, input, dispatch: scriptedDispatch(scriptFor({ holdBug: true, tests: true }), turns) })
+  const result = await runLoop(repo, 'standing', runsDir(t), { channel, input, dispatch: scriptedDispatch(scriptFor({ holdBug: true, tests: true }), turns) })
 
   assert.equal(result.pass, true, result.report)
   assert.deepEqual(posted, [])
@@ -722,9 +722,9 @@ test('with the standing answers of the repository, the open questions and the he
   assert.match(result.report, /bugs-001 at src\/math\.ts:6: Subtract b in sub\. Fix it\? \*\*.+\*\* \(recommended\)/)
 })
 
-test('a run without answers pauses, and resumes without asking again or repeating the reviewers', async () => {
+test('a run without answers pauses, and resumes without asking again or repeating the reviewers', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const { channel, posted, replies } = memoryChannel({ ask: null })
   const first: Turn[] = []
   await assert.rejects(
@@ -741,16 +741,16 @@ test('a run without answers pauses, and resumes without asking again or repeatin
   for (const role of ['questions', 'rules', 'bugs', 'cleanup']) assert.ok(!second.some((turn) => turn.role === role), `${role} ran again`)
 })
 
-test('the loop stops before any work when a model is outside the allowed list', async () => {
+test('the loop stops before any work when a model is outside the allowed list', async (t) => {
   const repo = fixtureRepo()
   const input = await loopInput(repo, 'not-allowed')
   input.models = { ...defaultModels, step1: { ...defaultModels.step1, cleanup: { provider: 'claude', model: 'claude-sonnet-5-5' } } }
   const turns: Turn[] = []
-  await assert.rejects(runLoop(repo, 'not-allowed', runsDir(), { dispatch: scriptedDispatch(script, turns), input }), /outside the allowed list .*claude-sonnet-5-5/)
+  await assert.rejects(runLoop(repo, 'not-allowed', runsDir(t), { dispatch: scriptedDispatch(script, turns), input }), /outside the allowed list .*claude-sonnet-5-5/)
   assert.equal(turns.length, 0)
 })
 
-test('ALLOWED_MODELS replaces the allowed list', async () => {
+test('ALLOWED_MODELS replaces the allowed list', async (t) => {
   assert.deepEqual(allowedModelsFrom(undefined), defaultAllowedModels)
   assert.deepEqual(allowedModelsFrom(' , '), defaultAllowedModels)
   const repo = fixtureRepo()
@@ -759,15 +759,15 @@ test('ALLOWED_MODELS replaces the allowed list', async () => {
   input.allowedModels = allowedModelsFrom('claude-sonnet-5-5, claude-opus-5-5')
   const turns: Turn[] = []
   await assert.rejects(
-    runLoop(repo, 'allowed-setting', runsDir(), { dispatch: scriptedDispatch(script, turns), input }),
+    runLoop(repo, 'allowed-setting', runsDir(t), { dispatch: scriptedDispatch(script, turns), input }),
     /outside the allowed list \(claude-sonnet-5-5, claude-opus-5-5\): gpt-6\.2-sol$/,
   )
   assert.equal(turns.length, 0)
 })
 
-test('the run does not accept the rejection of a critical finding: no question to the user, and the criterion fails', async () => {
+test('the run does not accept the rejection of a critical finding: no question to the user, and the criterion fails', async (t) => {
   const { channel, posted } = memoryChannel()
-  const result = await runLoop(fixtureRepo(), 'refused', runsDir(), { channel, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), []) })
+  const result = await runLoop(fixtureRepo(), 'refused', runsDir(t), { channel, dispatch: scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), []) })
   const criterion = result.criteria.find((entry) => entry.name === 'No critical or high finding left unapplied without your OK')!
   assert.deepEqual(posted.map((entry) => entry.batch), ['ask'])
   assert.deepEqual([criterion.ok, criterion.detail, result.pass], [false, 'the rejection of bugs-001 is not accepted', false])
@@ -775,9 +775,9 @@ test('the run does not accept the rejection of a critical finding: no question t
   assert.doesNotMatch(result.report.split('## Decisions the run made')[0]!, /did not apply bugs-001/)
 })
 
-test('a resumed ledger from before D11, where the user accepted the rejection of a critical finding, keeps that OK', async () => {
+test('a resumed ledger from before D11, where the user accepted the rejection of a critical finding, keeps that OK', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const dispatch = () => scriptedDispatch(scriptFor({ rejectBug: true, tests: true }), [])
   await runLoop(repo, 'accepted', dir, { dispatch: dispatch() })
 
@@ -802,9 +802,9 @@ test('a resumed ledger from before D11, where the user accepted the rejection of
   assert.match(result.report.split('## Decisions the run made')[0]!, /- The patch agent did not apply bugs-001 .*\*\*Accept the rejection\*\*\n/)
 })
 
-test('a run with only run questions asks nothing and lists them as decisions that the run made', async () => {
+test('a run with only run questions asks nothing and lists them as decisions that the run made', async (t) => {
   const { channel, posted } = memoryChannel()
-  const result = await runLoop(fixtureRepo(), 'run-only', runsDir(), { channel, dispatch: scriptedDispatch(scriptFor({ runQuestion: true, tests: true }), []) })
+  const result = await runLoop(fixtureRepo(), 'run-only', runsDir(t), { channel, dispatch: scriptedDispatch(scriptFor({ runQuestion: true, tests: true }), []) })
   assert.equal(result.pass, true, result.report)
   assert.deepEqual(posted, [])
   assert.match(result.report, /## Your decisions\n\n- none asked\n\n## Decisions the run made\n\n- May sub return a negative number\? \*\*Yes, return -2\*\* \(recommended\)/)
@@ -818,8 +818,8 @@ const constants = (name: string, count: number, replace: Record<number, number> 
  * A repository whose feature branch adds about 800 lines in two directories, so that two bugs reviewers split it. Each
  * directory has a test that imports its file.
  */
-function largeRepo(): string {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-large-'))
+function largeRepo(t: TempOwner): string {
+  const repo = tempDir(t, 'factory-large-')
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   const write = (path: string, content: string) => {
     mkdirSync(join(repo, path, '..'), { recursive: true })
@@ -901,11 +901,11 @@ const largeScript: Script = ({ role, output, request }) => {
   }
 }
 
-test('a large change splits the bugs review across reviewers, and patch agents work on separate files at the same time', async () => {
-  const repo = largeRepo()
+test('a large change splits the bugs review across reviewers, and patch agents work on separate files at the same time', async (t) => {
+  const repo = largeRepo(t)
   const turns: Turn[] = []
   const { calls, checker } = testCalls()
-  const result = await runLoop(repo, 'large', runsDir(), { checker, dispatch: scriptedDispatch(largeScript, turns) })
+  const result = await runLoop(repo, 'large', runsDir(t), { checker, dispatch: scriptedDispatch(largeScript, turns) })
   assert.equal(result.pass, true, result.report)
 
   // Two bugs reviewers, each with its share of the diff, and their findings in one list.
