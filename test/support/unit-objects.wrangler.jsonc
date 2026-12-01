@@ -1,0 +1,12 @@
+{
+  // The Worker of test/unit-objects-cloudflare.test.ts only: unit objects that run the scripted tree of unit-tree.ts.
+  // wrangler.jsonc does not bind the unit objects yet, so this test has its own config.
+  "name": "agent-factory-unit-objects",
+  "main": "unit-objects-worker.js",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "class_name": "TreeUnitObjects", "name": "UNIT_OBJECTS" }]
+  },
+  "migrations": [{ "new_sqlite_classes": ["TreeUnitObjects"], "tag": "v1" }]
+}
