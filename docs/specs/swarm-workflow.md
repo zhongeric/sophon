@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1.1 to S1.6 are built, on Node, without `interfaces` (S3). The Node pool keeps results by job key (section 8.1). The real runs of the S1 exit are next. Section 16 is the build plan.
+Status: S1 is built on Node, without `interfaces` (S3), and its exit runs are done (section 16.1). S2.1 to S2.4 are built on Node (section 16.2). Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -434,3 +434,27 @@ S1 runs on Node first. Each step is a PR of its own.
 | S1.4 | Program units: the script, the shards, and the build units of the failed shards. |
 | S1.5 | Managers at depth 2: the direction tools, wake-ups, questions, and subagents in a unit. |
 | S1.6 | The static rules on each overlay, the measurements of section 13 in the report, and the real runs of the exit. |
+
+The runs of the exit, each with the measurements of section 13 in its PR:
+
+| Exit item | Run | Result |
+| --- | --- | --- |
+| A program with residue | #177 | The script did 19 of 44 files. A build unit did the other 25. The program then put the changes of the unit into its script, because a failure without a path blocked its union (fixed in #176). |
+| A build fan-out | #172 | Three build units at the same time. The root gave one of them an oracle that needed the work of another, and replaced it when that work was done. |
+| Plans with and without scouts | #185, #186 | One ask, two runs: the same counts of units, turns and refused reports, and the same cost. One run of each shows no difference. #185 merged, because its code reads the usage of one agent at the end of a turn, not of all agents. |
+
+### 16.2 The steps of S2
+
+S2 runs on Node first.
+
+| Step | Scope |
+| --- | --- |
+| S2.1 | Job keys and kept results in the Node pool, one more run of a failed key, and the flaky commands in the report (section 8.1, SG3). |
+| S2.2 | The scheduler visits only the units that changed. A scripted run of 100 and 1,000 units checks the reads of the ledger for each unit. |
+| S2.3 | The limits of a real run of 10^3 units: the state file at most one time in each second above 1 MB, a depth of 5, and job slots that run at the same time. |
+| S2.4 | The summary of each subtree: the units by state, the spend and the open user questions, in the log and the report (section 6). |
+| S2.5 | One object for each unit: its log and views in the store, and no idle unit in memory. A scripted run of 10^4 units holds about 45 KB of heap for each unit, so 10^6 units do not fit in one process. Messages between objects. |
+| S2.6 | The usage of each agent under its own key. Today one key holds the usage of all agents, so each model call writes the usage of the whole run. |
+| S2.7 | Jobs that run to their end when the process of the host stops. |
+| S2.8 | One Durable Object for each unit on Cloudflare. |
+| S2.9 | The runs of the exit. |
