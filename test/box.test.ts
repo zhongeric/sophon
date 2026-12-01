@@ -21,6 +21,7 @@ import type { Ledger } from '../src/core/ledger.ts'
 import type { Checker } from '../src/core/platform.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { localContainer } from './support/container.ts'
+import { memoryLedger } from './support/ledger.ts'
 import { mockServices } from './support/mock-services.ts'
 
 /** Durable Object SQL over node:sqlite. A new store over the same database is a new object after a restart. */
@@ -40,11 +41,6 @@ function fakeSql(): SyncSql {
   }
   createSyncTables(sql)
   return sql
-}
-
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, value) }
 }
 
 /**

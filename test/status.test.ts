@@ -5,14 +5,9 @@ import type { StatusComments } from '../src/cloudflare/comments.ts'
 import { postSummary, renderStatus, runStatus, stageLedger, statusKeys } from '../src/cloudflare/status.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { commentLimit } from '../src/core/questions.ts'
+import { memoryLedger } from './support/ledger.ts'
 
 const header = statusHeader('development', 'dev-5-1', 'maintainer')
-
-const memoryLedger = (entries: Record<string, unknown> = {}) => {
-  const map = new Map(Object.entries(entries))
-  const ledger: Ledger = { get: <T>(key: string) => map.get(key) as T | undefined, put: (key, value) => void map.set(key, value) }
-  return { ledger, map }
-}
 
 /** Comments that record each post and edit. `fail` makes the next posts or edits throw, `gone` makes edits answer 404. */
 const fakeComments = () => {
@@ -43,7 +38,8 @@ const fakeComments = () => {
 }
 
 const setup = (entries: Record<string, unknown> = {}, quiet = false) => {
-  const { ledger, map } = memoryLedger(entries)
+  const ledger = memoryLedger(entries)
+  const map = ledger.entries
   const fake = fakeComments()
   const logs: string[] = []
   const status = runStatus({ comments: fake.comments, header, ledger, log: (line) => logs.push(line), quiet })
