@@ -104,6 +104,9 @@ test('the failed shards of a program in mode unit are the files that the output 
   const output = ['src/a.ts(3,5): error TS2345', '/work/slot-1/src/b.ts:7:1 - error', 'src/c.tsx: no file', 'see lib/d.ts.', 'xsrc/a.ts'].join('\n')
   assert.deepEqual(namedFiles(output, files), ['src/a.ts', 'src/b.ts', 'lib/d.ts'])
   assert.deepEqual(namedFiles('Error: the build failed', files), [])
+  // A base name alone counts when it is the name of one file only, and not when a path of another directory ends with it.
+  const tests = ['test/a.test.ts', 'test/b.test.ts', 'src/x/c.ts', 'src/y/c.ts']
+  assert.deepEqual(namedFiles("[ 'a.test.ts', 'c.ts' ]\nat /work/other/b.test.ts:3", tests), ['test/a.test.ts'])
 })
 
 test('an oracle resolves to command lines of the base config, and a files command runs only on matching changed files', () => {

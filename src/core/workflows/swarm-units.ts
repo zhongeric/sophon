@@ -78,7 +78,10 @@ type TurnEnd = { wait: true } | { report: UnitReport }
 /** One shard of a program run: its files, the changes of the script to them, and why the shard failed. */
 type ShardRun = { files: string[]; status: 'passed' | 'failed'; output: Overlay; failure: string }
 
-/** The last script run of a program unit. `failure` is a failure of the oracle that names no file of a shard. It fails the run. */
+/**
+ * The last script run of a program unit. `failure` is a failure of the oracle that names no file of a shard. The run
+ * then shows no failed shard, and the union of the program must pass its oracle all the same.
+ */
 export type ProgramRun = { number: number; command: string; mode: OracleMode; shards: ShardRun[]; failure: string }
 
 /** A user question of the run, with each unit that asked it. The host asks it one time (section 10.1). */
@@ -391,7 +394,6 @@ export function unitTree(context: SwarmContext) {
     if (record.unit.kind === 'program') {
       const run = programRun(ledger, record.unit.id)
       if (!run) problems.push('call run_program first')
-      else if (run.failure) problems.push('your last run fails with an oracle output that names no file of a shard')
       const failed = (run?.shards ?? []).filter((shard) => shard.status === 'failed').flatMap((shard) => shard.files)
       const missing = failed.filter((file) => !children.some((child) => inScope(file, child.unit.scope)))
       if (missing.length > 0) problems.push(`these files of failed shards are in the scope of no unit: ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? `, and ${missing.length - 20} more` : ''}`)
@@ -1025,7 +1027,7 @@ function programReport(run: ProgramRun) {
     shards: run.shards.length,
     passed: run.shards.length - failed.length,
     failed: failed.length,
-    ...(run.failure ? { failure: `The oracle fails, and its output names no file of a shard, so the whole run fails. Change the script or the shards, and run again.\n${run.failure}` } : {}),
+    ...(run.failure ? { failure: `The oracle fails, and its output names no file of a shard, so no shard shows the failure. Change the script and run again, or start build units for the files that fail. Your union must pass your oracle.\n${run.failure}` } : {}),
     failed_shards: failed.slice(0, shown).map(({ shard, files, failure }) => ({ shard, files: files.slice(0, 20), failure: failure.slice(-2_000) })),
     ...(failed.length > shown ? { more_failed_shards: failed.slice(shown, shown + 1_000).map(({ shard }) => shard) } : {}),
   }

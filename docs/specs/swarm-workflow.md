@@ -101,7 +101,8 @@ config and the checks of the confirmed ask.
 
 - The oracle mode of a program is `shard` or `unit`. With `shard`, the oracle runs on each shard, with the files of
   the shard in `{files}`. With `unit`, the oracle runs one time on all shards, and the host finds the failed shards by
-  the paths in the output. A failure without a path fails the program.
+  the paths in the output, or by a base name that only one file has. A failure without a name fails no shard, but the
+  union of the program must still pass its oracle.
 - For failed shards, the program agent can change the script and run it again, or start build units. A build unit for
   a failed shard gets the output of the script as its first overlay.
 - The union of a program unit is the outputs of its passed shards and the overlays of its build units.

@@ -495,3 +495,43 @@ test('a program unit runs its script on its shards, and directs a build unit for
   assert.match(result.report, /^\| r\.1\.1 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
   assert.match(result.report, /^\| r\.1 \| 2 \| 2 \| 1 \| 1 \|$/m)
 })
+
+test('an oracle failure that names no file fails no shard, and the program passes when a build unit fixes the file', async () => {
+  const config = { ...todoConfig, checks: { ...todoConfig.checks, quiet: '! grep -rq TODO src' } }
+  const program = { kind: 'program', model: 'claude-opus-5-5', oracle: { base: 'passes', commands: ['check:quiet'], files: [] }, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Add sub and mul with a generator.' }
+  const residue = { kind: 'build', model: 'claude-opus-5-5', oracle: { base: 'fails', commands: ['check:quiet', 'tests'], files: ['test/mul.test.ts'] }, scope: ['src/mul.ts'], task: 'Write mul.' }
+  const first = [
+    ...write({ '.program/gen.mjs': generator }),
+    `text('UNIT ' + JSON.stringify(await tools.run_program({ command: 'node .program/gen.mjs {files}', shards: [['src/sub.ts'], ['src/mul.ts']], mode: 'unit' })) + '\\n')`,
+    call('start', { units: [residue] }),
+    call('wait_reports'),
+  ].join('\n')
+  const run = await runSwarm(
+    (view) => async (turn) => {
+      const id = idOf(turn)
+      const step = turnOf(view, turn)
+      if (id === 'r') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1']))
+          return { text: 'ok' }
+        }
+        return step === 1 ? rootStart(plan({ units: [program] }), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+      }
+      if (id === 'r.1') {
+        if (turn.output !== null) {
+          if (step === 1) await until(reported(view, ['r.1.1']))
+          return { text: 'ok' }
+        }
+        return { cell: step === 1 ? first : done('A generator writes sub, and a unit writes mul.') }
+      }
+      return builds({ 'r.1.1': 'mul' })(turn)
+    },
+    { config },
+  )
+  ready(run.result)
+  const unit = JSON.parse(/^UNIT (.*)$/m.exec(outputs(run.turns, (turn) => idOf(turn) === 'r.1'))?.[1] ?? 'null')
+  assert.deepEqual([unit.shards, unit.passed, unit.failed], [2, 2, 0])
+  assert.match(unit.failure, /^The oracle fails, and its output names no file of a shard[^]*check:quiet/)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+})
