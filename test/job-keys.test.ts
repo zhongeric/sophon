@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { countJobs, flattenLayers, jobCounts, jobKey, type Job } from '../src/core/job-keys.ts'
-import type { Ledger } from '../src/core/ledger.ts'
 import type { JobOptions, JobPool, JobResult } from '../src/core/overlay.ts'
+import { memoryLedger } from './support/ledger.ts'
 
 const entry = (blob: string, mode = 0o644) => ({ blob, mode, size: 1 })
 const job: Job = {
@@ -13,12 +13,6 @@ const job: Job = {
   setup: 'npm ci',
   env: ['PATH', 'HOME'],
   timeoutMs: 60_000,
-}
-
-/** A ledger in memory, as a resumed run reads it again. */
-function memoryLedger(): Ledger {
-  const values = new Map<string, unknown>()
-  return { get: <T>(key: string) => values.get(key) as T | undefined, put: (key, value) => void values.set(key, structuredClone(value)) }
 }
 
 test('the same tree from other layers gives the same key', async () => {
