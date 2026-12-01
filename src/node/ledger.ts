@@ -47,7 +47,7 @@ export function fileLedger(path: string): Ledger {
     if (end < text.length) truncateSync(log, Buffer.byteLength(text.slice(0, end)))
     for (const line of text.slice(0, end).split('\n')) {
       if (!line) continue
-      const { key, value } = JSON.parse(line) as { key: string, value: unknown }
+      const { key, value } = JSON.parse(line) as { key: string; value: unknown }
       state[key] = value
       record(key, line)
     }
