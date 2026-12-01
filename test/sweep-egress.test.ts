@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
 import { request } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runLock, type Egress } from '../src/core/egress.ts'
@@ -11,6 +9,7 @@ import { rateLimiter, sweepEgressHandler } from '../src/core/sweep-egress.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { sweepEgressServer } from '../src/node/sweep-egress.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 const secret = 'archive-s3cret'
@@ -48,6 +47,7 @@ test('requests that wait at the same time get different slots, and a slow rate w
 type Call = { url: string; headers: Headers }
 
 function setup(
+  t: TempOwner,
   answer: (call: Call) => Promise<Response> = async () => new Response('row 1', { headers: { 'content-type': 'text/csv', 'set-cookie': 'x=1' } }),
   limit?: () => Promise<void>,
 ) {
@@ -64,7 +64,7 @@ function setup(
   const artifacts = memoryArtifacts()
   let limited = 0
   const egress: Egress = { hosts: ['archive.example.org'], web_search: false, credentials: { 'archive.example.org': { header: 'x-api-key', secret: 'ARCHIVE_TOKEN' } } }
-  const lock = runLock(fileLedger(join(mkdtempSync(join(tmpdir(), 'sweep-egress-')), 'state.json')), ['https://archive.example.org/holdout/'])
+  const lock = runLock(fileLedger(join(tempDir(t, 'sweep-egress-'), 'state.json')), ['https://archive.example.org/holdout/'])
   const handler = sweepEgressHandler({
     egress,
     host: {
@@ -89,8 +89,8 @@ function setup(
 
 const get = (path: string) => new Request(`http://127.0.0.1:9/${path}`)
 
-test('a proxy path goes to the https URL with the credential header, and the body goes to the data store', async () => {
-  const run = setup()
+test('a proxy path goes to the https URL with the credential header, and the body goes to the data store', async (t) => {
+  const run = setup(t)
   const response = await run.handler(get('archive.example.org/data/T-1.csv?band=r&x=1'))
   assert.equal(response.status, 200)
   assert.equal(await response.text(), 'row 1')
@@ -107,10 +107,11 @@ test('a proxy path goes to the https URL with the credential header, and the bod
   assert.match(run.lines[0] ?? '', /^sweep fetch: egress GET https:\/\/archive\.example\.org\/data\/T-1\.csv\?band=r&x=1 200 artifact /)
 })
 
-test('each redirect hop waits for the limiter', async () => {
+test('each redirect hop waits for the limiter', async (t) => {
   let now = 0
   const starts: number[] = []
   const run = setup(
+    t,
     async (call) => {
       starts.push(now)
       return call.url.endsWith('/data/start') ? new Response(null, { status: 302, headers: { location: '/data/final' } }) : new Response('row 1')
@@ -125,8 +126,8 @@ test('each redirect hop waits for the limiter', async () => {
   assert.equal(run.limited(), 2)
 })
 
-test('a host not in the list and a locked holdout URL give 403, a bad path 400, and an upstream error 502, without the secret', async () => {
-  const run = setup(async (call) => {
+test('a host not in the list and a locked holdout URL give 403, a bad path 400, and an upstream error 502, without the secret', async (t) => {
+  const run = setup(t, async (call) => {
     if (call.url.includes('broken')) throw new Error('connect failed')
     return new Response('ok')
   })

@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { artifactId } from '../src/core/artifacts.ts'
 import { nodeArtifacts } from '../src/node/artifacts.ts'
 import { artifactContract } from './support/artifacts.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runDir = () => mkdtempSync(join(tmpdir(), 'factory-artifacts-'))
+const runDir = (t: TempOwner) => tempDir(t, 'factory-artifacts-')
 const text = (value: string) => new TextEncoder().encode(value)
 const fetched = { source: { url: 'https://example.com/a', method: 'GET' }, media_type: 'text/html', labels: { query: 'fees' } }
 
-artifactContract('node store', async () => nodeArtifacts(runDir()))
+artifactContract('node store', async () => nodeArtifacts(runDir({ after })))
 
-test('the files are <id> and <id>.json under <runDir>/artifacts/', async () => {
-  const dir = runDir()
+test('the files are <id> and <id>.json under <runDir>/artifacts/', async (t) => {
+  const dir = runDir(t)
   const bytes = text('<html></html>')
   const id = await nodeArtifacts(dir).put(bytes, fetched)
   assert.deepEqual(readdirSync(dir), ['artifacts'])
@@ -26,8 +26,8 @@ test('the files are <id> and <id>.json under <runDir>/artifacts/', async () => {
   assert.deepEqual(meta, { ...fetched, size: bytes.length, created: meta.created })
 })
 
-test('a stray temporary file and bytes without meta do not show', async () => {
-  const dir = runDir()
+test('a stray temporary file and bytes without meta do not show', async (t) => {
+  const dir = runDir(t)
   const store = nodeArtifacts(dir)
   const kept = await store.put(text('kept'), fetched)
   // A crash after the bytes file and before the meta file, and a crash during a write.
@@ -44,8 +44,8 @@ test('a stray temporary file and bytes without meta do not show', async () => {
   assert.deepEqual(new Set((await store.list()).map((entry) => entry.id)), new Set([kept, crashedId]))
 })
 
-test('a malformed ID never reads a file outside the store', async () => {
-  const dir = runDir()
+test('a malformed ID never reads a file outside the store', async (t) => {
+  const dir = runDir(t)
   const store = nodeArtifacts(dir)
   await store.put(text('inside'), fetched)
   writeFileSync(join(dir, 'secret'), 'outside')
@@ -56,8 +56,8 @@ test('a malformed ID never reads a file outside the store', async () => {
   }
 })
 
-test('a missing directory lists nothing and is created on the first put', async () => {
-  const dir = join(runDir(), 'run')
+test('a missing directory lists nothing and is created on the first put', async (t) => {
+  const dir = join(runDir(t), 'run')
   const store = nodeArtifacts(dir)
   assert.deepEqual(await store.list(), [])
   assert.equal(await store.get('0'.repeat(64)), null)
@@ -65,8 +65,8 @@ test('a missing directory lists nothing and is created on the first put', async 
   assert.deepEqual(readdirSync(join(dir, 'artifacts')).sort(), [id, `${id}.json`])
 })
 
-test('a second store on the same directory reads what the first one wrote', async () => {
-  const dir = runDir()
+test('a second store on the same directory reads what the first one wrote', async (t) => {
+  const dir = runDir(t)
   const first = nodeArtifacts(dir)
   const bytes = text('shared')
   const id = await first.put(bytes, fetched)
@@ -80,11 +80,11 @@ test('a second store on the same directory reads what the first one wrote', asyn
   assert.equal((await first.meta(id))?.media_type, 'text/html')
 })
 
-test('two puts of the same bytes at the same time keep one meta', async () => {
-  const dir = runDir()
+test('two puts of the same bytes at the same time keep one meta', async (t) => {
+  const dir = runDir(t)
   const bytes = text('raced')
   const command = { source: { command: 'cat raced' }, media_type: 'text/plain' }
-  const one = nodeArtifacts(runDir())
+  const one = nodeArtifacts(runDir(t))
   // One store, and two stores on one directory, as two processes on one run directory.
   for (const [a, other] of [[one, one], [nodeArtifacts(dir), nodeArtifacts(dir)]]) {
     assert.ok(a && other)
@@ -101,9 +101,9 @@ test('two puts of the same bytes at the same time keep one meta', async () => {
   assert.deepEqual(readdirSync(join(dir, 'artifacts')).filter((name) => name.startsWith('.tmp-')), [])
 })
 
-test('a meta file that is not a valid meta does not show, and a new put replaces it', async () => {
+test('a meta file that is not a valid meta does not show, and a new put replaces it', async (t) => {
   for (const bad of ['', '{"source":{"url":', '{}', '[]', JSON.stringify({ ...fetched, size: '13', created: 1 })]) {
-    const dir = runDir()
+    const dir = runDir(t)
     const store = nodeArtifacts(dir)
     const kept = await store.put(text('kept'), fetched)
     const bytes = text('cut')
@@ -121,7 +121,7 @@ test('a meta file that is not a valid meta does not show, and a new put replaces
 })
 
 test('two repairs keep the meta that the first put commits', { timeout: 5_000 }, async (t) => {
-  const dir = runDir()
+  const dir = runDir(t)
   const first = nodeArtifacts(dir)
   const second = nodeArtifacts(dir)
   const bytes = text('repair race')
@@ -185,8 +185,8 @@ test('two repairs keep the meta that the first put commits', { timeout: 5_000 },
   assert.deepEqual(readdirSync(join(dir, 'artifacts')).sort(), [id, `${id}.json`])
 })
 
-test('meta without its bytes file does not show, and a new put writes the bytes again', async () => {
-  const dir = runDir()
+test('meta without its bytes file does not show, and a new put writes the bytes again', async (t) => {
+  const dir = runDir(t)
   const store = nodeArtifacts(dir)
   const bytes = text('lost')
   const id = await store.put(bytes, fetched)

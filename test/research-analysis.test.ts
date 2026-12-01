@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { memoryChannel } from './support/fixture.ts'
 import { notebook, researchConfig, researchInput, researchScript, runResearch, type ResearchScriptOptions } from './support/research.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const refs = (origin: string) => execFileSync('git', ['--git-dir', origin, 'for-each-ref', '--format=%(refname)']).toString()
 const builderTurns = (turns: Turn[]) => turns.filter((turn) => turn.role === 'builder' && turn.output === null)
@@ -17,20 +16,20 @@ const builderOutput = (turns: Turn[]) =>
     .join('\n')
 
 /** One run with the pick of hyp-001 only. `commands` replaces domain commands of the notebook config. */
-async function analysisRun(runId: string, options: ResearchScriptOptions = {}, commands: Partial<typeof researchConfig.commands> = {}, script: Script = researchScript(options)) {
+async function analysisRun(t: TempOwner, runId: string, options: ResearchScriptOptions = {}, commands: Partial<typeof researchConfig.commands> = {}, script: Script = researchScript(options)) {
   const config = { checks: { smoke: 'true' }, research: { ...researchConfig, commands: { ...researchConfig.commands, ...commands } } }
   const { repo, origin, base } = notebook({ config })
   const turns: Turn[] = []
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-  const run = await runResearch(repo, mkdtempSync(join(tmpdir(), 'factory-research-runs-')), researchInput(base, runId), {
+  const run = await runResearch(repo, tempDir(t, 'factory-research-runs-'), researchInput(base, runId), {
     channel,
     dispatch: scriptedDispatch(script, turns),
   })
   return { ...run, origin, turns }
 }
 
-test('research: a first analysis with no output goes back to the builder one time, then passes', { timeout: 300_000 }, async () => {
-  const { result, deps, turns } = await analysisRun('a1', { analysisFix: true })
+test('research: a first analysis with no output goes back to the builder one time, then passes', { timeout: 300_000 }, async (t) => {
+  const { result, deps, turns } = await analysisRun(t, 'a1', { analysisFix: true })
   assert.equal(result.status, 'ready', result.report)
   // The build, the calibration fix and the analysis fix: three turns, each with its own output key.
   assert.equal(builderTurns(turns).length, 3)
@@ -46,9 +45,9 @@ test('research: a first analysis with no output goes back to the builder one tim
 })
 
 for (const [path, again] of [['search.py', false], ['analyze.mjs', true]] as const) {
-  test(`research: an analysis fix compares reads of ${path} with the changed file`, { timeout: 300_000 }, async () => {
+  test(`research: an analysis fix compares reads of ${path} with the changed file`, { timeout: 300_000 }, async (t) => {
     const reads = (command: string) => `READS=research/,analysis/hyp-001/${path} ${command}`
-    const { result, deps } = await analysisRun(`fix-${path}`, { analysisFix: true }, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) })
+    const { result, deps } = await analysisRun(t, `fix-${path}`, { analysisFix: true }, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) })
     assert.equal(result.status, 'ready', result.report)
     assert.equal(deps.ledger.get<{ result: boolean }>('step:recalibrate.hyp-001.analysis-fix-1')?.result, again)
     const calibration = deps.ledger.get<{ result: { head: string; pass: boolean } }>('step:calibrate.hyp-001.3')?.result
@@ -66,7 +65,7 @@ for (const [path, again] of [['search.py', false], ['analyze.mjs', true]] as con
 }
 
 for (const operation of ['remove', 'rename'] as const) {
-  test(`research: an analysis fix recalibrates after it ${operation}s a declared input`, { timeout: 300_000 }, async () => {
+  test(`research: an analysis fix recalibrates after it ${operation}s a declared input`, { timeout: 300_000 }, async (t) => {
     const options = { analysisFix: true }
     const base = researchScript(options)
     const path = 'analysis/hyp-001/model.json'
@@ -81,7 +80,7 @@ for (const operation of ['remove', 'rename'] as const) {
       return { cell: reply.cell.replace('await tools.checkpoint(', `${edit}\nawait tools.checkpoint(`).replace('"changes":[', `"changes":[${changes.map((change) => JSON.stringify(change)).join(',')},`) }
     }
     const reads = (command: string) => `READS=${path} ${command}`
-    const { result, deps } = await analysisRun(`fix-${operation}`, options, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) }, script)
+    const { result, deps } = await analysisRun(t, `fix-${operation}`, options, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) }, script)
     assert.equal(result.status, 'ready', result.report)
     assert.equal(deps.ledger.get<{ result: boolean }>('step:recalibrate.hyp-001.analysis-fix-1')?.result, true)
     const analyzed = deps.ledger.get<{ result: { head: string } }>('step:analysis.hyp-001.2')?.result
@@ -91,8 +90,8 @@ for (const operation of ['remove', 'rename'] as const) {
   })
 }
 
-test('research: an analysis that fails two times blocks the run before the push', { timeout: 300_000 }, async () => {
-  const { result, origin, pulls, turns } = await analysisRun('a2', { noAnalysis: true })
+test('research: an analysis that fails two times blocks the run before the push', { timeout: 300_000 }, async (t) => {
+  const { result, origin, pulls, turns } = await analysisRun(t, 'a2', { noAnalysis: true })
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /Analysis round 2 of hyp-001 failed: analyze gives no output\. The run did not push the branch and opened no PR\./)
   assert.match(result.report, /\(local, not pushed\)/)
@@ -102,9 +101,9 @@ test('research: an analysis that fails two times blocks the run before the push'
   assert.deepEqual(pulls.opened, [])
 })
 
-test('research: after an analyst change, only the analysis runs again when the reads of known and inject are outside analysis/<id>/', { timeout: 300_000 }, async () => {
+test('research: after an analyst change, only the analysis runs again when the reads of known and inject are outside analysis/<id>/', { timeout: 300_000 }, async (t) => {
   const reads = (command: string) => `READS=research/,catalog/ ${command}`
-  const { result, deps } = await analysisRun('a3', {}, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) })
+  const { result, deps } = await analysisRun(t, 'a3', {}, { known: reads(researchConfig.commands.known), inject: reads(researchConfig.commands.inject) })
   assert.equal(result.status, 'ready', result.report)
   const committed = deps.ledger.get<{ result: string }>('step:commit.hyp-001.1')?.result
   assert.ok(committed)
@@ -116,11 +115,11 @@ test('research: after an analyst change, only the analysis runs again when the r
   assert.match(result.report, /Reproduction at [0-9a-f]{12} \(output artifact [0-9a-f]{64}\): PASS/)
 })
 
-test('research: the analysis build runs no ci commands of the notebook', { timeout: 300_000 }, async () => {
+test('research: the analysis build runs no ci commands of the notebook', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, ci: { broken: 'false' }, research: researchConfig } })
   const turns: Turn[] = []
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-  const { result } = await runResearch(repo, mkdtempSync(join(tmpdir(), 'factory-research-runs-')), researchInput(base, 'a5'), {
+  const { result } = await runResearch(repo, tempDir(t, 'factory-research-runs-'), researchInput(base, 'a5'), {
     channel,
     dispatch: scriptedDispatch(researchScript(), turns),
   })
@@ -129,8 +128,8 @@ test('research: the analysis build runs no ci commands of the notebook', { timeo
   assert.match(result.report, /Analysis round \d at [0-9a-f]{12}: PASS/)
 })
 
-test('research: a reproduction without the analysis hash blocks the run before the push', { timeout: 300_000 }, async () => {
-  const { result, origin, pulls } = await analysisRun('a4', {}, { reproduce: `OMIT_ANALYSIS=1 ${researchConfig.commands.reproduce}` })
+test('research: a reproduction without the analysis hash blocks the run before the push', { timeout: 300_000 }, async (t) => {
+  const { result, origin, pulls } = await analysisRun(t, 'a4', {}, { reproduce: `OMIT_ANALYSIS=1 ${researchConfig.commands.reproduce}` })
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /The reproduction on a clean checkout of [0-9a-f]{12} failed/)
   assert.match(result.report, /out\/hyp-001\/analysis\.txt: reproduce gave no hash/)

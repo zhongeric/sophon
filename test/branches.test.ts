@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { MemoryFileSystem, type FileSystem } from 'nanocode-ts/bash'
@@ -10,8 +9,9 @@ import { treeGit } from '../src/cloudflare/trees.ts'
 import { git, gitBranches, gitRepo, worktreePath } from '../src/node/git.ts'
 import { moveBase, parents } from './support/base-merge.ts'
 import { developRepo } from './support/develop.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-runs-')
 const hasBranch = async (repo: string, name: string) =>
   git(repo, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`).then(
     () => true,
@@ -23,9 +23,9 @@ const write = (tree: FileSystem.FileSystem, path: string, text: string) => tree.
 const mergeHead = (tree: string) => git(tree, 'rev-parse', '-q', '--verify', 'MERGE_HEAD').then((sha) => sha.trim(), () => null)
 
 /** A run branch with a change to src/math.ts, pushed to origin. */
-async function changedBranch() {
+async function changedBranch(t: TempOwner) {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const branches = gitBranches(repo, dir)
   const start = (await git(repo, 'rev-parse', 'main')).trim()
   const branch = await branches.branch('factory/dev-x', 'main')
@@ -35,8 +35,8 @@ async function changedBranch() {
   return { repo, branches, branch, start, tree: worktreePath(dir, branch.name), before: await branch.head() }
 }
 
-test('Node branches: a clean base merge makes a merge commit with two parents and lists the files of the base', async () => {
-  const { repo, branches, branch, start, before } = await changedBranch()
+test('Node branches: a clean base merge makes a merge commit with two parents and lists the files of the base', async (t) => {
+  const { repo, branches, branch, start, before } = await changedBranch(t)
   const moved = moveBase(repo, { 'src/other.ts': 'export const other = 1\n' })
   const baseHead = await branches.remoteHead('main')
   assert.equal(baseHead, moved)
@@ -49,8 +49,8 @@ test('Node branches: a clean base merge makes a merge commit with two parents an
   assert.deepEqual(await branch.changedFiles(baseHead, await branch.head()), ['src/math.ts'])
 })
 
-test('Node branches: a conflict keeps the merge in progress through pending, and a checkpoint commit makes the merge commit', async () => {
-  const { repo, branches, branch, before, tree } = await changedBranch()
+test('Node branches: a conflict keeps the merge in progress through pending, and a checkpoint commit makes the merge commit', async (t) => {
+  const { repo, branches, branch, before, tree } = await changedBranch(t)
   const baseHead = moveBase(repo, { 'src/math.ts': 'export function add(a: number, b: number): number {\n  return b + a\n}\n', 'src/other.ts': 'export const other = 1\n' })
   await branches.remoteHead('main')
 
@@ -78,8 +78,8 @@ test('Node branches: a conflict keeps the merge in progress through pending, and
   assert.equal(await branch.mergeBaseWith(baseHead), baseHead)
 })
 
-test('Node branches: finishMerge commits a resolved merge, also when the tree is the same as the head', async () => {
-  const { repo, branches, branch, before, tree } = await changedBranch()
+test('Node branches: finishMerge commits a resolved merge, also when the tree is the same as the head', async (t) => {
+  const { repo, branches, branch, before, tree } = await changedBranch(t)
   const baseHead = moveBase(repo, { 'src/math.ts': 'export const add = (a: number, b: number) => b + a\n' })
   await branches.remoteHead('main')
   assert.deepEqual(await branch.mergeCommit(baseHead, 'merge main'), { files: ['src/math.ts'], conflicts: ['src/math.ts'] })
@@ -93,9 +93,9 @@ test('Node branches: finishMerge commits a resolved merge, also when the tree is
   assert.deepEqual(await branch.changedFiles(baseHead, merged), ['src/math.ts'])
 })
 
-test('Node branches: touchedFiles includes deletions and both paths of a rename', async () => {
+test('Node branches: touchedFiles includes deletions and both paths of a rename', async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const branch = await gitBranches(repo, dir).branch('factory/touched', 'main')
   await branch.tree.write('/old.txt', new TextEncoder().encode('renamed input\n'))
   await branch.tree.write('/removed.txt', new TextEncoder().encode('deleted input\n'))
@@ -108,9 +108,9 @@ test('Node branches: touchedFiles includes deletions and both paths of a rename'
   assert.deepEqual((await branch.touchedFiles(before, await branch.head())).sort(), ['new.txt', 'old.txt', 'removed.txt'])
 })
 
-test('Node branches: deleteLocal removes the worktree and the branch, also outside the run directory', async () => {
+test('Node branches: deleteLocal removes the worktree and the branch, also outside the run directory', async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const branches = gitBranches(repo, dir)
   await branches.branch('factory/task-a', 'main')
   const tree = worktreePath(dir, 'factory/task-a')
@@ -120,7 +120,7 @@ test('Node branches: deleteLocal removes the worktree and the branch, also outsi
   assert.equal(await hasBranch(repo, 'factory/task-a'), false)
 
   // A review pass worktree is in runs/<run>-review-<pass>/tree, outside the directory of the branches.
-  const outside = join(runsDir(), 'tree')
+  const outside = join(runsDir(t), 'tree')
   await git(repo, 'worktree', 'add', '-b', 'factory/dev-x-review-1', outside, 'main')
   await branches.deleteLocal('factory/dev-x-review-1')
   assert.ok(!existsSync(outside))
@@ -133,14 +133,14 @@ test('Node branches: deleteLocal removes the worktree and the branch, also outsi
   assert.equal(await hasBranch(repo, 'factory/task-b'), false)
 })
 
-test('Node branches: deleteLocal of an absent branch is not an error', async () => {
+test('Node branches: deleteLocal of an absent branch is not an error', async (t) => {
   const { repo } = developRepo()
-  await gitBranches(repo, runsDir()).deleteLocal('factory/absent')
+  await gitBranches(repo, runsDir(t)).deleteLocal('factory/absent')
 })
 
-test('Node branches: release removes the worktrees of the run and keeps the branches', async () => {
+test('Node branches: release removes the worktrees of the run and keeps the branches', async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const branches = gitBranches(repo, dir)
   const branch = await branches.branch('factory/task-a', 'main')
   await branch.tree.write('/src/sub.ts', new TextEncoder().encode('export const sub = 1\n'))
@@ -149,7 +149,7 @@ test('Node branches: release removes the worktrees of the run and keeps the bran
   const view = join(dir, `view-${head.slice(0, 12)}`)
   await branches.view(head)
   assert.ok(existsSync(view))
-  const outside = join(runsDir(), 'tree')
+  const outside = join(runsDir(t), 'tree')
   await git(repo, 'worktree', 'add', '-b', 'factory/other', outside, 'main')
 
   await branches.release()
@@ -161,9 +161,9 @@ test('Node branches: release removes the worktrees of the run and keeps the bran
   assert.equal(await (await branches.branch('factory/task-a', 'main')).head(), head)
 })
 
-test('Node repo: release keeps the fix branch, a resumed run recreates the worktree, and deleteBranch removes it everywhere', async () => {
+test('Node repo: release keeps the fix branch, a resumed run recreates the worktree, and deleteBranch removes it everywhere', async (t) => {
   const { repo, origin } = developRepo()
-  const tree = join(runsDir(), 'tree')
+  const tree = join(runsDir(t), 'tree')
   const source = { repo, base: 'main', head: 'main' }
   const run = gitRepo(source, tree, 'factory/pr-7-x')
   const frozen = await run.freeze()

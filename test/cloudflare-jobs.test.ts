@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { mockServices } from './support/mock-services.ts'
 import { notebook, pageText, researchConfig, researchScript } from './support/research.ts'
+import { tempDir } from './support/temp.ts'
 import { sendWebhook, startWorker, until } from './support/wrangler.ts'
 
 const secret = 'webhook-secret'
@@ -16,7 +16,7 @@ const program = { title: 'Quiet dwarf galaxies', body: 'Find quiet dwarf galaxie
 type Status = { runs: { run: string; state: string; note: string }[] }
 
 // known waits for this file, so that it runs for longer than the alarm budget of 2 s, and across the restart.
-const gate = join(mkdtempSync(join(tmpdir(), 'factory-gate-')), 'open')
+const gate = join(tempDir({ after }, 'factory-gate-'), 'open')
 const known = `while ! test -e '${gate}'; do sleep 0.2; done; ${researchConfig.commands.known}`
 
 let mock: Awaited<ReturnType<typeof mockServices>>

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { dirDataStore } from '../src/node/data-dir.ts'
+import { tempDir } from './support/temp.ts'
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const bytes = (text: string) => new TextEncoder().encode(text)
 
-test('directory data store: put gives the SHA-256, and the same bytes give one file', async () => {
-  const dir = join(mkdtempSync(join(tmpdir(), 'data-dir-')), 'data')
+test('directory data store: put gives the SHA-256, and the same bytes give one file', async (t) => {
+  const dir = join(tempDir(t, 'data-dir-'), 'data')
   const store = dirDataStore(dir)
   const id = await store.put(bytes('light curve'))
   assert.equal(id, sha256(bytes('light curve')))
@@ -21,8 +21,8 @@ test('directory data store: put gives the SHA-256, and the same bytes give one f
   assert.deepEqual(await store.get(sha256(new Uint8Array())), new Uint8Array())
 })
 
-test('directory data store: get gives null for an unknown or malformed ID, and never reads outside the directory', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'data-dir-'))
+test('directory data store: get gives null for an unknown or malformed ID, and never reads outside the directory', async (t) => {
+  const root = tempDir(t, 'data-dir-')
   writeFileSync(join(root, 'secret'), 'outside')
   const store = dirDataStore(join(root, 'data'))
   assert.equal(await store.get('a'.repeat(64)), null)

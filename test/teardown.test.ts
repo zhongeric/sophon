@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { connect } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { mockServices } from './support/mock-services.ts'
+import { tempDir } from './support/temp.ts'
 import { groupAlive, stopGroup } from './support/wrangler.ts'
 
 /** The error code of a connection to the port, or 'connected'. */
@@ -33,8 +32,8 @@ test('stopGroup ends a process group that ignores SIGTERM, and resolves after th
   await stopGroup(child, 300)
 })
 
-test('mock close resolves while a client holds an open keep-alive connection, and then the port refuses connections', { timeout: 20_000 }, async () => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-teardown-'))
+test('mock close resolves while a client holds an open keep-alive connection, and then the port refuses connections', { timeout: 20_000 }, async (t) => {
+  const repo = tempDir(t, 'factory-teardown-')
   const mock = await mockServices(repo, {
     botLogin: 'factory-bot',
     name: 'app',

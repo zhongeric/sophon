@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
@@ -11,13 +10,14 @@ import { systemClock } from '../src/core/clock.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 /**
  * A machine whose jobs the test controls: a job runs until the test sets its state, and each start and kill is in
  * `events`. A start also keeps the ledger record of the job at that time. Other commands run in a local directory.
  */
-function fakeBox(ledger: Ledger) {
-  const root = mkdtempSync(join(tmpdir(), 'factory-jobs-'))
+function fakeBox(t: TempOwner, ledger: Ledger) {
+  const root = tempDir(t, 'factory-jobs-')
   const states = new Map<string, JobState>()
   const events: string[] = []
   const recorded: (JobRecord | undefined)[] = []
@@ -68,9 +68,9 @@ const pauseOptions = (deadline: number) => ({ cwd: 'clean/1', deadline, env: {},
 const pauses = (error: unknown) => error instanceof PausedError && error.message === 'waiting for the job `bash -c make` in clean/1'
 const open = (ledger: Ledger) => ledger.get<string[]>('jobs:open')
 
-test('a pause job is in the ledger before it starts, and a later call gives its stored result without a new run', async () => {
+test('a pause job is in the ledger before it starts, and a later call gives its stored result without a new run', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const { options, time } = clock()
   time.after = () => {
     if (time.sleeps === 3) fake.states.set([...fake.states.keys()][0]!, { result: done, state: 'done' })
@@ -86,9 +86,9 @@ test('a pause job is in the ledger before it starts, and a later call gives its 
   assert.deepEqual(fake.events, ['start clean/1 bash -c make'])
 })
 
-test('a pause job throws a PausedError at the deadline, and a replay with a new runner polls it and does not start it again', async () => {
+test('a pause job throws a PausedError at the deadline, and a replay with a new runner polls it and does not start it again', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const first = clock()
   await assert.rejects(jobRunner(fake.box, ledger, first.options).pause('clean/1:make', make, pauseOptions(10_000)), pauses)
   assert.equal(first.time.now, 10_000)
@@ -104,9 +104,9 @@ test('a pause job throws a PausedError at the deadline, and a replay with a new 
   assert.deepEqual(open(ledger), [])
 })
 
-test('a recorded pause job that the machine does not have starts again after a kill', async () => {
+test('a recorded pause job that the machine does not have starts again after a kill', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   await assert.rejects(jobRunner(fake.box, ledger, clock().options).pause('clean/1:make', make, pauseOptions(0)), pauses)
   const [old] = open(ledger) ?? []
   // A new machine, for example: the job is gone.
@@ -118,9 +118,9 @@ test('a recorded pause job that the machine does not have starts again after a k
   assert.equal(ledger.get<JobRecord>(`job:${old}`)?.state, 'killed')
 })
 
-test('a lost pause job stops after three starts across copies until an administrator error resume resets its budget', async () => {
+test('a lost pause job stops after three starts across copies until an administrator error resume resets its budget', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const call = (copy: number) => jobRunner(fake.box, ledger, clock().options).pause(`clean/1@${copy}:make`, make, pauseOptions(0))
   for (const copy of [1, 1, 2]) {
     await assert.rejects(call(copy), pauses)
@@ -142,9 +142,9 @@ test('a lost pause job stops after three starts across copies until an administr
   assert.deepEqual(open(ledger), [])
 })
 
-test('a wait job polls until its end, and the next call kills the wait jobs of earlier calls only', async () => {
+test('a wait job polls until its end, and the next call kills the wait jobs of earlier calls only', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const quick = clock()
   quick.time.after = () => fake.states.set(open(ledger)![0]!, { result: done, state: 'done' })
   assert.deepEqual(await jobRunner(fake.box, ledger, quick.options).wait(make, { cwd: 'work/x', env: {}, timeoutMs: 60_000 }), done)
@@ -169,18 +169,18 @@ test('a wait job polls until its end, and the next call kills the wait jobs of e
   assert.deepEqual(fake.events.slice(-2), [`kill ${step}`, `kill ${own}`])
 })
 
-test('a wait job that the machine does not have fails the call', async () => {
+test('a wait job that the machine does not have fails the call', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const lost = clock()
   lost.time.after = () => fake.states.clear()
   await assert.rejects(jobRunner(fake.box, ledger, lost.options).wait(make, { cwd: 'work/x', env: {}, timeoutMs: 60_000 }), /the job `bash -c make` in work\/x is not in the machine/)
   assert.deepEqual(open(ledger), [])
 })
 
-test('a clean box keeps its directory when the ledger and the marker agree, and copies the tree again without the marker', async () => {
+test('a clean box keeps its directory when the ledger and the marker agree, and copies the tree again without the marker', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const tree = MemoryFileSystem.create({ files: { '/a.txt': 'a' } })
   const lines: string[] = []
   const dir = join(fake.root, 'clean/1')
@@ -222,9 +222,9 @@ test('a clean box keeps its directory when the ledger and the marker agree, and 
   assert.match(lines.at(-1) ?? '', /^sync clean\/1: full, 1 files sent in \d+ ms$/)
 })
 
-test('a clean box gives the end time of its last job, also after a pause', async () => {
+test('a clean box gives the end time of its last job, also after a pause', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const tree = MemoryFileSystem.create({ files: { '/a.txt': 'a' } })
   const open = (deadline: number) => {
     const runner = jobRunner(fake.box, ledger, clock().options)
@@ -240,9 +240,9 @@ test('a clean box gives the end time of its last job, also after a pause', async
   assert.equal(second.endedAt(), 5_000)
 })
 
-test('a wait job ends by the deadline of the runner, and no job starts with less than a second left', async () => {
+test('a wait job ends by the deadline of the runner, and no job starts with less than a second left', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const timeouts: number[] = []
   const box: Box = {
     ...fake.box,
@@ -268,9 +268,9 @@ test('a wait job ends by the deadline of the runner, and no job starts with less
   assert.deepEqual(timeouts, [30_000, 600_000])
 })
 
-test('an injected uuid gives the call ID and the job IDs, and the default gives random UUIDs', async () => {
+test('an injected uuid gives the call ID and the job IDs, and the default gives random UUIDs', async (t) => {
   const ledger = memoryLedger()
-  const fake = fakeBox(ledger)
+  const fake = fakeBox(t, ledger)
   const { options, time } = clock()
   time.after = () => {
     for (const id of fake.states.keys()) fake.states.set(id, { result: done, state: 'done' })

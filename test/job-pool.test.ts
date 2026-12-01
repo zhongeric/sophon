@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
@@ -10,10 +9,11 @@ import type { DataStore } from '../src/core/platform.ts'
 import { nodeJobPool } from '../src/node/job-pool.ts'
 import { localMachine } from '../src/node/machine.ts'
 import { memoryData } from './support/research.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 /** A repository with one commit, whose setup appends to an ignored log, so that a test can count the setups. */
-function repository() {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-pool-'))
+function repository(t: TempOwner) {
+  const repo = tempDir(t, 'factory-pool-')
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
   run('init', '-q', '-b', 'main')
   writeFileSync(join(repo, 'README.md'), 'readme\n')
@@ -32,15 +32,15 @@ const poolOf = (repo: string, base: string, store: DataStore, size = 1, more: { 
 }
 
 /** A log outside the slots that a command appends to, so that a test can count the runs of the command. */
-function counter() {
-  const log = join(mkdtempSync(join(tmpdir(), 'factory-count-')), 'runs.log')
+function counter(t: TempOwner) {
+  const log = join(tempDir(t, 'factory-count-'), 'runs.log')
   return { log, runs: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0) }
 }
 
 const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null)
 
-test('a job runs its commands on the base with its overlays, and the next job gets a clean base with the setup kept', async () => {
-  const { repo, base } = repository()
+test('a job runs its commands on the base with its overlays, and the next job gets a clean base with the setup kept', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
   const entry = async (text: string, mode = 0o644) => {
     const bytes = new TextEncoder().encode(text)
@@ -58,8 +58,8 @@ test('a job runs its commands on the base with its overlays, and the next job ge
   assert.equal(second?.output, 'readme\n1\n')
 })
 
-test('jobs share the slots of the pool, and a later layer wins over an earlier one', async () => {
-  const { repo, base } = repository()
+test('jobs share the slots of the pool, and a later layer wins over an earlier one', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
   const blob = async (text: string) => ({ blob: await store.put(new TextEncoder().encode(text)), mode: 0o644, size: text.length })
   const pool = poolOf(repo, base, store, 2)
@@ -75,8 +75,8 @@ test('jobs share the slots of the pool, and a later layer wins over an earlier o
   )
 })
 
-test('a transform gives the changes of its command to the listed files as an overlay, and refuses a symlink', async () => {
-  const { repo, base } = repository()
+test('a transform gives the changes of its command to the listed files as an overlay, and refuses a symlink', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
   const layer: Overlay = { 'a.txt': { blob: await store.put(new TextEncoder().encode('a\n')), mode: 0o644, size: 2 } }
   const pool = poolOf(repo, base, store, 1)
@@ -100,11 +100,11 @@ test('a transform gives the changes of its command to the listed files as an ove
   assert.deepEqual(linked.overlay, {})
 })
 
-test('a kept key runs no command, also in a new pool on the same directory, and the image is in the key', async () => {
-  const { repo, base } = repository()
+test('a kept key runs no command, also in a new pool on the same directory, and the image is in the key', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
   const blob = async (text: string) => ({ blob: await store.put(new TextEncoder().encode(text)), mode: 0o644, size: text.length })
-  const { log, runs } = counter()
+  const { log, runs } = counter(t)
   const command = `echo ran >> ${log} && cat name.txt`
   const pool = poolOf(repo, base, store)
 
@@ -133,9 +133,9 @@ test('a kept key runs no command, also in a new pool on the same directory, and 
   assert.equal(runs(), 3)
 })
 
-test('two calls with the same key at the same time share one run', async () => {
-  const { repo, base } = repository()
-  const { log, runs } = counter()
+test('two calls with the same key at the same time share one run', async (t) => {
+  const { repo, base } = repository(t)
+  const { log, runs } = counter(t)
   const pool = poolOf(repo, base, memoryData(), 2)
   const command = `sleep 0.3 && echo ran >> ${log} && echo done`
   const results = await Promise.all([1, 2].map(() => pool.run([], [{ name: 'slow', command }])))
@@ -149,11 +149,11 @@ test('two calls with the same key at the same time share one run', async () => {
   assert.equal(runs(), 1)
 })
 
-test('a failed key runs again only when the caller asks, at most one time in a run, and a pass after a failure is flaky', async () => {
-  const { repo, base } = repository()
+test('a failed key runs again only when the caller asks, at most one time in a run, and a pass after a failure is flaky', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
   const pool = poolOf(repo, base, store)
-  const flaky = counter()
+  const flaky = counter(t)
   // Fails at its first run, and passes after.
   const commands = [{ name: 'flaky', command: `echo ran >> ${flaky.log} && test $(wc -l < ${flaky.log}) -ge 2` }]
 
@@ -171,7 +171,7 @@ test('a failed key runs again only when the caller asks, at most one time in a r
   assert.deepEqual([after?.status, after?.kept], ['pass', true])
   assert.equal(flaky.runs(), 2)
 
-  const broken = counter()
+  const broken = counter(t)
   const failing = [{ name: 'broken', command: `echo ran >> ${broken.log} && exit 1` }]
   const [twice] = await pool.run([], failing, { retry: true })
   assert.equal(twice?.status, 'fail')
@@ -182,10 +182,10 @@ test('a failed key runs again only when the caller asks, at most one time in a r
   assert.equal(broken.runs(), 2)
 })
 
-test('a transform keeps its result and its overlay by its key, and a run of the same command has another key', async () => {
-  const { repo, base } = repository()
+test('a transform keeps its result and its overlay by its key, and a run of the same command has another key', async (t) => {
+  const { repo, base } = repository(t)
   const store = memoryData()
-  const { log, runs } = counter()
+  const { log, runs } = counter(t)
   const command = `echo ran >> ${log} && echo b >> README.md`
   const pool = poolOf(repo, base, store)
 
@@ -203,9 +203,9 @@ test('a transform keeps its result and its overlay by its key, and a run of the 
   assert.equal(runs(), 2)
 })
 
-test('a failed setup is not kept, and runs again at the next call', async () => {
-  const { repo, base } = repository()
-  const flag = join(mkdtempSync(join(tmpdir(), 'factory-flag-')), 'ready')
+test('a failed setup is not kept, and runs again at the next call', async (t) => {
+  const { repo, base } = repository(t)
+  const flag = join(tempDir(t, 'factory-flag-'), 'ready')
   const pool = poolOf(repo, base, memoryData(), 1, { config: { ...config, setup: `test -e ${flag}` } })
   const [failed] = await pool.run([], [{ name: 'look', command: 'cat README.md' }])
   assert.deepEqual([failed?.name, failed?.status], ['setup', 'fail'])

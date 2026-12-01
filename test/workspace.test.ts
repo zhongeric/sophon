@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -12,10 +12,11 @@ import { fileLedger } from '../src/node/ledger.ts'
 import { sqliteStore } from '../src/node/platform.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
 import { credentials, module } from './support/fixture.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-function tree() {
-  const root = mkdtempSync(join(tmpdir(), 'factory-ws-'))
-  const outside = mkdtempSync(join(tmpdir(), 'factory-outside-'))
+function tree(t: TempOwner) {
+  const root = tempDir(t, 'factory-ws-')
+  const outside = tempDir(t, 'factory-outside-')
   mkdirSync(join(root, 'src'))
   mkdirSync(join(root, '.git'))
   writeFileSync(join(root, 'src/a.ts'), 'export const a = 1\n')
@@ -27,8 +28,8 @@ function tree() {
 const signal = new AbortController().signal
 const run = (workspace: Awaited<ReturnType<typeof createWorkspace>>, command: string) => workspace.run({ command, cwd: '/repo', timeout_ms: 5_000 }, signal)
 
-test('a read-only workspace reads, searches, and refuses every write', async () => {
-  const root = tree()
+test('a read-only workspace reads, searches, and refuses every write', async (t) => {
+  const root = tree(t)
   const workspace = await createWorkspace({ repo: readOnly(diskFileSystem(root)), review: { '/diff.patch': 'DIFF' } })
   assert.equal(await workspace.read('/repo/src/a.ts'), 'export const a = 1\n')
   assert.equal((await run(workspace, 'rg -n "const a" src')).stdout, 'src/a.ts:1:export const a = 1\n')
@@ -39,8 +40,8 @@ test('a read-only workspace reads, searches, and refuses every write', async () 
   assert.equal(readFileSync(join(root, 'src/a.ts'), 'utf8'), 'export const a = 1\n')
 })
 
-test('paths cannot leave the tree through symlinks, and .git is hidden', async () => {
-  const root = tree()
+test('paths cannot leave the tree through symlinks, and .git is hidden', async (t) => {
+  const root = tree(t)
   const workspace = await createWorkspace({ repo: diskFileSystem(root), review: {} })
   assert.equal(await workspace.read('/repo/escape/secret'), null)
   assert.doesNotMatch((await run(workspace, 'ls -a')).stdout, /\.git/)
@@ -48,8 +49,8 @@ test('paths cannot leave the tree through symlinks, and .git is hidden', async (
   assert.equal(readFileSync(join(root, 'escape/secret'), 'utf8'), 'key')
 })
 
-test('disk lstat reads the final link but refuses hidden paths and parents outside the tree', async () => {
-  const root = tree()
+test('disk lstat reads the final link but refuses hidden paths and parents outside the tree', async (t) => {
+  const root = tree(t)
   writeFileSync(join(root, '.git/config'), '[core]\n')
   symlinkSync('src', join(root, 'linked'))
   symlinkSync('missing', join(root, 'dangling'))
@@ -68,8 +69,8 @@ test('disk lstat reads the final link but refuses hidden paths and parents outsi
   await assert.rejects(fs.read('/gitlink/config'), (error: unknown) => (error as { code?: string }).code === 'ENOENT')
 })
 
-test('writes never go through symlinks, so links cannot reach protected paths, .git, or outside the tree', async () => {
-  const root = tree()
+test('writes never go through symlinks, so links cannot reach protected paths, .git, or outside the tree', async (t) => {
+  const root = tree(t)
   writeFileSync(join(root, '.git/config'), '[core]\n')
   writeFileSync(join(root, 'package.json'), '{}')
   symlinkSync('package.json', join(root, 'alias'))
@@ -84,8 +85,8 @@ test('writes never go through symlinks, so links cannot reach protected paths, .
   assert.equal(readFileSync(join(root, '.git/config'), 'utf8'), '[core]\n')
 })
 
-test('a writable workspace writes new files and refuses protected paths', async () => {
-  const root = tree()
+test('a writable workspace writes new files and refuses protected paths', async (t) => {
+  const root = tree(t)
   const workspace = await createWorkspace({ repo: diskFileSystem(root, (path) => path === '/package.json'), review: {} })
   await workspace.write('/repo/src/deep/b.ts', 'export const b = 2\n')
   assert.equal(readFileSync(join(root, 'src/deep/b.ts'), 'utf8'), 'export const b = 2\n')
@@ -106,9 +107,9 @@ test('the guard keeps the same rails on a virtual file system', async () => {
   assert.equal(new TextDecoder().decode(await fs.read('/package.json')), '{}')
 })
 
-test('an edit record keeps each written, removed and renamed path in the ledger, and no refused change', async () => {
+test('an edit record keeps each written, removed and renamed path in the ledger, and no refused change', async (t) => {
   const fs = MemoryFileSystem.create({ files: { '/src/a.ts': 'a', '/src/b.ts': 'b', '/docs/c.md': 'c', '/package.json': '{}' } })
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+  const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
   const open = () => createWorkspace({ repo: recordEdits(allowFiles(guard(fs), (path) => path !== 'package.json'), ledger, 'edits:patch'), review: {} })
   const workspace = await open()
   await workspace.write('/repo/src/a.ts', 'x')
@@ -122,9 +123,9 @@ test('an edit record keeps each written, removed and renamed path in the ledger,
   assert.deepEqual(ledger.get('edits:patch'), ['src/a.ts', 'src/b.ts', 'docs/c.md', 'docs/d.md'])
 })
 
-test('an edit record keeps each file of a renamed or removed directory, so that the gate finds their tests', async () => {
+test('an edit record keeps each file of a renamed or removed directory, so that the gate finds their tests', async (t) => {
   const fs = MemoryFileSystem.create({ files: { '/src/old/a.ts': 'a', '/src/old/sub/b.ts': 'b', '/lib/c.ts': 'c', '/lib/d.ts': 'd' } })
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+  const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
   const repo = recordEdits(guard(fs), ledger, 'edits:patch')
   await repo.rename('/src/old', '/src/new')
   assert.deepEqual([...(ledger.get<string[]>('edits:patch') ?? [])].sort(), ['src/new/a.ts', 'src/new/sub/b.ts', 'src/old/a.ts', 'src/old/sub/b.ts'])
@@ -137,9 +138,9 @@ test('an edit record keeps each file of a renamed or removed directory, so that 
   )
 })
 
-test('an edit record keeps the first hashes of both directory rename paths, including absent destination children', async () => {
+test('an edit record keeps the first hashes of both directory rename paths, including absent destination children', async (t) => {
   const fs = MemoryFileSystem.create({ files: { '/src/old/a.ts': 'a', '/src/old/sub/b.ts': 'b' } })
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+  const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
   const repo = recordEdits(guard(fs), ledger, 'edits:patch', 'originals:patch')
   const originals = {
     'src/old/a.ts': await fileHash(fs, '/src/old/a.ts'),
@@ -154,7 +155,7 @@ test('an edit record keeps the first hashes of both directory rename paths, incl
   for (const [path, hash] of Object.entries(originals)) assert.equal(await fileHash(fs, `/${path}`), hash)
 })
 
-test('an edit record keeps concurrent first hashes without another file read, also after a resume', async () => {
+test('an edit record keeps concurrent first hashes without another file read, also after a resume', async (t) => {
   const fs = MemoryFileSystem.create({ files: { '/src/a.ts': 'a', '/src/b.ts': 'b' } })
   const reads: string[] = []
   const counted = {
@@ -164,7 +165,7 @@ test('an edit record keeps concurrent first hashes without another file read, al
       return fs.read(path)
     },
   }
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+  const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
   const open = () => recordEdits(guard(counted), ledger, 'edits:patch', 'originals:patch')
   const a = await fileHash(fs, '/src/a.ts')
   const b = await fileHash(fs, '/src/b.ts')
@@ -179,7 +180,7 @@ test('an edit record keeps concurrent first hashes without another file read, al
   assert.deepEqual(ledger.get('originals:patch'), { 'src/a.ts': a, 'src/new.ts': null, 'src/b.ts': b })
 })
 
-test('an edit record follows no parent or external symlink, and records nothing for a refused removal', async () => {
+test('an edit record follows no parent or external symlink, and records nothing for a refused removal', async (t) => {
   const fs = MemoryFileSystem.create({ files: { '/src/a.ts': 'a', '/outside/secret': 'secret' } })
   await fs.symlink('..', '/src/parent')
   await fs.symlink('/outside', '/src/external')
@@ -191,7 +192,7 @@ test('an edit record follows no parent or external symlink, and records nothing 
       return fs.read(path)
     },
   }
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+  const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
   const repo = recordEdits(guard(counted), ledger, 'edits:patch', 'originals:patch')
   // As `rm -r` does: each entry first. The guard refuses to remove a link, so the agent cannot remove the directory.
   await repo.remove('/src/a.ts')
@@ -203,8 +204,8 @@ test('an edit record follows no parent or external symlink, and records nothing 
 })
 
 for (const operation of ['rename', 'remove']) {
-  test(`a disk edit record stops at parent and sibling symlinks during directory ${operation}`, async () => {
-    const root = tree()
+  test(`a disk edit record stops at parent and sibling symlinks during directory ${operation}`, async (t) => {
+    const root = tree(t)
     mkdirSync(join(root, 'sibling'))
     writeFileSync(join(root, 'sibling/other.ts'), 'other')
     symlinkSync('..', join(root, 'src/parent'))
@@ -222,7 +223,7 @@ for (const operation of ['rename', 'remove']) {
         return fs.read(path)
       },
     }
-    const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-edits-')), 'state.json'))
+    const ledger = fileLedger(join(tempDir(t, 'factory-edits-'), 'state.json'))
     const repo = recordEdits(counted, ledger, 'edits:patch', 'originals:patch')
     const paths = ['src/a.ts', 'src/parent', 'src/sibling']
     const originals: Record<string, string | null> = {}
@@ -263,8 +264,8 @@ test('a shell with a layout fetch sends curl through that fetch, and a shell wit
   assert.equal(fetched.length, 1)
 })
 
-test('an agent shell with hostFetch sends curl through the egress: it stores the artifact, and refuses a locked URL and an unlisted host', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-ws-egress-'))
+test('an agent shell with hostFetch sends curl through the egress: it stores the artifact, and refuses a locked URL and an unlisted host', async (t) => {
+  const dir = tempDir(t, 'factory-ws-egress-')
   const fetched: string[] = []
   const artifacts = memoryArtifacts()
   const ledger = fileLedger(join(dir, 'state.json'))

@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -14,6 +12,7 @@ import { fileLedger } from '../src/node/ledger.ts'
 import { sqliteStore } from '../src/node/platform.ts'
 import { credentials, module } from './support/fixture.ts'
 import { scriptedDispatch, type Reply, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const spawn = (task: string) =>
   `await tools.spawn_agent({ harness: null, model: null, output_contract: { kind: 'string' }, reasoning_mode: null, role: 'helper', task: '${task}', thinking: null })`
@@ -30,8 +29,8 @@ const tool = (name: string, call: () => Promise<unknown>): HostTools => ({
  * ends: two model calls of 8 input and 4 output tokens. `hold` delays the second call of subagent 1 until the lead calls
  * tools.release, and the lead's tools.dispatched waits for the first call of subagent 1.
  */
-async function lead(limit: SubagentLimit, replies: Reply[], options: { hold?: boolean } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-subagents-'))
+async function lead(t: TempOwner, limit: SubagentLimit, replies: Reply[], options: { hold?: boolean } = {}) {
+  const dir = tempDir(t, 'factory-subagents-')
   const turns: Turn[] = []
   const queue = [...replies]
   const scripted = scriptedDispatch((turn) => {
@@ -83,8 +82,8 @@ async function lead(limit: SubagentLimit, replies: Reply[], options: { hold?: bo
 
 const roomy: SubagentLimit = { concurrent: 5, perTurn: 5, tokens: 1_000 }
 
-test('a spawn under all limits works, and its result reaches the parent', async () => {
-  const { agent, output, counts } = await lead({ concurrent: 1, perTurn: 1, tokens: 24 }, [{ cell: `const a = ${spawn('one')}; ${show('A', 'a')}` }])
+test('a spawn under all limits works, and its result reaches the parent', async (t) => {
+  const { agent, output, counts } = await lead(t, { concurrent: 1, perTurn: 1, tokens: 24 }, [{ cell: `const a = ${spawn('one')}; ${show('A', 'a')}` }])
   try {
     assert.equal((await agent.ask('task', 'Start one subagent.')).status, 'completed')
     assert.match(output(), /A=completed:hi/)
@@ -95,7 +94,7 @@ test('a spawn under all limits works, and its result reaches the parent', async 
   }
 })
 
-test('a spawn while the concurrent limit runs fails and does not count, and a spawn after a subagent ends works', async () => {
+test('a spawn while the concurrent limit runs fails and does not count, and a spawn after a subagent ends works', async (t) => {
   const first = [
     'const a = ' + spawn('one'),
     'await tools.dispatched({})',
@@ -104,7 +103,7 @@ test('a spawn while the concurrent limit runs fails and does not count, and a sp
     'await tools.release({})',
     show('A', 'a'),
   ].join('\n')
-  const { agent, output, counts } = await lead({ ...roomy, concurrent: 1, perTurn: 2 }, [{ cell: first }, { cell: `const c = ${spawn('three')}; ${show('C', 'c')}` }], { hold: true })
+  const { agent, output, counts } = await lead(t, { ...roomy, concurrent: 1, perTurn: 2 }, [{ cell: first }, { cell: `const c = ${spawn('three')}; ${show('C', 'c')}` }], { hold: true })
   try {
     assert.equal((await agent.ask('task', 'Start subagents.')).status, 'completed')
     assert.match(output(), /B=failed:.*subagent limit: 1 of 1 subagents run at the same time/)
@@ -116,9 +115,9 @@ test('a spawn while the concurrent limit runs fails and does not count, and a sp
   }
 })
 
-test('a spawn after the per-turn limit fails, also with fewer running subagents than the concurrent limit', async () => {
+test('a spawn after the per-turn limit fails, also with fewer running subagents than the concurrent limit', async (t) => {
   const cell = [`const a = ${spawn('one')}`, show('A', 'a'), `const b = ${spawn('two')}`, show('B', 'b'), `const c = ${spawn('three')}`, show('C', 'c')].join('\n')
-  const { agent, output, counts } = await lead({ ...roomy, perTurn: 2 }, [{ cell }])
+  const { agent, output, counts } = await lead(t, { ...roomy, perTurn: 2 }, [{ cell }])
   try {
     assert.equal((await agent.ask('task', 'Start subagents.')).status, 'completed')
     assert.match(output(), /A=completed:hi\n+B=completed:hi\n+C=failed:.*subagent limit: this turn started 2 of 2 subagents/)
@@ -128,8 +127,8 @@ test('a spawn after the per-turn limit fails, also with fewer running subagents 
   }
 })
 
-test('a spawn after the subagent tokens reach the token limit fails', async () => {
-  const { agent, output, counts } = await lead({ ...roomy, tokens: 24 }, [
+test('a spawn after the subagent tokens reach the token limit fails', async (t) => {
+  const { agent, output, counts } = await lead(t, { ...roomy, tokens: 24 }, [
     { cell: `const a = ${spawn('one')}; ${show('A', 'a')}` },
     { cell: `const b = ${spawn('two')}; ${show('B', 'b')}` },
   ])
@@ -144,9 +143,9 @@ test('a spawn after the subagent tokens reach the token limit fails', async () =
   }
 })
 
-test('a new root request ID starts its counts at zero', async () => {
+test('a new root request ID starts its counts at zero', async (t) => {
   const one = (name: string) => ({ cell: `const x = ${spawn(name)}; ${show(name, 'x')}` })
-  const { agent, output, counts } = await lead({ ...roomy, perTurn: 1 }, [one('A'), one('B'), { text: 'done' }, one('C')])
+  const { agent, output, counts } = await lead(t, { ...roomy, perTurn: 1 }, [one('A'), one('B'), { text: 'done' }, one('C')])
   try {
     assert.equal((await agent.ask('task', 'Start subagents.')).status, 'completed')
     assert.equal((await agent.ask('nudge', 'Start one more.')).status, 'completed')
@@ -178,8 +177,8 @@ const completion = (id: number): Contracts.LoggedEvent => ({
   event: { source: 'subagent', update: { type: 'completion', id, status: { state: 'completed', output: 'hi' }, revision: 1 } },
 })
 
-test('the counts persist in the ledger, and a replayed spawn or event adds nothing', async () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'factory-subagents-')), 'state.json')
+test('the counts persist in the ledger, and a replayed spawn or event adds nothing', async (t) => {
+  const path = join(tempDir(t, 'factory-subagents-'), 'state.json')
   const sent: (number | undefined)[] = []
   const inner: Contracts.RuntimeOptions['dispatch'] = async (request) => {
     sent.push(request.subagent?.id)
@@ -224,8 +223,8 @@ test('the counts persist in the ledger, and a replayed spawn or event adds nothi
   assert.deepEqual(sent, [undefined, 1, 1, 2])
 })
 
-test('an interruption after a ledger write preserves both token counts and call sequences on resume', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'factory-subagents-')), 'state.json')
+test('an interruption after a ledger write preserves both token counts and call sequences on resume', (t) => {
+  const path = join(tempDir(t, 'factory-subagents-'), 'state.json')
   const ledger = fileLedger(path)
   const interrupted: Ledger = {
     get: ledger.get,
@@ -249,8 +248,8 @@ test('an interruption after a ledger write preserves both token counts and call 
   })
 })
 
-test('a republished model call of an earlier root turn adds nothing to the later turn', () => {
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-subagents-')), 'state.json'))
+test('a republished model call of an earlier root turn adds nothing to the later turn', (t) => {
+  const ledger = fileLedger(join(tempDir(t, 'factory-subagents-'), 'state.json'))
   const limits = subagentLimits(ledger, 'lead', roomy)
   limits.begin('task')
   limits.observe([call('s1', 1), call('s1', 2)])
@@ -260,8 +259,8 @@ test('a republished model call of an earlier root turn adds nothing to the later
   assert.equal(ledger.get<SubagentRecord>(subagentKey('lead'))?.turns.nudge?.tokens ?? 0, 0)
 })
 
-test('the token limit counts inclusive input without adding cached tokens twice', () => {
-  const ledger = fileLedger(join(mkdtempSync(join(tmpdir(), 'factory-subagents-')), 'state.json'))
+test('the token limit counts inclusive input without adding cached tokens twice', (t) => {
+  const ledger = fileLedger(join(tempDir(t, 'factory-subagents-'), 'state.json'))
   const limits = subagentLimits(ledger, 'lead', roomy)
   limits.begin('task')
   limits.observe([

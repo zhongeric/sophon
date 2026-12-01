@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { SweepResult } from '../src/core/research-sweep.ts'
@@ -12,6 +9,7 @@ import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { archive, notebook, prices, researchInput, researchScript, runResearch, sweepConfig } from './support/research.ts'
 import { scriptedDispatch } from './support/scripted-model.ts'
+import { tempDir } from './support/temp.ts'
 
 const config = { checks: { smoke: 'true' }, research: sweepConfig({ targets: 100 }) }
 const answers = { pick: '/answer\nQ1: a' }
@@ -30,10 +28,10 @@ function recorded(started: string[]) {
 
 const sweepOf = (ledger: { get<T>(key: string): T | undefined }) => ledger.get<{ result: SweepResult }>('step:sweep.hyp-001')?.result
 
-test('sweep resume: a sweep of 100 targets stopped in the middle gives the table of an unstopped sweep, and runs each job once', { timeout: 600_000 }, async () => {
+test('sweep resume: a sweep of 100 targets stopped in the middle gives the table of an unstopped sweep, and runs each job once', { timeout: 600_000 }, async (t) => {
   // The unstopped sweep.
   const plain = notebook({ config })
-  const { result: unstopped, deps: unstoppedDeps } = await runResearch(plain.repo, mkdtempSync(join(tmpdir(), 'factory-sweep-runs-')), researchInput(plain.base, 'w1'), {
+  const { result: unstopped, deps: unstoppedDeps } = await runResearch(plain.repo, tempDir(t, 'factory-sweep-runs-'), researchInput(plain.base, 'w1'), {
     channel: memoryChannel(answers).channel,
     dispatch: scriptedDispatch(researchScript(), []),
     scanBoxes: recorded([]),
@@ -45,7 +43,7 @@ test('sweep resume: a sweep of 100 targets stopped in the middle gives the table
 
   // The same sweep, stopped after 50 recorded fetches, then resumed with the same run ID.
   const { repo, base, origin } = notebook({ config })
-  const runsDir = mkdtempSync(join(tmpdir(), 'factory-sweep-runs-'))
+  const runsDir = tempDir(t, 'factory-sweep-runs-')
   const input = researchInput(base, 'w2')
   const { channel } = memoryChannel(answers)
   const pages = archive()

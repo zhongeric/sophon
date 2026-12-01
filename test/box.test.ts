@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
@@ -23,6 +22,7 @@ import { PausedError } from '../src/core/questions.ts'
 import { localContainer } from './support/container.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { mockServices } from './support/mock-services.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 /** Durable Object SQL over node:sqlite. A new store over the same database is a new object after a restart. */
 function fakeSql(): SyncSql {
@@ -83,8 +83,8 @@ function localBox(root: string, commands: string[]): Box {
   }
 }
 
-test('a sync copies the whole tree without .git, then only what changed or went away, and keeps what the setup installed', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-box-'))
+test('a sync copies the whole tree without .git, then only what changed or went away, and keeps what the setup installed', async (t) => {
+  const root = tempDir(t, 'factory-box-')
   const commands: string[] = []
   const box = localBox(root, commands)
   const tree = MemoryFileSystem.create({ files: { '/.git/HEAD': 'ref', '/a.txt': 'a', '/src/b.ts': 'b' } })
@@ -107,8 +107,8 @@ test('a sync copies the whole tree without .git, then only what changed or went 
   )
 })
 
-test('a sync after the container stopped copies all of the tree and runs the setup again', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-container-'))
+test('a sync after the container stopped copies all of the tree and runs the setup again', async (t) => {
+  const root = tempDir(t, 'factory-container-')
   const container = localContainer(root)
   const sql = fakeSql()
   const store = sqlSyncs(sql, 'run-1')
@@ -137,8 +137,8 @@ test('a sync after the container stopped copies all of the tree and runs the set
  * object. When `failTar` is true, each tar command on the machine fails. Thus the test does not depend on the tar
  * of the host.
  */
-function syncFixture() {
-  const root = mkdtempSync(join(tmpdir(), 'factory-sync-'))
+function syncFixture(t: TempOwner) {
+  const root = tempDir(t, 'factory-sync-')
   const commands: string[] = []
   const lines: string[] = []
   const local = localBox(root, commands)
@@ -175,8 +175,8 @@ function syncFixture() {
   return fixture
 }
 
-test('two concurrent syncs of one directory make one full copy and run the setup once', async () => {
-  const fixture = syncFixture()
+test('two concurrent syncs of one directory make one full copy and run the setup once', async (t) => {
+  const fixture = syncFixture(t)
   await Promise.all([fixture.sync(), fixture.sync()])
 
   assert.equal(fixture.commands.filter((command) => command.includes('rm -rf')).length, 1)
@@ -190,8 +190,8 @@ test('two concurrent syncs of one directory make one full copy and run the setup
   assert.equal(fixture.pending.size, 0)
 })
 
-test('a sync after a restart of the object sends only the changes and runs no setup', async () => {
-  const fixture = syncFixture()
+test('a sync after a restart of the object sends only the changes and runs no setup', async (t) => {
+  const fixture = syncFixture(t)
   await fixture.sync()
   assert.equal(fixture.setupRuns(), 1)
 
@@ -216,9 +216,9 @@ test('a sync after a restart of the object sends only the changes and runs no se
   assert.match(fixture.lines.at(-1) ?? '', /^sync work\/x: changes, 0 files sent in \d+ ms$/)
 })
 
-test('a missing or a different marker gives a full copy and the setup', async () => {
+test('a missing or a different marker gives a full copy and the setup', async (t) => {
   for (const change of [(marker: string) => rmSync(marker), (marker: string) => writeFileSync(marker, 'other')]) {
-    const fixture = syncFixture()
+    const fixture = syncFixture(t)
     await fixture.sync()
     writeFileSync(join(fixture.dir, 'stale.txt'), 'stale')
     change(fixture.marker)
@@ -232,8 +232,8 @@ test('a missing or a different marker gives a full copy and the setup', async ()
   }
 })
 
-test('a failed setup leaves no valid state, so the next sync is full and runs the setup again', async () => {
-  const fixture = syncFixture()
+test('a failed setup leaves no valid state, so the next sync is full and runs the setup again', async (t) => {
+  const fixture = syncFixture(t)
   writeFileSync(join(fixture.root, 'fail'), '')
   await assert.rejects(fixture.sync(), (error) => error instanceof SetupError && /the setup command failed/.test(error.message) && error.result.exit_code === 1)
   assert.equal(fixture.store.read('work/x'), null)
@@ -247,8 +247,8 @@ test('a failed setup leaves no valid state, so the next sync is full and runs th
   assert.equal(fixture.setupRuns(), 1)
 })
 
-test('the checker of a review run keeps CI as its checks, and gives a failed setup on the machine as a failed result named setup', async () => {
-  const fixture = syncFixture()
+test('the checker of a review run keeps CI as its checks, and gives a failed setup on the machine as a failed result named setup', async (t) => {
+  const fixture = syncFixture(t)
   writeFileSync(join(fixture.root, 'fail'), '')
   const config = { stack: 'TypeScript', checks: { smoke: 'true' }, tests: { pattern: '\\.test\\.ts$', command: 'node --test {tests}' } }
   const ci: Checker = { checks: async () => [], tests: null }
@@ -269,8 +269,8 @@ test('the checker of a review run keeps CI as its checks, and gives a failed set
   await assert.rejects(checker.tests!(['test/a.test.ts']), /syncing work\/x failed/)
 })
 
-test('the checker of a review run with ci publishes the fixes, then runs ci on the machine as its final checks, not GitHub CI (D15)', async () => {
-  const fixture = syncFixture()
+test('the checker of a review run with ci publishes the fixes, then runs ci on the machine as its final checks, not GitHub CI (D15)', async (t) => {
+  const fixture = syncFixture(t)
   const config = { stack: 'TypeScript', checks: { smoke: 'true' }, ci: { build: 'cat a.txt' } }
   const ci: Checker = { checks: async () => assert.fail('a review run with ci reads no GitHub CI'), tests: null }
   const published: number[] = []
@@ -289,7 +289,7 @@ test('the checker of a review run with ci publishes the fixes, then runs ci on t
   assert.deepEqual(published, [0])
 
   // A failed setup on the machine gives a failed result named setup.
-  const broken = syncFixture()
+  const broken = syncFixture(t)
   writeFileSync(join(broken.root, 'fail'), '')
   const brokenMachine = commandChecker({ committedFiles: async () => [], tree: broken.tree }, config, boxMachine(broken.box, 'work/x', broken.sync))
   const brokenChecker = reviewChecker(ci, brokenMachine, async () => 'sha')
@@ -298,8 +298,8 @@ test('the checker of a review run with ci publishes the fixes, then runs ci on t
   assert.deepEqual(await brokenChecker.ci!(['a.txt']), [failed])
 })
 
-test('a sync with changes removes the marker before its first write, so a failed copy leaves no valid state', async () => {
-  const fixture = syncFixture()
+test('a sync with changes removes the marker before its first write, so a failed copy leaves no valid state', async (t) => {
+  const fixture = syncFixture(t)
   await fixture.sync()
   assert.equal(existsSync(fixture.marker), true)
   fixture.failTar = true
@@ -311,16 +311,16 @@ test('a sync with changes removes the marker before its first write, so a failed
   assert.equal(existsSync(fixture.marker), false)
 })
 
-test('the marker is beside the directory and holds the stored sync ID', async () => {
-  const fixture = syncFixture()
+test('the marker is beside the directory and holds the stored sync ID', async (t) => {
+  const fixture = syncFixture(t)
   await fixture.sync()
   assert.equal(readFileSync(fixture.marker, 'utf8'), fixture.store.read('work/x')?.sync)
   assert.deepEqual(readdirSync(fixture.dir).sort(), ['a.txt', 'setup.log', 'src'])
   assert.deepEqual([...(fixture.store.read('work/x')?.files.keys() ?? [])].sort(), ['a.txt', 'src/b.ts'])
 })
 
-test('an injected clock gives the sync ID in the marker and the times in the log lines', async () => {
-  const fixture = syncFixture()
+test('an injected clock gives the sync ID in the marker and the times in the log lines', async (t) => {
+  const fixture = syncFixture(t)
   let time = 0
   const clock: Clock = { ...systemClock, now: () => (time += 10), uuid: () => 'sync-1' }
   await syncWithSetup(fixture.box, fixture.store, fixture.pending, fixture.tree, 'work/x', { command: 'true', timeoutMs: 60_000 }, (line) => fixture.lines.push(line), undefined, clock)
@@ -348,8 +348,8 @@ test('the CI checker waits for CI to start until the injected clock passes the t
   assert.equal(result?.output, `no CI ran on ${sha} in 2 minutes. Run CI on pushes to factory/** branches.`)
 })
 
-test('exit code 137 before the time limit is a kill, not a timeout', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-container-'))
+test('exit code 137 before the time limit is a kill, not a timeout', async (t) => {
+  const root = tempDir(t, 'factory-container-')
   const killed = await containerBox(localContainer(root, 137), { inactivityMs: 60_000, onStart: () => {} }).exec(['true'], { cwd: '', env: {}, timeoutMs: 60_000 })
   assert.equal(killed.exit_code, 137)
   assert.match(killed.output, /killed before its time limit/)
@@ -358,8 +358,8 @@ test('exit code 137 before the time limit is a kill, not a timeout', async () =>
   assert.match(timedOut.output, /killed after 60000 ms/)
 })
 
-test('a clean box copies only the tree, runs no setup, and runs its commands in the directory without a sync', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-clean-'))
+test('a clean box copies only the tree, runs no setup, and runs its commands in the directory without a sync', async (t) => {
+  const root = tempDir(t, 'factory-clean-')
   const commands: string[] = []
   const lines: string[] = []
   const tree = MemoryFileSystem.create({ files: { '/.git/HEAD': 'ref', '/a.txt': 'a', '/src/b.ts': 'b' } })
@@ -375,8 +375,8 @@ test('a clean box copies only the tree, runs no setup, and runs its commands in 
   assert.deepEqual(commands, ['bash -c cat a.txt && pwd -P'])
 })
 
-test('a clean box writes the extra files into its directory after the tree', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-clean-'))
+test('a clean box writes the extra files into its directory after the tree', async (t) => {
+  const root = tempDir(t, 'factory-clean-')
   const tree = MemoryFileSystem.create({ files: { '/a.txt': 'a' } })
   const files = [
     { data: new TextEncoder().encode('{"units": []}'), path: '.agent-factory/units/units.json' },
@@ -390,8 +390,8 @@ test('a clean box writes the extra files into its directory after the tree', asy
   assert.equal(readFileSync(join(dir, '.agent-factory/units/u1/out/x.json'), 'utf8'), 'out')
 })
 
-test('a clean box reads the exact bytes of a file, and refuses a path outside its directory or a missing file', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-clean-'))
+test('a clean box reads the exact bytes of a file, and refuses a path outside its directory or a missing file', async (t) => {
+  const root = tempDir(t, 'factory-clean-')
   const tree = MemoryFileSystem.create({ files: { '/a.txt': 'a' } })
   const box = await cleanBox(localBox(root, []), tree, 'clean-1', () => {})
   const dir = join(root, 'clean-1')
@@ -436,16 +436,16 @@ async function jobResult(box: Box, id: string): Promise<BoxResult> {
 }
 
 /** A started container box over a local directory, and the directory. */
-async function containerJobs() {
-  const root = mkdtempSync(join(tmpdir(), 'factory-jobs-'))
+async function containerJobs(t: TempOwner) {
+  const root = tempDir(t, 'factory-jobs-')
   const container = localContainer(root)
   const box = containerBox(container, { inactivityMs: 60_000, onStart: () => {} })
   await box.start()
   return { box, container, root }
 }
 
-test('a container job runs detached in its directory, and each poll renews the inactivity timeout', async () => {
-  const { box, container, root } = await containerJobs()
+test('a container job runs detached in its directory, and each poll renews the inactivity timeout', async (t) => {
+  const { box, container, root } = await containerJobs(t)
   mkdirSync(join(root, 'work/x'), { recursive: true })
   await box.startJob('job-1', ['bash', '-c', 'echo out; echo err >&2; pwd -P; exit 3'], { cwd: 'work/x', env: {}, timeoutMs: 60_000 })
   const renewals = container.timeouts.length
@@ -456,8 +456,8 @@ test('a container job runs detached in its directory, and each poll renews the i
   assert.deepEqual(readdirSync(join(root, 'jobs/job-1')).sort(), ['exit', 'limit', 'output', 'pgid', 'started'])
 })
 
-test('a container job keeps the result rules of a command and the last 20,000 characters of its output', async () => {
-  const { box, root } = await containerJobs()
+test('a container job keeps the result rules of a command and the last 20,000 characters of its output', async (t) => {
+  const { box, root } = await containerJobs(t)
   await box.startJob('slow', ['sleep', '5'], { cwd: '', env: {}, timeoutMs: 1_000 })
   await box.startJob('killed', ['bash', '-c', 'kill -9 $$'], { cwd: '', env: {}, timeoutMs: 60_000 })
   await box.startJob('long', ['bash', '-c', 'head -c 100000 /dev/zero | tr "\\0" a; printf end'], { cwd: '', env: {}, timeoutMs: 60_000 })
@@ -477,8 +477,8 @@ test('a container job keeps the result rules of a command and the last 20,000 ch
   assert.deepEqual(await box.pollJob('late'), { result: { exit_code: null, output: 'partial\n[host] killed after 1000 ms', ended_at: 6000 }, state: 'done' })
 })
 
-test('a kill stops the process group of a container job with its child, and the job is then missing', async () => {
-  const { box, root } = await containerJobs()
+test('a kill stops the process group of a container job with its child, and the job is then missing', async (t) => {
+  const { box, root } = await containerJobs(t)
   assert.deepEqual(await box.pollJob('none'), { state: 'missing' })
   await box.killJob('none')
 
@@ -505,8 +505,8 @@ test('a kill stops the process group of a container job with its child, and the 
   await assert.rejects(box.killJob('..'), /the job ID "\.\." is not a valid file name/)
 })
 
-test('a branch machine and its setup run their commands as wait-mode jobs', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-box-'))
+test('a branch machine and its setup run their commands as wait-mode jobs', async (t) => {
+  const root = tempDir(t, 'factory-box-')
   const commands: string[] = []
   const box = localBox(root, commands)
   const ledger = memoryLedger()
@@ -525,8 +525,8 @@ test('a branch machine and its setup run their commands as wait-mode jobs', asyn
   assert.deepEqual(ledger.get('jobs:open'), [])
 })
 
-test('the test machine runs jobs over HTTP with the same result rules, and kills a job by its process group', async () => {
-  const mock = await mockServices(mkdtempSync(join(tmpdir(), 'factory-repo-')), {
+test('the test machine runs jobs over HTTP with the same result rules, and kills a job by its process group', async (t) => {
+  const mock = await mockServices(tempDir(t, 'factory-repo-'), {
     botLogin: 'factory-bot',
     name: 'app',
     owner: 'acme',
