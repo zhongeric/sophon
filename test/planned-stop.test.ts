@@ -6,20 +6,16 @@ import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
 import { runTurn, submitOnce, type AgentHost, type AgentSpec } from '../src/core/agent.ts'
-import { step, type Ledger } from '../src/core/ledger.ts'
+import { step } from '../src/core/ledger.ts'
 import { alarmLines, callBudget, crashRestartsKey, PlannedStop, plannedStopsKey, settleAll } from '../src/core/planned-stop.ts'
 import { createWorkspace } from '../src/core/workspace.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { sqliteStore } from '../src/node/platform.ts'
 import { credentials, module } from './support/fixture.ts'
+import { memoryLedger } from './support/ledger.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, value) }
-}
 
 const submitNote: Contracts.HostTool = {
   name: 'submit_note',

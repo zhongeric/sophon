@@ -18,16 +18,12 @@ import {
   type Question,
 } from '../src/core/questions.ts'
 import { fileChannel } from '../src/node/channels.ts'
+import { memoryLedger } from './support/ledger.ts'
 
 const questions: Question[] = [
   { id: 'Q1', question: 'Round down or up?', why: 'src/fee.ts', options: ['down', 'up'], recommendation: 'down', level: 'user', rule: 'scope' },
   { id: 'Q2', question: 'Keep the old event?', why: 'src/Vault.sol', options: ['yes', 'no'], recommendation: 'yes', level: 'user', rule: 'decision' },
 ]
-
-const memoryLedger = (entries: Record<string, unknown> = {}): Ledger => {
-  const map = new Map(Object.entries(entries))
-  return { get: <T>(key: string) => map.get(key) as T | undefined, put: (key, value) => void map.set(key, value) }
-}
 
 /** A channel that records each post and each read, and answers with `reply`, or not yet when it is null. */
 const recordingChannel = (reply: string | null = '/answer recommended') => {
