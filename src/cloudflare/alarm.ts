@@ -1,3 +1,4 @@
+import { errorMessage } from '../core/errors.ts'
 import type { Ledger } from '../core/ledger.ts'
 import { crashRestartsKey, PlannedStop, plannedStopsKey } from '../core/planned-stop.ts'
 import { PausedError } from '../core/questions.ts'
@@ -67,7 +68,7 @@ export function countRestart(ledger: Ledger): void {
 export type Outcome = { state: 'queued' | 'paused' | 'error'; note: string; next: number | null; attempts: number | null; restart: number | null }
 
 export function afterError(ledger: Ledger, error: unknown, options: { now: number; pauseSeconds: string | undefined }): Outcome {
-  const message = error instanceof Error ? error.message : String(error)
+  const message = errorMessage(error)
   if (error instanceof PlannedStop) {
     // A planned stop is not a failure: attempts and restarts stay, and the next call starts at once.
     ledger.put(plannedStopsKey, (ledger.get<number>(plannedStopsKey) ?? 0) + 1)

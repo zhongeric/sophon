@@ -1,5 +1,6 @@
 import { artifactSizeLimit } from './artifacts.ts'
 import { egressFetch, type Egress, type EgressHost } from './egress.ts'
+import { errorMessage } from './errors.ts'
 
 /** The clock of a rate limiter. Tests give a fake clock. */
 export type LimiterClock = { now(): number; wait(ms: number): Promise<void> }
@@ -62,7 +63,7 @@ export function sweepEgressHandler(options: SweepEgressOptions): (request: Reque
     try {
       response = await send(target, { method: request.method, headers: request.headers, body })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       // egressFetch names secrets, never their values, so a refusal message is safe to give.
       return message.startsWith('egress refused: ') ? answer(403, message) : answer(502, `egress: the request to ${host} failed`)
     }

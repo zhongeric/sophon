@@ -4,6 +4,7 @@ import type { Machine, RepoConfig } from '../checks.ts'
 import { mergeHypotheses, type Dossier, type NumberedHypothesis, type Objection } from '../claims.ts'
 import type { BuildLog } from '../develop-steps.ts'
 import { checkEgress, type EgressHost } from '../egress.ts'
+import { errorMessage } from '../errors.ts'
 import {
   defaultUnitParallel,
   fetchCollision,
@@ -354,7 +355,7 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   try {
     checkEgress(researchEgress(domain), deps.egress)
   } catch (error) {
-    throw new StopError(error instanceof Error ? error.message : String(error))
+    throw new StopError(errorMessage(error))
   }
   const sweeps = domain.config.sweep !== undefined
   if (fansOut(domain.config) && !deps.scanBoxes) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
@@ -866,7 +867,7 @@ async function keepFiles(
         labels: { hypothesis, command: run.name, round: String(round), path },
       }))
     } catch (error) {
-      return { artifacts, problem: `${run.name} output ${path}: ${error instanceof Error ? error.message : String(error)}` }
+      return { artifacts, problem: `${run.name} output ${path}: ${errorMessage(error)}` }
     }
   }
   return { artifacts, problem: null }
@@ -886,7 +887,7 @@ async function postNotice(deps: ResearchDeps, runId: string, notice: string): Pr
   try {
     await deps.channel.notice?.(runId, notice)
   } catch (error) {
-    deps.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
+    deps.log(`budget notice failed: ${errorMessage(error)}`)
   }
 }
 

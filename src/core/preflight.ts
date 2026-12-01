@@ -1,3 +1,4 @@
+import { errorMessage } from './errors.ts'
 import { MissingCredentialError, type Credential, type Provider } from './providers.ts'
 import type { ModelChoice } from './roles.ts'
 
@@ -71,7 +72,7 @@ export async function probeProvider(
     }
     text = await response.text()
   } catch (error) {
-    return { failed: null, transient: `the ${provider} probe of ${model} failed: ${error instanceof Error ? error.message : String(error)}` }
+    return { failed: null, transient: `the ${provider} probe of ${model} failed: ${errorMessage(error)}` }
   }
   const excerpt = text.replace(/\s+/g, ' ').trim().slice(0, 200)
   const failed = (problem: string) => ({

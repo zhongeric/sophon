@@ -1,6 +1,7 @@
 import type { FileSystem } from 'nanocode-ts/bash'
 import { artifactId } from './artifacts.ts'
 import { commandOptions, type RepoConfig } from './checks.ts'
+import { errorMessage } from './errors.ts'
 import { step, type Ledger } from './ledger.ts'
 import { PlannedStop } from './planned-stop.ts'
 import type { Artifacts, DataStore } from './platform.ts'
@@ -577,4 +578,4 @@ async function stop(runner: Runner, job: Job, slot: string, reason: string): Pro
   return (await kill(runner, job, slot)) ? { reason } : { reason, alive: true }
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const message = (error: unknown) => errorMessage(error)

@@ -1,4 +1,5 @@
 import { artifactId, artifactSizeLimit } from './artifacts.ts'
+import { errorMessage } from './errors.ts'
 import type { Ledger } from './ledger.ts'
 import type { Artifacts, DataStore } from './platform.ts'
 import { hostSecrets } from './secrets.ts'
@@ -263,7 +264,7 @@ export function egressFetch(agent: string, egress: Egress, host: EgressHost, log
       try {
         request = new Request(input, init)
       } catch (error) {
-        throw refused(`the request is not valid: ${error instanceof Error ? error.message : String(error)}`)
+        throw refused(`the request is not valid: ${errorMessage(error)}`)
       }
       line = `${agent}: egress ${request.method} ${first.href}`
       let method = request.method
@@ -343,7 +344,7 @@ export function egressFetch(agent: string, egress: Egress, host: EgressHost, log
       log(logText(`${line} ${response.status}${final} artifact ${id} provenance ${provenance}`))
       return new Response(nullBodyStatuses.has(response.status) ? null : bytes, { status: response.status, statusText: response.statusText, headers: answered })
     } catch (error) {
-      log(logText(`${line} ${error instanceof Error ? error.message : String(error)}`))
+      log(logText(`${line} ${errorMessage(error)}`))
       throw error
     }
   }

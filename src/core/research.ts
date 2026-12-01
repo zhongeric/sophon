@@ -1,3 +1,4 @@
+import { errorMessage } from './errors.ts'
 import { hostSecrets } from './secrets.ts'
 import { StopError } from './stop.ts'
 
@@ -252,7 +253,7 @@ function parseHoldout(text: string, egress: string[], fail: Fail): Holdout {
   try {
     value = JSON.parse(text)
   } catch (error) {
-    return fail('the file', `is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
+    return fail('the file', `is not valid JSON: ${errorMessage(error)}`)
   }
   const holdout = object(value, 'the file', ['refuse', 'targets'], fail, (name) => name)
   const refuse = stringList(holdout.refuse, 'refuse', fail).map((prefix, index) => {
