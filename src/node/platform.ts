@@ -25,7 +25,7 @@ import { applyOverlay } from '../core/overlay.ts'
 import { nodeArtifacts } from './artifacts.ts'
 import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
-import { git, gitBranches, gitRepo, gitTree, worktreePath, type GitCommits, type GitSource } from './git.ts'
+import { git, gitBranches, gitRepo, gitTree, removeWorktreesUnder, worktreePath, type GitCommits, type GitSource } from './git.ts'
 import { nodeJobPool } from './job-pool.ts'
 import { fileLedger } from './ledger.ts'
 import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
@@ -271,8 +271,9 @@ export type NodeSwarmOptions = {
 /**
  * The platform of one swarm run on this machine: runs/<id>/ holds the ledger, the journals, the blobs of the overlays,
  * the report, a checkout of the base for agents to read, the checkouts of the job pool, and the branch of the PR.
+ * `release` removes the checkouts of a run that ended, with the files of their setup. The branch and the ledger stay.
  */
-export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & { dir: string }> {
+export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & { dir: string; release(): Promise<void> }> {
   const { input } = options
   const dir = resolve(options.runsDir, input.runId)
   const branchesDir = join(dir, 'branches')
@@ -311,6 +312,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
       await branches.push(work)
       return options.pulls.open({ head: branch, title, body })
     },
+    release: () => removeWorktreesUnder(options.repo, dir),
   }
 }
 

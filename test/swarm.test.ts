@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Ledger } from '../src/core/ledger.ts'
@@ -167,7 +168,12 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   // The log tells the directions, the reports and the summary of the tree.
   for (const line of ['r: started r.1 (build), r.2 (build)', 'r.1: reported done', 'r.2: reported done', 'r: reported done', 'summary: 1 units: 1 running'])
     assert.ok(run.logs.includes(line), run.logs.join('\n'))
-  // The run of a ledger that finished ends again without a model turn.
+  // A run that ended removes its checkouts, and the run of its ledger ends again without a model turn.
+  await run.deps.release()
+  const worktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: run.input.source, encoding: 'utf8' })
+  assert.ok(!worktrees.includes(realpathSync(run.deps.dir)), worktrees)
+  assert.equal(existsSync(join(run.deps.dir, 'slots', 'slot-1')), false)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
   assert.equal(run.turns.length, turns)

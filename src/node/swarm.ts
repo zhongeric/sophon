@@ -98,6 +98,8 @@ async function main(): Promise<number> {
   deps.ledger.put('repo', repo)
   try {
     const result = await swarm(input, deps)
+    // A stopped run can go on with a larger budget, so it keeps its checkouts.
+    if (result.status !== 'stopped') await deps.release()
     console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.pr ? `\n${result.pr.url}` : ''}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
