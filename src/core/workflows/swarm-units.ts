@@ -5,7 +5,7 @@ import { checkTails, failureText, isProtected, quote, type CheckResult, type Rep
 import { systemClock } from '../clock.ts'
 import { errorMessage } from '../errors.ts'
 import type { Ledger } from '../ledger.ts'
-import { overlayDiff, overlayFileSystem, unionOverlays, type JobOptions, type Overlay, type OverlayState } from '../overlay.ts'
+import { overlayDiff, overlayFileSystem, unionOverlays, type JobOptions, type Overlay, type OverlayEntry, type OverlayState } from '../overlay.ts'
 import { inScope } from '../plan.ts'
 import { isStrictPath, staticFindings, type Profile } from '../profiles.ts'
 import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
@@ -77,6 +77,10 @@ export type UnitRecord = {
   delivered: Record<string, number>
   /** A plan unit: the files that it froze at its first start, or null before that start. */
   frozen: string[] | null
+  /** A plan unit: the version of its frozen files. The first start gives version 1, and each `interfaces` call the next. */
+  version?: number
+  /** The root: its blocked reports with questions in a row, with no change of the run between them (section 4.6). */
+  blocked?: number
   /** The changes of the siblings that were done when the unit started. It reads them, for example to fix a union. */
   siblings: Overlay
   /** The done reports that the host refused, and the accepted starts: measurements of section 13. */
@@ -128,6 +132,8 @@ export const overlayState = (ledger: Ledger, id: string): OverlayState => ({
   get: () => ledger.get<Overlay>(`overlay:${id}`) ?? {},
   set: (overlay) => ledger.put(`overlay:${id}`, overlay),
 })
+/** The draft of a plan after its first start: the new content of its frozen files. Only the plan reads it (section 4.6). */
+const draftState = (ledger: Ledger, id: string) => overlayState(ledger, `${id}/draft`)
 
 /** The changes of a unit for its manager: the overlay of a build unit, or the union of a manager at its done report. */
 export const unionOf = (ledger: Ledger, record: UnitRecord): Overlay =>
@@ -144,6 +150,12 @@ export function treeOf(ledger: Ledger): UnitRecord[] {
 
 /** The paths that an overlay writes, for the commands with {files}. Removed paths are not files. */
 export const written = (overlay: Overlay) => Object.keys(overlay).filter((path) => overlay[path] !== null)
+
+/** True when two entries of an overlay give the same path. */
+const sameEntry = (a: OverlayEntry | undefined, b: OverlayEntry | undefined) => (a && b ? a.blob === b.blob && a.mode === b.mode : a === b)
+
+/** The root ends the run when it reports blocked with questions this many times in a row, with no change between them (section 4.6). */
+const blockedLimit = 3
 
 /** A path that an agent gives, relative to the repository root. */
 const repoPath = (path: string) => path.replace(/^\/repo\//, '').replace(/^\/+/, '')
@@ -169,7 +181,7 @@ const startTool: Contracts.HostTool = {
   name: 'start',
   description:
     'Start units as your children. The host checks the rails of each unit, and runs each oracle on the start tree of the unit to compare it with its base value. It refuses the call and lists each problem when one fails. ' +
-    'The first start of a plan unit freezes the files that it wrote: give them in frozen. After it, the plan cannot write. The first start of the root also gives the root oracle.',
+    'The first start of a plan unit freezes the files that it wrote: give them in frozen. After it, the plan writes only these files, in a draft, and gives them a new version with interfaces. The first start of the root also gives the root oracle.',
   parameters: {
     type: 'object',
     properties: {
@@ -219,6 +231,14 @@ const answerTool: Contracts.HostTool = {
     required: ['unit', 'answers'],
     additionalProperties: false,
   },
+}
+
+const interfacesTool: Contracts.HostTool = {
+  name: 'interfaces',
+  description:
+    'Give a new version of the files that you froze. After your first start, your writes to these files go to a draft that only you read. This tool makes the draft the new version for your units. ' +
+    'Each unit that reported done runs its oracle again on it. A failure comes to you as a failed report of that unit. The host refuses the call when the draft changes nothing.',
+  parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Why the frozen files change' } }, required: ['reason'], additionalProperties: false },
 }
 
 const waitTool: Contracts.HostTool = {
@@ -676,7 +696,7 @@ export function unitTree(context: SwarmContext) {
   function unitText(record: UnitRecord): string {
     const { unit } = record
     const parent = record.parent ? get(record.parent) : null
-    const write = { plan: 'you can write before your first start', program: 'your script can change', build: 'you can write' }[unit.kind]
+    const write = { plan: 'you can write before your first start (after it, only your frozen files, with interfaces)', program: 'your script can change', build: 'you can write' }[unit.kind]
     return [
       `# Unit ${unit.id}`,
       '',
@@ -780,7 +800,15 @@ export function unitTree(context: SwarmContext) {
       record.parent === null && report.status === 'blocked'
         ? report.questions.filter((question) => question.level === 'run').map((question) => `The host took the recommendation of ${question.id} ("${question.question}"): ${question.recommendation}`)
         : []
-    put({ ...record, turns, state: 'idle', reports: [...record.reports, report], inbox: [...record.inbox, ...answers] })
+    const blocked = record.parent === null ? { blocked: report.status === 'blocked' && report.questions.length > 0 ? (record.blocked ?? 0) + 1 : 0 } : {}
+    put({ ...record, turns, state: 'idle', reports: [...record.reports, report], inbox: [...record.inbox, ...answers], ...blocked })
+    if (record.parent !== null) settle()
+  }
+
+  /** A change of the run ends a row of blocked reports of the root (section 4.6). */
+  function settle() {
+    const root = unitRecord(ledger, rootId)
+    if (root && (root.blocked ?? 0) > 0) put({ ...root, blocked: 0 })
   }
 
   /** Stops a unit and its subtree. A turn that runs stops at its next step, and its tools refuse each call. */
@@ -918,6 +946,49 @@ export function unitTree(context: SwarmContext) {
   }
 
   /**
+   * Makes the draft of a plan the next version of its frozen files (section 4.6). Each child that reported done runs its
+   * oracle again on the new version, as at its done report. A failure adds a failed report of the child.
+   */
+  async function interfaces(record: UnitRecord, args: { reason?: unknown }) {
+    const { unit, frozen } = record
+    if (frozen === null) throw new Error('call start first. interfaces gives a new version of the files that you froze at your first start')
+    if (typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('reason is empty')
+    const own = overlayState(ledger, unit.id)
+    const current = own.get()
+    const changes = Object.entries(draftState(ledger, unit.id).get()).filter(([path, entry]) => !sameEntry(current[path], entry))
+    if (changes.length === 0) throw new Error(`your draft changes none of the files that you froze: ${frozen.join(', ') || 'none'}. Write their new content in /repo first`)
+    // A removed file that only the plan wrote leaves the overlay.
+    const below = layered(layersOf(record))
+    const next = { ...current }
+    for (const [path, entry] of changes)
+      if (entry === null && !(await below.stat(`/${path}`))) delete next[path]
+      else next[path] = entry
+    own.set(next)
+    draftState(ledger, unit.id).set({})
+    const version = (record.version ?? 1) + 1
+    update(unit.id, (each) => ({ ...each, version }))
+    const files = changes.map(([path]) => path).sort()
+    const reason = args.reason.trim().split('\n')[0]!
+    const done = live(get(unit.id)).filter((child) => child.state === 'idle' && child.reports.at(-1)?.status === 'done')
+    const runs = await Promise.all(
+      done.map(async (child) => {
+        const changed = unionOf(ledger, child)
+        return { child, ...(await runOracle(child.unit.oracle, [...layersOf(child), changed], written(changed), { retry: true })) }
+      }),
+    )
+    for (const { child, passed, results } of runs) {
+      const now = get(child.unit.id)
+      if (passed || now.state !== 'idle' || now.reports.length !== child.reports.length) continue
+      const summary = `the oracle fails on version ${version} of the files that ${unit.id} froze (${reason}).\n${failures(results)}`
+      put({ ...now, reports: [...now.reports, { status: 'failed', summary, questions: [] }] })
+      settle()
+    }
+    kick()
+    const ids = (pass: boolean) => runs.filter((each) => each.passed === pass).map((each) => each.child.unit.id)
+    return { version, files, passed: ids(true), failed: ids(false) }
+  }
+
+  /**
    * The gates of a done report: the union of a manager, the static rules of the profiles on the changes that the unit
    * made itself, and the oracle of the unit. The children passed the static rules at their own done reports.
    */
@@ -1028,8 +1099,12 @@ export function unitTree(context: SwarmContext) {
     if (name === 'cancel') return `cancelled ${String(output.cancelled)}`
     if (name === 'message') return `sent a message to ${String(output.sent)}`
     if (name === 'answer') return `answered ${String(input.unit)}`
+    if (name === 'interfaces') return `interfaces version ${String(output.version)}: ${(output.files as string[]).join(', ')}`
     return null
   }
+
+  /** The tools of the root that change the run, so that they end a row of blocked reports (section 4.6). */
+  const changeTools = new Set(['start', 'message', 'replace', 'cancel', 'answer', 'interfaces'])
 
   function toolsOf(id: string): HostTools {
     const record = get(id)
@@ -1042,6 +1117,7 @@ export function unitTree(context: SwarmContext) {
           serial(async () => {
             try {
               const result = await call(caller(id, info, direction), input as never)
+              if (id === rootId && changeTools.has(definition.name)) settle()
               const line = callLine(definition.name, input as Record<string, unknown>, result)
               if (line) context.host.log(`${id}: ${line}`)
               return result
@@ -1067,6 +1143,7 @@ export function unitTree(context: SwarmContext) {
     return {
       ...(record.unit.kind === 'program' ? tool(runProgramTool, runProgram, false) : {}),
       ...tool(startTool, start),
+      ...(record.unit.kind === 'plan' ? tool(interfacesTool, interfaces) : {}),
       ...tool(messageTool, (current, args: { unit?: unknown; text?: unknown }) => {
         const child = childOf(current, args.unit)
         if (typeof args.text !== 'string' || !args.text.trim()) throw new Error('text is empty')
@@ -1083,7 +1160,9 @@ export function unitTree(context: SwarmContext) {
       }),
       ...tool(answerTool, answer),
       ...tool(waitTool, (current) => {
-        if (!waits(current.unit.id)) throw new Error('none of your units runs or waits for an answer, so no report will come. Start, message or replace a unit, or call report')
+        // A report that this turn did not get, for example a failed report after interfaces, comes in the next turn.
+        if (!waits(current.unit.id) && (nodes.get(current.unit.id)?.pending ?? 0) === 0)
+          throw new Error('none of your units runs or waits for an answer, so no report will come. Start, message or replace a unit, or call report')
         return endTurn(current, { wait: true })
       }),
       ...tool(reportTool, report),
@@ -1108,9 +1187,27 @@ export function unitTree(context: SwarmContext) {
       }
       const view = overlayFileSystem(below, blobs, { get: output, set: () => {} })
       repo = allowFiles(guard(overlayFileSystem(view, blobs, overlayState(ledger, `${unit.id}/script`)), (path) => isProtected(input.config, path)), writable((path) => path.startsWith(`${programDir}/`)))
+    } else if (unit.kind === 'plan') {
+      // After its first start, a plan writes only its frozen files, in its draft on its overlay (section 4.6).
+      const frozen = () => get(unit.id).frozen
+      const own = overlayState(ledger, unit.id)
+      const draft = draftState(ledger, unit.id)
+      const state: OverlayState = {
+        get: () => (frozen() === null ? own.get() : { ...own.get(), ...draft.get() }),
+        set: (overlay) => {
+          if (frozen() === null) return own.set(overlay)
+          const base = own.get()
+          const removed = Object.keys(base).filter((path) => !(path in overlay))
+          draft.set({ ...Object.fromEntries(Object.entries(overlay).filter(([path, entry]) => !sameEntry(base[path], entry))), ...Object.fromEntries(removed.map((path) => [path, null])) })
+        },
+      }
+      const allow = (path: string) => {
+        const files = frozen()
+        return files === null ? unit.scope.includes('') || inScope(path, unit.scope) : files.includes(path)
+      }
+      repo = allowFiles(guard(overlayFileSystem(below, blobs, state), (path) => isProtected(input.config, path)), writable(allow))
     } else {
-      const allow = unit.kind === 'plan' ? (path: string) => get(unit.id).frozen === null && (unit.scope.includes('') || inScope(path, unit.scope)) : (path: string) => inScope(path, unit.scope)
-      repo = allowFiles(guard(overlayFileSystem(below, blobs, overlayState(ledger, unit.id)), (path) => isProtected(input.config, path)), writable(allow))
+      repo = allowFiles(guard(overlayFileSystem(below, blobs, overlayState(ledger, unit.id)), (path) => isProtected(input.config, path)), writable((path) => inScope(path, unit.scope)))
     }
     const review: Record<string, string> =
       record.parent === null ? { '/ask.md': input.ask, '/oracle-commands.txt': oracleCommandList(input.config) } : { '/ask.md': input.ask, '/unit.md': unitText(record), ...(isManager(record) ? { '/oracle-commands.txt': oracleCommandList(input.config) } : {}) }
@@ -1170,11 +1267,17 @@ export function unitTree(context: SwarmContext) {
     }
   }
 
-  /** The root ends with done, failed, or blocked without a question. Blocked with questions waits for the answers. */
+  /**
+   * The root ends with done, failed, or blocked without a question. Blocked with questions waits for the answers, but
+   * the run fails when the root reports it blockedLimit times in a row with no change between them (section 4.6).
+   */
   const rootEnd = (): UnitReport | null => {
     const root = get(rootId)
     const last = root.reports.at(-1)
-    if (root.state !== 'idle' || !last || root.inbox.length > 0) return null
+    if (root.state !== 'idle' || !last) return null
+    if ((root.blocked ?? 0) >= blockedLimit)
+      return { status: 'failed', summary: `the root reported blocked ${blockedLimit} times in a row, and nothing changed between these reports. The last reason: ${last.summary}`, questions: [] }
+    if (root.inbox.length > 0) return null
     return last.status === 'blocked' && last.questions.length > 0 ? null : last
   }
 

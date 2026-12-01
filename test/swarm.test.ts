@@ -649,3 +649,137 @@ test('an oracle failure that names no file fails no shard, and the program passe
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
+
+/** Cell lines that read a file, then write its new content: a plan gives a new version of the files that it froze. */
+const rewrite = (path: string, content: string) => [`await tools.Read({ file_path: '/repo/${path}' })`, `await tools.Write({ file_path: '/repo/${path}', content: ${JSON.stringify(content)} })`]
+/** A cell line that gives a new version of the frozen files, and shows the result with a label. */
+const version = (label: string, reason: string) => `text('${label} ' + JSON.stringify(await tools.interfaces({ reason: ${JSON.stringify(reason)} })) + '\\n')`
+
+test('a root fixes a frozen test with interfaces after a unit reports blocked, and the run ends ready', async (t) => {
+  const files = ['test/sub.test.ts']
+  const start = { frozen: files, oracle: { base: 'fails', commands: ['tests'], files }, units: [unitOf('sub')] }
+  const question = { question: 'Change test/sub.test.ts to expect 2?', why: 'sub(5, 3) is 2.', options: ['Fix the test', 'Keep the test'], recommendation: 'Fix the test', level: 'run' }
+  const run = await runSwarm(t, (view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1']))
+        if (step === 2) await until(isDone(view, ['r.1']))
+        return { text: 'ok' }
+      }
+      if (step === 1) return rootStart(start, { 'test/sub.test.ts': testOf('sub', 'sub(5, 3)', 3, 'sub') })
+      if (step === 2)
+        return {
+          cell: [...rewrite('test/sub.test.ts', tests.sub!), version('V2', 'sub(5, 3) is 2'), call('message', { unit: 'r.1', text: 'I fixed test/sub.test.ts. Report again.' }), call('wait_reports')].join('\n'),
+        }
+      return { cell: done('Adds sub.', 'Add sub') }
+    }
+    if (turn.output !== null) return { text: 'ok' }
+    if (step === 1)
+      return {
+        cell: [...write({ 'src/sub.ts': sources.sub! }), attempt('DONE', 'report', { status: 'done', summary: 'x' }), call('report', { status: 'blocked', summary: 'test/sub.test.ts expects sub(5, 3) to be 3.', questions: [question] })].join('\n'),
+      }
+    return { cell: done('wrote sub') }
+  })
+  ready(run.result)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r.1'), /DONE REFUSED Error: the oracle fails/)
+  assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r'), /V2 .*"version":2/)
+  assert.ok(run.logs.includes('r: interfaces version 2: test/sub.test.ts'), run.logs.join('\n'))
+  assert.match(run.view.record('r.1')!.turns[1]!.prompt, /Message from your manager r: I fixed test\/sub\.test\.ts\. Report again\./)
+  assert.deepEqual(run.view.record('r')!.frozen, files)
+  assert.deepEqual(run.view.record('r.1')!.reports.map((report) => report.status), ['blocked', 'done'])
+  assert.equal(run.show('test/sub.test.ts'), tests.sub)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+})
+
+test('a unit that was done runs its oracle again on a new version, and a failure goes to its manager as a failed report', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(isDone(view, ['r.1', 'r.2']))
+        if (step === 3) await until(() => isDone(view, ['r.2'])() && reported(view, ['r.2'], 3)())
+        return { text: 'ok' }
+      }
+      if (step === 1) return rootStart(plan({ units: [unitOf('sub'), unitOf('mul')] }), frozenFiles())
+      if (step === 2) return { cell: [...rewrite('test/mul.test.ts', testOf('mul', 'mul(2, 3)', 5, 'mul')), version('V2', 'mul(2, 3) is 5'), call('wait_reports')].join('\n') }
+      if (step === 3)
+        return { cell: [...rewrite('test/mul.test.ts', tests.mul!), version('V3', 'mul(2, 3) is 6'), call('message', { unit: 'r.2', text: 'The test of mul is right again. Report again.' }), call('wait_reports')].join('\n') }
+      return { cell: done('Adds sub and mul.', 'Add sub and mul') }
+    }
+    if (id === 'r.2' && step === 2) return turn.output === null ? { cell: done('mul is right') } : { text: 'ok' }
+    return builds(ops)(turn)
+  })
+  ready(run.result)
+  const root = outputs(run.turns, (turn) => idOf(turn) === 'r')
+  assert.match(root, /V2 .*"version":2/)
+  assert.match(root, /V2 .*"passed":\["r\.1"\]/)
+  assert.match(root, /V2 .*"failed":\["r\.2"\]/)
+  assert.match(root, /V3 .*"version":3/)
+  // A pass keeps the report of r.1. r.2 reported failed, so the third version does not run its oracle again.
+  assert.deepEqual(run.view.record('r.1')!.reports.map((report) => report.status), ['done'])
+  assert.deepEqual(run.view.record('r.2')!.reports.map((report) => report.status), ['done', 'failed', 'done'])
+  const prompt = run.view.record('r')!.turns[2]!.prompt
+  assert.match(prompt, /^- r\.2 \(build, claude-opus-5-5, src\/mul\.ts\): failed\. /m)
+  assert.match(prompt, /--- tests \(exit code 1\) ---[^]*6 !== 5/)
+  assert.doesNotMatch(prompt, /- r\.1 /)
+  assert.equal(run.show('test/mul.test.ts'), tests.mul)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+})
+
+test('after its first start, a plan writes only the files that it froze, and a unit cannot write them or call interfaces', async (t) => {
+  const run = await runSwarm(t, (view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r') {
+      if (turn.output !== null) {
+        if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+        return { text: 'ok' }
+      }
+      if (step === 1) return rootStart(plan(), frozenFiles())
+      return {
+        cell: [
+          attempt('EMPTY', 'interfaces', { reason: 'nothing changed' }),
+          attempt('OUTSIDE', 'Write', { file_path: '/repo/src/sub.ts', content: 'x' }),
+          attempt('NEW', 'Write', { file_path: '/repo/test/div.test.ts', content: tests.div! }),
+          done('Adds sub and mul.', 'Add sub and mul'),
+        ].join('\n'),
+      }
+    }
+    if (id === 'r.1' && turn.output === null)
+      return {
+        cell: [
+          "try { await tools.Read({ file_path: '/repo/test/sub.test.ts' }); await tools.Write({ file_path: '/repo/test/sub.test.ts', content: 'x' }); text('UNIT FROZEN ACCEPTED\\n') } catch (error) { text('UNIT FROZEN REFUSED ' + error + '\\n') }",
+          attempt('UNIT INTERFACES', 'interfaces', { reason: 'x' }),
+          ...write({ 'src/sub.ts': sources.sub! }),
+          done('wrote sub'),
+        ].join('\n'),
+      }
+    return builds(ops)(turn)
+  })
+  ready(run.result)
+  const root = outputs(run.turns, (turn) => idOf(turn) === 'r')
+  assert.match(root, /EMPTY REFUSED/)
+  assert.match(root, /OUTSIDE REFUSED .*(EACCES|permission denied)/i)
+  assert.match(root, /NEW REFUSED .*(EACCES|permission denied)/i)
+  const unit = outputs(run.turns, (turn) => idOf(turn) === 'r.1')
+  assert.match(unit, /UNIT FROZEN REFUSED .*(EACCES|permission denied)/i)
+  assert.match(unit, /UNIT INTERFACES REFUSED .*not available/)
+  assert.deepEqual(run.view.record('r')!.frozen, ['test/sub.test.ts', 'test/mul.test.ts'])
+  assert.equal(run.show('src/sub.ts'), sources.sub)
+  assert.equal(run.show('test/sub.test.ts'), tests.sub)
+  assert.throws(() => run.show('test/div.test.ts'))
+})
+
+test('a root that reports blocked three times in a row with no change ends the run as failed', async (t) => {
+  const run = await runSwarm(t, () => (turn) =>
+    turn.output === null ? { cell: call('report', { status: 'blocked', summary: 'I need an answer.', questions: [runQuestion] }) } : { text: 'ok' },
+  )
+  assert.ok(!(run.result instanceof Error), String(run.result))
+  assert.equal(run.result.status, 'failed')
+  assert.match(run.result.report, /blocked 3 times in a row/)
+  assert.equal(run.view.record('r')!.turns.length, 3)
+  assert.equal(run.pulls.state.opened.length, 0)
+})
