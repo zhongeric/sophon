@@ -8,13 +8,24 @@ import { join } from 'node:path'
 const startupMs = 90_000
 const graceMs = 5_000
 
-/** Sends a signal to the process group of `pid`. False when no process of the group is left. */
+/**
+ * Sends a signal to the process group of `pid`. False when no process of the group is left. Some sandboxes refuse a
+ * signal to a group (EPERM): then the signal goes to the leader only, and a leader that is gone ends the group.
+ */
 function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   try {
     process.kill(-pid, signal)
     return true
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return false
+    if (code !== 'EPERM') throw error
+  }
+  try {
+    process.kill(pid, signal)
+    return true
+  } catch (error) {
+    if (['ESRCH', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return false
     throw error
   }
 }
