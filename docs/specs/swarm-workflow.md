@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1 is built on Node, and its exit runs are done (section 16.1). Interface versions (`interfaces`, section 4.6) are built on Node. S2.1 to S2.4 and S2.6 are built on Node (section 16.2). Section 16 is the build plan.
+Status: S1 is built on Node, and its exit runs are done (section 16.1). Interface versions (`interfaces`, section 4.6) are built on Node. S2.1 to S2.4, S2.6 and S2.7 are built on Node, and S2.5 and S2.8 have their first step (section 16.2). Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -469,8 +469,8 @@ S2 runs on Node first.
 | S2.2 | The scheduler visits only the units that changed. A scripted run of 100 and 1,000 units checks the reads of the ledger for each unit. |
 | S2.3 | The limits of a real run of 10^3 units: the state file at most one time in each second above 1 MB, a depth of 5, and job slots that run at the same time. |
 | S2.4 | The summary of each subtree: the units by state, the spend and the open user questions, in the log and the report (section 6). |
-| S2.5 | One object for each unit: its log and views in the store, and no idle unit in memory. A scripted run of 10^4 units holds about 45 KB of heap for each unit, so 10^6 units do not fit in one process. Messages between objects. |
+| S2.5 | One object for each unit: its log and views in the store, and no idle unit in memory. Messages between objects. Step 1 (built): no workspace for a queued turn, and the ledger of a swarm run in SQLite. A scripted run of 10^4 units holds less than 10 KB of heap for each unit, not 38 KB. Step 2: the engine changes other units only by the messages of src/core/messages.ts. |
 | S2.6 | The usage of each agent under its own key. Today one key holds the usage of all agents, so each model call writes the usage of the whole run. |
 | S2.7 | Jobs that run to their end when the process of the host stops. |
-| S2.8 | One Durable Object for each unit on Cloudflare. |
+| S2.8 | One Durable Object for each unit on Cloudflare. Step 1 (built): the Durable Object of one unit object, with its message log, and a tree of 1,000 objects under wrangler dev. Step 2: the engine on these objects, after step 2 of S2.5. |
 | S2.9 | The runs of the exit. |
