@@ -157,6 +157,8 @@ test('on Node, the scripted UnitLogic on hosts in memory: each unit waits with w
   }
   for (const measure of ['requests', 'rows', 'wakeUps'] as const) {
     const [perSmall, perLarge] = [small[measure] / 100, large[measure] / 1_000]
-    assert.ok(perLarge <= perSmall * 1.2 && perLarge >= perSmall / 1.2, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
+    // The timers decide how many extra wakeUps a unit gets while it waits, so only their growth counts.
+    const fewer = measure === 'wakeUps' || perLarge >= perSmall / 1.2
+    assert.ok(perLarge <= perSmall * 1.2 && fewer, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
   }
 })
