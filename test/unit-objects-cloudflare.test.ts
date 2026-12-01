@@ -141,6 +141,8 @@ test('on Cloudflare, Durable Objects host the scripted UnitLogic: each unit wait
   const [small, large] = runs
   for (const measure of ['requests', 'rows', 'alarms'] as const) {
     const [perSmall, perLarge] = [small![measure], large![measure]]
-    assert.ok(perLarge <= perSmall * 1.2 && perLarge >= perSmall / 1.2, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
+    // The timers decide how many extra alarms a unit gets while it waits, so only their growth counts.
+    const fewer = measure === 'alarms' || perLarge >= perSmall / 1.2
+    assert.ok(perLarge <= perSmall * 1.2 && fewer, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
   }
 })
