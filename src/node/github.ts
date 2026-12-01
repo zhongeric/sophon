@@ -1,10 +1,15 @@
 import { failureExcerpt, readCi } from '../core/ci.ts'
+import { systemClock, type Clock } from '../core/clock.ts'
 import { errorMessage } from '../core/errors.ts'
 import { mergePull } from '../core/merge.ts'
 import type { PullRequests } from '../core/platform.ts'
 import { gh } from './channels.ts'
 
 const logTailChars = 6_000
+
+/** The attempts to open a PR, and the wait before the second one: GitHub answers a create with a transient error at times. */
+const openAttempts = 3
+const openRetryMs = 5_000
 
 /** gh api gives the HTTP status of a failed call only in its error text, for example "... (HTTP 409)". */
 const httpStatus = (error: unknown): number | undefined => {
@@ -13,17 +18,24 @@ const httpStatus = (error: unknown): number | undefined => {
 }
 
 /** The PRs and CI of the repository at `repo`, through the gh CLI and its login. */
-export function ghPullRequests(repo: string, baseRef: string): PullRequests {
+export function ghPullRequests(repo: string, baseRef: string, clock: Pick<Clock, 'sleep'> = systemClock): PullRequests {
   const run = gh(repo)
   const get = async <T>(path: string) => JSON.parse(await run(['api', path])) as T
   const put = async <T>(path: string, body: Record<string, unknown>) =>
     JSON.parse(await run(['api', path, '--method', 'PUT', ...Object.entries(body).flatMap(([key, value]) => ['-f', `${key}=${value}`])])) as T
   return {
     async open({ head, title, body }) {
-      const open = JSON.parse(await run(['pr', 'list', '--head', head, '--state', 'open', '--json', 'number,url'])) as { number: number; url: string }[]
-      if (open[0]) return open[0]
-      const url = (await run(['pr', 'create', '--draft', '--base', baseRef, '--head', head, '--title', title, '--body-file', '-'], body)).trim().split('\n').at(-1)!
-      return { number: Number(/\/pull\/(\d+)/.exec(url)?.[1]), url }
+      // A create that fails can still make the PR, so each attempt looks for an open PR first.
+      for (let attempt = 1; ; attempt++)
+        try {
+          const open = JSON.parse(await run(['pr', 'list', '--head', head, '--state', 'open', '--json', 'number,url'])) as { number: number; url: string }[]
+          if (open[0]) return open[0]
+          const url = (await run(['pr', 'create', '--draft', '--base', baseRef, '--head', head, '--title', title, '--body-file', '-'], body)).trim().split('\n').at(-1)!
+          return { number: Number(/\/pull\/(\d+)/.exec(url)?.[1]), url }
+        } catch (error) {
+          if (attempt >= openAttempts) throw error
+          await clock.sleep(openRetryMs * attempt)
+        }
     },
     async ready(pr) {
       if ((JSON.parse(await run(['pr', 'view', String(pr), '--json', 'isDraft'])) as { isDraft: boolean }).isDraft) await run(['pr', 'ready', String(pr)])
