@@ -15,7 +15,7 @@ import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
 import { fileLedger } from './ledger.ts'
-import { cliMachine } from './machine.ts'
+import { cliImageMachine } from './machine.ts'
 import { loadRepoConfig, nodeSwarm } from './platform.ts'
 
 const pausedExitCode = 3
@@ -87,7 +87,7 @@ async function main(): Promise<number> {
     credentials,
     input,
     log,
-    machine: cliMachine(values['host-machine'], log),
+    machine: await cliImageMachine(values['host-machine'], log),
     module: await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm')))),
     prices: parsePrices(process.env.MODEL_PRICES),
     pulls: ghPullRequests(repo, input.baseRef),

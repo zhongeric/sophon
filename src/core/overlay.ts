@@ -11,11 +11,29 @@ export type Overlay = Record<string, OverlayEntry>
 /** Where the overlay of a unit is kept, for example its ledger, so that a resumed turn keeps the edits of the turn before. */
 export type OverlayState = { get(): Overlay; set(overlay: Overlay): void }
 
-/** Runs commands on the base tree with overlays on it: later layers win. Each platform has its own. */
+/**
+ * A result of the job pool. `kept`: the pool gave a result that it kept by its key, and ran nothing (section 8.1).
+ * `flaky`: the key failed, and then passed when the pool ran it one more time (D14, SG3).
+ */
+export type JobResult = CheckResult & { kept?: boolean; flaky?: boolean }
+
+export type JobOptions = {
+  /**
+   * Run a failed key one more time: a kept failure, or a failure of this call. The pool does this at most one time for
+   * each key in a run, also after a resume. A pass replaces the kept failure and is flaky. Only a caller whose failure
+   * refuses a done report or fails a shard asks for it (D14, SG3).
+   */
+  retry?: boolean
+}
+
+/**
+ * Runs commands on the base tree with overlays on it: later layers win. Each platform has its own. The pool keeps each
+ * result by its job key (jobKey in job-keys.ts), and a call with a kept key runs nothing.
+ */
 export type JobPool = {
-  run(layers: Overlay[], commands: { name: string; command: string }[]): Promise<CheckResult[]>
+  run(layers: Overlay[], commands: { name: string; command: string }[], options?: JobOptions): Promise<JobResult[]>
   /** Runs one command, and gives its changes to `files` as an overlay on the layers. A program unit runs its script with it. */
-  transform(layers: Overlay[], command: { name: string; command: string }, files: string[]): Promise<{ result: CheckResult; overlay: Overlay }>
+  transform(layers: Overlay[], command: { name: string; command: string }, files: string[], options?: JobOptions): Promise<{ result: JobResult; overlay: Overlay }>
 }
 
 const key = (path: string) => FileSystem.normalize(path).replace(/^\/+/, '')

@@ -28,7 +28,7 @@ import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, worktreePath, type GitCommits, type GitSource } from './git.ts'
 import { nodeJobPool } from './job-pool.ts'
 import { fileLedger } from './ledger.ts'
-import { localMachine, type MachineFactory } from './machine.ts'
+import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
 import { nodeSigning } from './signing.ts'
 
@@ -262,8 +262,8 @@ export type NodeSwarmOptions = {
   dispatch?: Contracts.RuntimeOptions['dispatch']
   prices?: Prices
   log(line: string): void
-  /** Gives the machine of each checkout of the job pool. Default: this machine. */
-  machine?: MachineFactory
+  /** Gives the machine of each checkout of the job pool, with its image. Default: this machine, with the image `host`. */
+  machine?: ImageMachine
   /** The checkouts of the job pool. Default: 2. */
   slots?: number
 }
@@ -279,6 +279,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
   mkdirSync(branchesDir, { recursive: true })
   const branches = gitBranches(options.repo, branchesDir)
   const blobs = dirDataStore(join(dir, 'blobs'))
+  const machine = options.machine ?? { factory: localMachine, image: 'host' }
   return {
     dir,
     module: options.module,
@@ -293,7 +294,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     guides: await nodeGuides(input.config),
     base: await branches.view(input.base),
     blobs,
-    jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), machine: options.machine ?? localMachine, repo: options.repo, size: options.slots ?? 2, store: blobs }),
+    jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), image: machine.image, machine: machine.factory, repo: options.repo, size: options.slots ?? 2, store: blobs }),
     storage() {
       const log = join(dir, 'state.log.jsonl')
       const size = (path: string): number =>
