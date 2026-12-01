@@ -34,6 +34,15 @@ test('units that keep the rails get IDs after the children that the parent has',
   assert.deepEqual(units[0]?.oracle, { base: 'fails', commands: ['check:typecheck', 'tests'], files: ['test/a.test.ts'] })
 })
 
+test('a run has a depth of 5: a plan unit below the root starts plan and program units, and a unit at depth 4 starts build units', () => {
+  assert.equal(unitLimits.depth, 5)
+  const inner: Parent = { depth: 1, frozen: [], id: 'r.2', scope: ['src'], siblings: [] }
+  const units = checkUnits(inner, [unit({ kind: 'plan', scope: ['src/a'] }), unit({ kind: 'program', scope: ['src/b'] })], context)
+  assert.deepEqual(units.map((each) => [each.id, each.kind]), [['r.2.1', 'plan'], ['r.2.2', 'program']])
+  const deep: Parent = { depth: 4, frozen: [], id: 'r.1.1.1.1', scope: ['src'], siblings: [] }
+  assert.deepEqual(checkUnits(deep, [unit()], context).map((each) => [each.id, each.kind]), [['r.1.1.1.1.1', 'build']])
+})
+
 test('each rail of a unit gives one problem that names it', () => {
   const inner: Parent = { depth: 1, frozen: [], id: 'r.2', scope: ['src'], siblings: [] }
   const cases: [Parent, unknown, RegExp][] = [
@@ -54,9 +63,9 @@ test('each rail of a unit gives one problem that names it', () => {
     [root, [unit({ oracle: { base: 'fails', commands: ['tests'], files: ['src/a/a.test.ts'] } })], /^unit 1: the oracle file src\/a\/a\.test\.ts is in its own scope/],
     [root, [unit({ oracle: { base: 'maybe' as never, commands: ['ci:test'], files: [] } })], /^unit 1: oracle\.base must be fails or passes$/],
     [root, [unit({ model: 'claude-haiku-5-5' })], /^unit 1: the model claude-haiku-5-5 is not in the allowed list/],
-    [inner, [unit({ kind: 'plan', scope: ['src/x'] })], /^unit 1: a plan unit at depth 2 cannot have children/],
-    [inner, [unit({ kind: 'program', scope: ['src/x'] })], /^unit 1: a program unit at depth 2 cannot have children/],
-    [{ ...inner, depth: 2 }, [unit({ scope: ['src/x'] })], /^this unit is at the depth limit of 2/],
+    [{ ...inner, depth: 4 }, [unit({ kind: 'plan', scope: ['src/x'] })], /^unit 1: a plan unit at depth 5 cannot have children, because the depth limit is 5$/],
+    [{ ...inner, depth: 4 }, [unit({ kind: 'program', scope: ['src/x'] })], /^unit 1: a program unit at depth 5 cannot have children/],
+    [{ ...inner, depth: 5 }, [unit({ scope: ['src/x'] })], /^this unit is at the depth limit of 5/],
     [{ ...root, siblings: Array.from({ length: unitLimits.children }, (_, index) => [`d${index}`]) }, [unit()], /^a unit has at most 200 children$/],
   ]
   for (const [parent, input, expected] of cases) {

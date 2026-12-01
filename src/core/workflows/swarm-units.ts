@@ -777,6 +777,7 @@ export function unitTree(context: SwarmContext) {
     } catch (error) {
       problems.push(...(error as Error).message.split('\n'))
     }
+    // A program manages only the build units of its failed shards (section 4.2).
     if (unit.kind === 'program')
       units.forEach((child, index) => {
         if (child.kind !== 'build') problems.push(`unit ${index + 1}: a program unit starts only build units`)

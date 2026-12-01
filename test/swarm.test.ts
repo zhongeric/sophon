@@ -401,7 +401,6 @@ test('a plan unit directs its own build units, and neither its subagents nor a b
       return {
         cell: [
           subagent,
-          attempt('DEEP PLAN', 'start', { frozen: [], units: [{ ...unitOf('sub'), kind: 'plan' }] }),
           call('start', { frozen: [], units: children }),
           attempt('PLAN WRITE', 'Write', { file_path: '/repo/src/sub.ts', content: 'x' }),
           call('wait_reports'),
@@ -417,11 +416,41 @@ test('a plan unit directs its own build units, and neither its subagents nor a b
   assert.match(sub, /SUB START REFUSED .*SD14/)
   const planned = outputs(run.turns, (turn) => idOf(turn) === 'r.1' && !turn.subagent)
   assert.match(planned, /SUBAGENT completed:scouted/)
-  assert.match(planned, /DEEP PLAN REFUSED .*a plan unit at depth 2 cannot have children/)
   assert.match(planned, /PLAN WRITE REFUSED .*(EACCES|permission denied)/i)
   assert.match(outputs(run.turns, (turn) => idOf(turn) === 'r.1.1'), /BUILD START REFUSED .*not available/)
   assert.match(result.report, /^\| r\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: sub and mul \| 2 \| 2 \|$/m)
   assert.match(result.report, /^\| r\.1\.2 \| build \| claude-opus-5-5 \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
+  assert.equal(run.show('src/mul.ts'), sources.mul)
+})
+
+test('a plan unit at depth 1 starts a plan unit, which directs its own build units', async (t) => {
+  const inner = { kind: 'plan', model: 'claude-opus-5-5', oracle: plan().oracle, scope: ['src/sub.ts', 'src/mul.ts'], task: 'Plan sub and mul.' }
+  const manager = async (view: View, turn: Turn, children: string[], first: string, summary: string): Promise<Reply> => {
+    const step = turnOf(view, turn)
+    if (turn.output !== null) {
+      if (step === 1) await until(reported(view, children))
+      return { text: 'ok' }
+    }
+    return step === 1 ? { cell: first } : { cell: done(summary) }
+  }
+  const run = await runSwarm(t, (view) => async (turn) => {
+    const id = idOf(turn)
+    if (id === 'r') {
+      if (turnOf(view, turn) === 1 && turn.output === null) return rootStart(plan({ units: [{ ...inner, task: 'Add sub and mul.' }] }), frozenFiles())
+      if (turnOf(view, turn) > 1 && turn.output === null) return { cell: done('Adds sub and mul.', 'Add sub and mul') }
+      return manager(view, turn, ['r.1'], '', 'Adds sub and mul.')
+    }
+    if (id === 'r.1') return manager(view, turn, ['r.1.1'], [call('start', { frozen: [], units: [inner] }), call('wait_reports')].join('\n'), 'r.1.1 planned sub and mul')
+    if (id === 'r.1.1') return manager(view, turn, ['r.1.1.1', 'r.1.1.2'], [call('start', { frozen: [], units: [unitOf('sub'), unitOf('mul')] }), call('wait_reports')].join('\n'), 'sub and mul')
+    return builds({ 'r.1.1.1': 'sub', 'r.1.1.2': 'mul' })(turn)
+  })
+  const result = ready(run.result)
+  assert.equal(run.view.record('r.1.1')?.depth, 2)
+  assert.equal(run.view.record('r.1.1.2')?.depth, 3)
+  assert.match(result.report, /^\| r\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: r\.1\.1 planned sub and mul \| 2 \| 2 \|$/m)
+  assert.match(result.report, /^\| r\.1\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: sub and mul \| 2 \| 2 \|$/m)
+  assert.match(result.report, /^\| r\.1\.1\.1 \| build \| claude-opus-5-5 \| src\/sub\.ts \| done: wrote sub \| 1 \| 1 \|$/m)
+  assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
 
@@ -504,7 +533,7 @@ test('a program unit runs its script on its shards, and directs a build unit for
   }
   assert.match(output, /VIEW .*return 0 \/\/ TODO/)
   assert.match(output, /EARLY DONE REFUSED [^]*?these files of failed shards are in the scope of no unit: src\/mul\.ts/)
-  assert.match(output, /DEEP PLAN REFUSED .*a plan unit at depth 2 cannot have children/)
+  assert.match(output, /DEEP PLAN REFUSED .*a program unit starts only build units/)
   assert.match(output, /RERUN REFUSED .*cancel your units first: r\.1\.1/)
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
