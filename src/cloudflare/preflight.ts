@@ -1,4 +1,5 @@
 import type { Clock } from '../core/clock.ts'
+import { errorMessage } from '../core/errors.ts'
 import { checkProviders, failedChecksText, type FailedCheck } from '../core/preflight.ts'
 import type { Credential, Provider } from '../core/providers.ts'
 import type { ModelChoice } from '../core/roles.ts'
@@ -39,7 +40,7 @@ type PreflightOptions = {
   clock?: Clock
 }
 
-const reason = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\.$/, '')
+const reason = (error: unknown) => errorMessage(error).replace(/\.$/, '')
 
 /**
  * Checks the prerequisites of a run before its first turn (D17), and gives the GitHub access of the run. It does all

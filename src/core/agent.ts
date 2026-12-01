@@ -1,6 +1,7 @@
 import { AgentRuntime, Contracts } from 'nanocode-ts'
 import { systemClock, type Clock } from './clock.ts'
 import { checkEgress, egressFetch, type Egress, type EgressHost } from './egress.ts'
+import { errorMessage } from './errors.ts'
 import type { Ledger } from './ledger.ts'
 import type { AgentStore } from './platform.ts'
 import { dispatcher, type Credentials, type Provider } from './providers.ts'
@@ -68,7 +69,7 @@ export function hostFetch(agentId: string, egress: Egress | undefined, host: Age
   try {
     checkEgress(egress, host.egress)
   } catch (error) {
-    throw new Error(`${agentId}: ${error instanceof Error ? error.message : String(error)}`)
+    throw new Error(`${agentId}: ${errorMessage(error)}`)
   }
   return egressFetch(agentId, egress, host.egress, (line) => host.log(line))
 }

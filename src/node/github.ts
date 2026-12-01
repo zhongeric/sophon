@@ -1,4 +1,5 @@
 import { failureExcerpt, readCi } from '../core/ci.ts'
+import { errorMessage } from '../core/errors.ts'
 import { mergePull } from '../core/merge.ts'
 import type { PullRequests } from '../core/platform.ts'
 import { gh } from './channels.ts'
@@ -7,7 +8,7 @@ const logTailChars = 6_000
 
 /** gh api gives the HTTP status of a failed call only in its error text, for example "... (HTTP 409)". */
 const httpStatus = (error: unknown): number | undefined => {
-  const status = /\(HTTP (\d{3})\)/.exec(error instanceof Error ? error.message : String(error))?.[1]
+  const status = /\(HTTP (\d{3})\)/.exec(errorMessage(error))?.[1]
   return status === undefined ? undefined : Number(status)
 }
 
@@ -40,7 +41,7 @@ export function ghPullRequests(repo: string, baseRef: string): PullRequests {
         return failureExcerpt(await run(['run', 'view', String(job.run), '--log-failed']), logTailChars)
       } catch (error) {
         // The run can still go on, the log can be expired, or the failed check can have no step log.
-        return `No log: see ${job.url} (${error instanceof Error ? error.message : String(error)})`.slice(0, logTailChars)
+        return `No log: see ${job.url} (${errorMessage(error)})`.slice(0, logTailChars)
       }
     },
     async rerunFailedJobs(id) {
@@ -50,8 +51,8 @@ export function ghPullRequests(repo: string, baseRef: string): PullRequests {
       } catch (error) {
         // Without Actions write, GitHub refuses the rerun with 403. A rate limit also answers 403, but it is an error, as in
         // the Worker (GitHubError.rateLimited).
-        if (httpStatus(error) !== 403 || /rate limit/i.test(error instanceof Error ? error.message : String(error))) throw error
-        return { started: false, reason: error instanceof Error ? error.message : String(error) }
+        if (httpStatus(error) !== 403 || /rate limit/i.test(errorMessage(error))) throw error
+        return { started: false, reason: errorMessage(error) }
       }
     },
   }

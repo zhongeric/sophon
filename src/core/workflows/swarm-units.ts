@@ -3,6 +3,7 @@ import type { FileSystem } from 'nanocode-ts/bash'
 import { runTurn, type AgentHost, type AgentSpec, type HostTools } from '../agent.ts'
 import { checkTails, failureText, isProtected, quote, type CheckResult, type RepoConfig } from '../checks.ts'
 import { systemClock } from '../clock.ts'
+import { errorMessage } from '../errors.ts'
 import type { Ledger } from '../ledger.ts'
 import { overlayDiff, overlayFileSystem, unionOverlays, type Overlay, type OverlayState } from '../overlay.ts'
 import { inScope } from '../plan.ts'
@@ -136,7 +137,7 @@ const strings = { type: 'array', items: { type: 'string' } }
 const unitRef = { type: 'string', description: 'The ID of one of your units, for example r.2' }
 const noInput = { type: 'object', properties: {}, additionalProperties: false }
 const failures = (results: CheckResult[]) => failureText(results.filter((result) => result.status === 'fail')).join('\n')
-const firstLine = (error: unknown) => (error instanceof Error ? error.message : String(error)).split('\n')[0]!
+const firstLine = (error: unknown) => errorMessage(error).split('\n')[0]!
 
 const reportQuestions = {
   ...questionsSchema,

@@ -1,3 +1,5 @@
+import { errorMessage } from './errors.ts'
+
 /** The state of a pull request on GitHub. */
 export type PullState = 'open' | 'merged' | 'closed'
 
@@ -76,4 +78,4 @@ export function branchesSection(result: PruneResult): string[] {
 }
 
 /** The message of an error on one line and cut to a length that a report or a sweep output can show. */
-export const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').trim().slice(0, reasonChars)
+export const reasonOf = (error: unknown) => errorMessage(error).replace(/\s+/g, ' ').trim().slice(0, reasonChars)

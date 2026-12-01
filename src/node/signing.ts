@@ -1,3 +1,4 @@
+import { errorMessage } from '../core/errors.ts'
 import type { Signing } from '../core/platform.ts'
 import { commitMode, readSignatureRules, signingLine, type GitHubAnswer } from '../core/signing.ts'
 import { StopError } from '../core/stop.ts'
@@ -29,7 +30,7 @@ function ghGet(run: Gh): (path: string) => Promise<GitHubAnswer> {
     try {
       return { status: 200, body: JSON.parse(await run(['api', path])) as unknown }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       const status = /\(HTTP (\d{3})\)/.exec(message)
       if (status) return { status: Number(status[1]), body: message }
       throw error

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { errorMessage } from '../core/errors.ts'
 
 /** The local egress proxy of sweep fetch jobs: `url` starts the server on first use and gives its base URL. */
 export type SweepEgressServer = { url(): Promise<string>; close(): Promise<void> }
@@ -50,7 +51,7 @@ export function sweepEgressServer(handler: (request: Request) => Promise<Respons
           })
           .catch((error: unknown) => {
             reply.writeHead(500, { 'content-type': 'text/plain' })
-            reply.end(`egress: ${error instanceof Error ? error.message : String(error)}\n`)
+            reply.end(`egress: ${errorMessage(error)}\n`)
           })
       })
       server.once('error', fail)

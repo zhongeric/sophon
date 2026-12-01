@@ -1,4 +1,5 @@
 import type { Contracts } from 'nanocode-ts'
+import { errorMessage } from './errors.ts'
 import type { Ledger } from './ledger.ts'
 import { asker, type Channel, type Question } from './questions.ts'
 import { StopError } from './stop.ts'
@@ -338,7 +339,7 @@ export function budgetGate(options: {
     try {
       await options.channel.notice?.(options.runId, notice)
     } catch (error) {
-      options.log(`budget notice failed: ${error instanceof Error ? error.message : String(error)}`)
+      options.log(`budget notice failed: ${errorMessage(error)}`)
     }
   }
   const raise = (state: BudgetState, value: number) => {
