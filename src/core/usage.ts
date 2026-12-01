@@ -186,6 +186,14 @@ export function usageOf(ledger: Ledger): { agents: UsageRow[]; total: Tokens } {
   return { agents: Object.entries(record.agents).map(([step, agent]) => ({ step, model: agent.model, tokens: agent.tokens })), total: record.total }
 }
 
+/** The usage row of one agent, with its subagents. Undefined when the agent has no usage. */
+export function agentUsage(ledger: Ledger, agentId: string): UsageRow | undefined {
+  const { agents } = usageRecord(ledger)
+  if (!Object.hasOwn(agents, agentId)) return undefined
+  const agent = agents[agentId]!
+  return { step: agentId, model: agent.model, tokens: agent.tokens }
+}
+
 /** The estimated USD of the priced agents, and the models without a price. */
 export function spendOf(ledger: Ledger, prices: Prices): { usd: number; unpriced: string[] } {
   let usd = 0

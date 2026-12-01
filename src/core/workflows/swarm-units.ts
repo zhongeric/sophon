@@ -11,7 +11,7 @@ import { isStrictPath, staticFindings, type Profile } from '../profiles.ts'
 import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
 import { instructions, swarmRoles, type ModelChoice, type Role } from '../roles.ts'
 import { checkShards, checkUnits, namedFiles, oracleCommands, oracleProblems, providerOf, unitInputSchema, unitLimits, type Oracle, type OracleMode, type Unit, type UnitContext } from '../units.ts'
-import { BudgetStop } from '../usage.ts'
+import { agentUsage, BudgetStop, costOf, formatUsd, priceOf, usageOf, type UsageRow } from '../usage.ts'
 import { allowFiles, createWorkspace, guard, readOnly } from '../workspace.ts'
 import type { SwarmDeps, SwarmInput } from './swarm.ts'
 
@@ -38,6 +38,15 @@ export const rootId = 'r'
 
 /** The log gets the summary of the tree at most one time in each summaryMs (section 6). */
 const summaryMs = 10_000
+
+/**
+ * The summary of a subtree (sections 6 and 10.2): its units, the count of its units in each state, its spend in USD,
+ * and its open user questions. `usd` is undefined when a unit of the subtree used a model without a price.
+ */
+export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number }
+
+export const summaryText = (summary: UnitSummary) =>
+  `${summary.units} units: ${summary.states.map(([state, count]) => `${count} ${state}`).join(', ')}; spend ${summary.usd === undefined ? 'no price' : formatUsd(summary.usd)}${summary.questions > 0 ? `; ${summary.questions} open user questions` : ''}`
 
 /** The directory of the script of a program unit. The jobs of the script get it, and delivery does not. */
 const programDir = '.program'
@@ -413,9 +422,16 @@ export function unitTree(context: SwarmContext) {
   // The view of the scheduler (section 13): each put of a unit record updates it, so that no step walks the tree.
 
   /**
+   * The sums of a subtree. `unpriced` counts its units with a model without a price. `questions` counts, for each open
+   * user question by its index in the queue, the askers in the subtree.
+   */
+  type Sums = { units: number; states: Map<string, number>; usd: number; unpriced: number; questions: Map<number, number> }
+
+  /**
    * What the scheduler keeps in memory for one unit. `pending` counts the reports of its live children that its turns did
    * not get. `active` counts the units of its subtree that can still send a report, through units that did not end, and
-   * `below` is the same count without the unit itself. `shown` is its state in the summary.
+   * `below` is the same count without the unit itself. `shown` is its state in the summary. `cost` and `unpriced` give
+   * the spend of its own agent, and `sums` the summary of its subtree.
    */
   type UnitNode = {
     parent: string | null
@@ -432,6 +448,9 @@ export function unitTree(context: SwarmContext) {
     below: number
     active: number
     shown: string
+    cost: number
+    unpriced: boolean
+    sums: Sums
   }
   const nodes = new Map<string, UnitNode>()
   /** The units to visit in the next pass of the scheduler. */
@@ -440,11 +459,45 @@ export function unitTree(context: SwarmContext) {
   const reported = new Set<string>()
   /** When each idle manager gets its next turn for the reports that wait. */
   const wakes = new Map<string, number>()
-  /** The count of units in each summary state. */
-  const shown = new Map<string, number>()
-  /** The units that wait for the answer of a user question, and the count of open user questions. */
-  let askers = new Set<string>()
-  let openQuestions = 0
+  /** The units that wait for the answer of a user question, with the indexes of their open questions in the queue. */
+  let asked = new Map<string, Set<number>>()
+  const prices = deps.prices ?? {}
+
+  /** Changes the sums of the unit and of each manager above it. The depth of the tree limits the steps. */
+  function upward(id: string, change: (sums: Sums) => void) {
+    for (let node = nodes.get(id); node; node = node.parent === null ? undefined : nodes.get(node.parent)) change(node.sums)
+  }
+  const add = <K>(counts: Map<K, number>, key: K, change: number) => {
+    const count = (counts.get(key) ?? 0) + change
+    if (count === 0) counts.delete(key)
+    else counts.set(key, count)
+  }
+  const countQuestion = (id: string, index: number, change: number) => upward(id, (sums) => add(sums.questions, index, change))
+
+  /** Gives the unit the spend of its usage row, and the change to each subtree above it. A unit with no row costs 0. */
+  function charge(id: string, row: UsageRow | undefined) {
+    const node = nodes.get(id)
+    if (!node) return
+    const price = row && priceOf(prices, row.model)
+    const cost = row && price ? costOf(row.tokens, price) : 0
+    const unpriced = row !== undefined && price === undefined
+    const usd = cost - node.cost
+    const missing = Number(unpriced) - Number(node.unpriced)
+    node.cost = cost
+    node.unpriced = unpriced
+    if (usd !== 0 || missing !== 0)
+      upward(id, (sums) => {
+        sums.usd += usd
+        sums.unpriced += missing
+      })
+  }
+
+  /** The summary of the subtree of a unit, from the view. Undefined for a unit that the view does not have. */
+  function summaryOf(id: string): UnitSummary | undefined {
+    const sums = nodes.get(id)?.sums
+    if (!sums) return undefined
+    return { units: sums.units, states: [...sums.states], usd: sums.unpriced > 0 ? undefined : sums.usd, questions: sums.questions.size }
+  }
 
   const unreadOf = (parent: UnitNode, id: string, child: UnitNode | undefined) => (child && child.state !== 'ended' ? Math.max(0, child.reports - (parent.delivered[id] ?? 0)) : 0)
 
@@ -452,12 +505,15 @@ export function unitTree(context: SwarmContext) {
   function refresh(id: string) {
     const node = nodes.get(id)
     if (!node) return
-    const self = node.state === 'running' || node.inbox > 0 || node.pending > 0 || askers.has(id)
+    const self = node.state === 'running' || node.inbox > 0 || node.pending > 0 || asked.has(id)
     const active = node.state === 'ended' ? 0 : (self ? 1 : 0) + node.below
     const state = node.state === 'ended' ? (node.ended ?? 'ended') : node.state === 'running' ? 'running' : node.manager && node.below > 0 ? 'waiting' : (node.last ?? 'waiting')
     if (state !== node.shown) {
-      if (node.shown) shown.set(node.shown, shown.get(node.shown)! - 1)
-      shown.set(state, (shown.get(state) ?? 0) + 1)
+      const before = node.shown
+      upward(id, (sums) => {
+        if (before) add(sums.states, before, -1)
+        add(sums.states, state, 1)
+      })
       node.shown = state
     }
     if (node.state === 'idle' && node.pending > 0) wakes.set(id, node.at + context.wakeMs)
@@ -490,9 +546,16 @@ export function unitTree(context: SwarmContext) {
       below: old?.below ?? 0,
       active: old?.active ?? 0,
       shown: old?.shown ?? '',
+      cost: old?.cost ?? 0,
+      unpriced: old?.unpriced ?? false,
+      sums: old?.sums ?? { units: 0, states: new Map(), usd: 0, unpriced: 0, questions: new Map() },
     }
     for (const child of record.children) node.pending += unreadOf(node, child, nodes.get(child))
     nodes.set(id, node)
+    if (!old) {
+      upward(id, (sums) => (sums.units += 1))
+      for (const index of asked.get(id) ?? []) countQuestion(id, index, 1)
+    }
     marked.add(id)
     if (node.reports !== (old?.reports ?? 0)) reported.add(id)
     const parent = record.parent === null ? undefined : nodes.get(record.parent)
@@ -519,11 +582,18 @@ export function unitTree(context: SwarmContext) {
     showQuestions(queue)
   }
   function showQuestions(queue: UserQuestion[]) {
-    const open = queue.filter((entry) => entry.answer === null)
-    const before = askers
-    askers = new Set(open.flatMap((entry) => entry.askers.map((asker) => asker.unit)))
-    openQuestions = open.length
-    for (const id of new Set([...before, ...askers])) if (before.has(id) !== askers.has(id)) refresh(id)
+    const before = asked
+    asked = new Map()
+    queue.forEach((entry, index) => {
+      if (entry.answer === null) for (const { unit } of entry.askers) asked.set(unit, (asked.get(unit) ?? new Set()).add(index))
+    })
+    for (const id of new Set([...before.keys(), ...asked.keys()])) {
+      const old = before.get(id)
+      const now = asked.get(id)
+      for (const index of old ?? []) if (!now?.has(index)) countQuestion(id, index, -1)
+      for (const index of now ?? []) if (!old?.has(index)) countQuestion(id, index, 1)
+      if (!old !== !now) refresh(id)
+    }
   }
 
   /** Puts the user questions of the last reports in the queue, one time each, and gives each answer to each unit that asked. */
@@ -1092,6 +1162,8 @@ export function unitTree(context: SwarmContext) {
     } finally {
       aborts.delete(id)
       turnsEnded += 1
+      // Only the unit whose turn ended reads its usage, before the next pass of the scheduler.
+      charge(id, agentUsage(ledger, id))
     }
   }
 
@@ -1103,10 +1175,10 @@ export function unitTree(context: SwarmContext) {
     return last.status === 'blocked' && last.questions.length > 0 ? null : last
   }
 
-  /** The units by state, an idle unit by its last report, and the open user questions: the summary of section 6. */
-  function summaryLine(): string {
-    const counts = [...shown].filter(([, count]) => count > 0)
-    return `summary: ${nodes.size} units: ${counts.map(([state, count]) => `${count} ${state}`).join(', ')}${openQuestions > 0 ? `; ${openQuestions} open user questions` : ''}`
+  /** The summary of the root: the units by state, an idle unit by its last report, the spend and the open user questions (section 6). */
+  const summaryLine = () => {
+    const summary = summaryOf(rootId)
+    return summary ? `summary: ${summaryText(summary)}` : ''
   }
 
   /**
@@ -1118,7 +1190,13 @@ export function unitTree(context: SwarmContext) {
     if (!unitRecord(ledger, rootId)) {
       const unit: Unit = { id: rootId, kind: 'plan', task: input.ask, scope: [''], oracle: { commands: [], files: [], base: 'fails' }, model: input.models.root.model }
       put(newRecord(unit, null, 0, {}))
-    } else for (const record of treeOf(ledger)) track(record)
+    } else {
+      const usage = new Map(usageOf(ledger).agents.map((row) => [row.step, row]))
+      for (const record of treeOf(ledger)) {
+        track(record)
+        charge(record.unit.id, usage.get(record.unit.id))
+      }
+    }
     const running = new Map<string, Promise<void>>()
     let summary = { line: '', at: -Infinity }
     for (;;) {
@@ -1171,7 +1249,7 @@ export function unitTree(context: SwarmContext) {
     return end!
   }
 
-  return { run }
+  return { run, summaryOf }
 }
 
 /** The report of a run to the program agent: the counts, and the failed shards with the end of their output. */

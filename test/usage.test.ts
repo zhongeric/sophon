@@ -10,6 +10,7 @@ import {
   BudgetStop,
   checkPriced,
   clearBudget,
+  agentUsage,
   computeOf,
   costOf,
   finishCompute,
@@ -145,6 +146,15 @@ test('recordUsage sums each agent and the run, counts missing fields as zero, an
 
   recordUsage(resumed, 'b', 'm2', [call('r3', 2, { input_tokens: 1, output_tokens: 1 })])
   assert.deepEqual(usageOf(resumed).total, { input: 113, cached: 40, cache_write: 10, output: 24 })
+})
+
+test('agentUsage gives the row of one agent with its subagents, and nothing for an agent without usage', () => {
+  const ledger = memoryLedger()
+  assert.equal(agentUsage(ledger, 'a'), undefined)
+  recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 10, output_tokens: 2 }), call('r2', 1, { input_tokens: 5, output_tokens: 1 })])
+  assert.deepEqual(agentUsage(ledger, 'a'), { step: 'a', model: 'm1', tokens: { input: 15, cached: 0, cache_write: 0, output: 3 } })
+  assert.equal(agentUsage(ledger, 'b'), undefined)
+  assert.equal(agentUsage(ledger, 'constructor'), undefined)
 })
 
 test('the Usage section shows each step, no price, a precomputed row, the total and the budget', () => {
