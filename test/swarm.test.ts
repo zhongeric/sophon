@@ -3,8 +3,10 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { systemClock, type Clock } from '../src/core/clock.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { PausedError, type Channel } from '../src/core/questions.ts'
+import type { Prices } from '../src/core/usage.ts'
 import { defaultAllowedModels } from '../src/core/workflows/code-review-loop.ts'
 import { unitRecord, type UnitRecord } from '../src/core/workflows/swarm-units.ts'
 import { defaultSwarmModels, swarm, type SwarmInput } from '../src/core/workflows/swarm.ts'
@@ -96,7 +98,11 @@ const outputs = (turns: Turn[], pick: (turn: Turn) => boolean) =>
     })
     .join('\n')
 
-async function runSwarm(t: TempOwner, script: (view: View) => Script, options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel } = {}) {
+async function runSwarm(
+  t: TempOwner,
+  script: (view: View) => Script,
+  options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel; prices?: Prices; clock?: Clock } = {},
+) {
   const { repo, origin } = developRepo(options.config)
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const turns: Turn[] = []
@@ -115,8 +121,8 @@ async function runSwarm(t: TempOwner, script: (view: View) => Script, options: {
   }
   const channel = options.channel ?? memoryChannel().channel
   const logs: string[] = []
-  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
-  const deps = { ...made, wakeMs: options.wakeMs ?? 0 }
+  const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, prices: options.prices, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
+  const deps = { ...made, wakeMs: options.wakeMs ?? 0, ...(options.clock ? { clock: options.clock } : {}) }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
   const result = await swarm(input, deps).catch((error: unknown) => error as Error)
@@ -163,10 +169,12 @@ test('the root starts units, gets their reports in one turn, and reports done wh
     /^\| Refused done reports, starts, replaced units and turns of each manager \| r: 0, 1, 0, 2 \|$/m,
     /^\| Reports to the root agent, for each 1,000 units \| 667 \|$/m,
     /^\| r\.2 \| 1 \| no price \|$/m,
+    // No model has a price, so the summary of the root has no spend.
+    /^- Result: READY\. .*\n- Summary: 3 units: 3 done; spend no price$/m,
   ])
     assert.match(result.report, row)
   // The log tells the directions, the reports and the summary of the tree.
-  for (const line of ['r: started r.1 (build), r.2 (build)', 'r.1: reported done', 'r.2: reported done', 'r: reported done', 'summary: 1 units: 1 running'])
+  for (const line of ['r: started r.1 (build), r.2 (build)', 'r.1: reported done', 'r.2: reported done', 'r: reported done', 'summary: 1 units: 1 running; spend $0.0000'])
     assert.ok(run.logs.includes(line), run.logs.join('\n'))
   // A run that ended removes its checkouts, and the run of its ledger ends again without a model turn.
   await run.deps.release()
@@ -177,6 +185,61 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   const turns = run.turns.length
   assert.equal((await swarm(run.input, run.deps)).status, 'ready')
   assert.equal(run.turns.length, turns)
+})
+
+/** A clock that runs 10,000 times faster than the real one, so that the log gets a summary line in each pass. */
+const fastClock = (): Clock => {
+  const start = Date.now()
+  return { ...systemClock, now: () => start + (Date.now() - start) * 10_000 }
+}
+const price = { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 }
+/** The root of the first test: it starts sub and mul, and reports done after their reports. */
+const subAndMul = (view: View): Script => async (turn) => {
+  if (idOf(turn) !== 'r') return builds(ops)(turn)
+  const step = turnOf(view, turn)
+  if (turn.output !== null) {
+    if (step === 1) await until(reported(view, ['r.1', 'r.2']))
+    return { text: 'ok' }
+  }
+  return step === 1 ? rootStart(plan(), frozenFiles()) : { cell: done('Adds sub and mul.', 'Add sub and mul') }
+}
+const usdOf = (text: string) => Number(text.replace(/^\$/, ''))
+
+test('the summary of the root gives the spend of the run from the prices in the log and the report, also after a resume', async (t) => {
+  const run = await runSwarm(t, subAndMul, { prices: { 'claude-opus-5-5': price, 'gpt-6.2-sol': price }, clock: fastClock() })
+  const result = ready(run.result)
+  const summary = /^- Result: READY\. .*\n- Summary: 3 units: 3 done; spend (\$\d+\.\d{4})$/m.exec(result.report)
+  assert.ok(summary, result.report)
+  const rows = ['r \\(its own agent\\)', 'r\\.1', 'r\\.2'].map((name) => {
+    const row = new RegExp(`^\\| ${name} \\| 1 \\| (\\$\\d+\\.\\d{4}) \\|$`, 'm').exec(result.report)
+    assert.ok(row, `no priced row for ${name}\n${result.report}`)
+    assert.ok(usdOf(row[1]!) > 0, row[0])
+    return usdOf(row[1]!)
+  })
+  // The spend of the root subtree adds the spend of each unit.
+  assert.ok(Math.abs(usdOf(summary[1]!) - rows.reduce((sum, usd) => sum + usd, 0)) < 0.0002, `${summary[0]}: ${rows.join(', ')}`)
+  // The log gets the summary of the root, with a spend, while the units run.
+  assert.ok(
+    run.logs.some((line) => /^summary: \d+ units: [^;]*; spend \$\d+\.\d{4}$/.test(line) && !line.endsWith('spend $0.0000')),
+    run.logs.join('\n'),
+  )
+  // A resumed run makes the summaries again from its ledger.
+  const again = await swarm(run.input, run.deps)
+  assert.equal(again.status, 'ready')
+  assert.ok(again.report.includes(summary[0].split('\n')[1]!), again.report)
+  assert.match(again.report, new RegExp(`^\\| r\\.2 \\| 1 \\| \\$${rows[2]!.toFixed(4).replace('.', '\\.')} \\|$`, 'm'))
+})
+
+test('a subtree with a model without a price has no spend in its summary', async (t) => {
+  // Only gpt-6.2-sol has a price, so the units on claude-opus-5-5 (r and r.1) have no price.
+  const run = await runSwarm(t, subAndMul, { prices: { 'gpt-6.2-sol': price }, clock: fastClock() })
+  const result = ready(run.result)
+  assert.match(result.report, /^- Result: READY\. .*\n- Summary: 3 units: 3 done; spend no price$/m)
+  assert.match(result.report, /^\| r \(its own agent\) \| 1 \| no price \|$/m)
+  assert.match(result.report, /^\| r\.1 \| 1 \| no price \|$/m)
+  const priced = /^\| r\.2 \| 1 \| \$(\d+\.\d{4}) \|$/m.exec(result.report)
+  assert.ok(priced && Number(priced[1]) > 0, result.report)
+  assert.ok(run.logs.some((line) => /^summary: \d+ units: [^;]*; spend no price$/.test(line)), run.logs.join('\n'))
 })
 
 test('the root replaces a failed unit on another model, and the new unit starts from its changes', async (t) => {
@@ -450,6 +513,9 @@ test('a plan unit at depth 1 starts a plan unit, which directs its own build uni
   assert.match(result.report, /^\| r\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: r\.1\.1 planned sub and mul \| 2 \| 2 \|$/m)
   assert.match(result.report, /^\| r\.1\.1 \| plan \| claude-opus-5-5 \| src\/sub\.ts, src\/mul\.ts \| done: sub and mul \| 2 \| 2 \|$/m)
   assert.match(result.report, /^\| r\.1\.1\.1 \| build \| claude-opus-5-5 \| src\/sub\.ts \| done: wrote sub \| 1 \| 1 \|$/m)
+  // The summary of r.1 counts the units of its whole subtree.
+  assert.match(result.report, /^\| r\.1 \| 4 \| no price \|$/m)
+  assert.match(result.report, /^- Summary: 5 units: 5 done; spend no price$/m)
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
 })
