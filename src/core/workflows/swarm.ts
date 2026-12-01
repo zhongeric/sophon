@@ -2,6 +2,7 @@ import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
 import { isProtected, type RepoConfig } from '../checks.ts'
 import type { Clock } from '../clock.ts'
+import { countJobs, jobCounts } from '../job-keys.ts'
 import { step, type Ledger } from '../ledger.ts'
 import type { JobPool, Overlay } from '../overlay.ts'
 import type { AgentStore, DataStore, Files, Guides } from '../platform.ts'
@@ -81,8 +82,10 @@ const defaultWakeMs = 60_000
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
  * root reports done and its union passes the root oracle, the host opens one draft PR.
  */
-export async function swarm(input: SwarmInput, deps: SwarmDeps): Promise<SwarmResult> {
-  const { ledger } = deps
+export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<SwarmResult> {
+  const { ledger } = platform
+  // All code of the run gets the counted pool, so the ledger holds the job counts of the report, also after a resume.
+  const deps: SwarmDeps = { ...platform, jobs: countJobs(platform.jobs, ledger) }
   const allowed = input.allowedModels ?? defaultAllowedModels
   const rootModel = input.models.root
   if (!allowed.includes(rootModel.model)) throw new StopError(`the root model ${rootModel.model} is outside the allowed list (${allowed.join(', ')})`)
@@ -229,6 +232,8 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     Object.values(ledger.get<SubagentRecord>(subagentKey(record.unit.id))?.turns ?? {}).reduce((sum, counts) => sum + counts.started.length, 0)
   const subtree = (record: UnitRecord) => units.filter((each) => each.unit.id === record.unit.id || each.unit.id.startsWith(`${record.unit.id}.`))
   const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`
+  const counts = jobCounts(ledger)
+  const flaky = counts.flaky.map((command) => `\`${command.replace(/\|/g, '\\|')}\``)
   return [
     '',
     '## Measurements',
@@ -244,7 +249,8 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     `| Reports to the root agent, for each 1,000 units | ${perThousand(reports)} |`,
     `| User questions, for each 1,000 units | ${perThousand(questions)} |`,
     `| Subagents of each manager | ${managers.map((record) => `${record.unit.id}: ${subagents(record)}`).join('; ')} |`,
-    '| Jobs that the pool answers from its results | Not measured: the pool keeps no results in S1 |',
+    `| Jobs that the pool answers from its results | ${counts.kept} of ${counts.jobs} |`,
+    `| Flaky commands | ${flaky.join(', ') || 'none'} |`,
     '| Findings in samples, for each 100 build units | Not measured: samples come in S3 |',
     '| Scheduler time for each unit, from 10^3 to 10^6 units | Not measured: S2 |',
     '',

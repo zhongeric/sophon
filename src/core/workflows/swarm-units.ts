@@ -5,7 +5,7 @@ import { checkTails, failureText, isProtected, quote, type CheckResult, type Rep
 import { systemClock } from '../clock.ts'
 import { errorMessage } from '../errors.ts'
 import type { Ledger } from '../ledger.ts'
-import { overlayDiff, overlayFileSystem, unionOverlays, type Overlay, type OverlayState } from '../overlay.ts'
+import { overlayDiff, overlayFileSystem, unionOverlays, type JobOptions, type Overlay, type OverlayState } from '../overlay.ts'
 import { inScope } from '../plan.ts'
 import { isStrictPath, staticFindings, type Profile } from '../profiles.ts'
 import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
@@ -346,8 +346,9 @@ export function unitTree(context: SwarmContext) {
   const layered = (layers: Overlay[]) =>
     readOnly(layers.reduce((tree: FileSystem.FileSystem, layer) => overlayFileSystem(tree, blobs, { get: () => layer, set: () => {} }), deps.base))
 
-  async function runOracle(oracle: Oracle, layers: Overlay[], changed: string[]) {
-    const results = await deps.jobs.run(layers, oracleCommands(oracle, input.config, changed))
+  /** `options.retry` only where a failure refuses a done report or fails a shard (D14, SG3). */
+  async function runOracle(oracle: Oracle, layers: Overlay[], changed: string[], options?: JobOptions) {
+    const results = await deps.jobs.run(layers, oracleCommands(oracle, input.config, changed), options)
     return { passed: results.every((result) => result.status !== 'fail'), results }
   }
 
@@ -753,7 +754,7 @@ export function unitTree(context: SwarmContext) {
     const findings = staticFindings(await overlayDiff(layered(below), made, blobs), written(made), context.profiles)
     if (findings.length > 0)
       throw new Error(['the static rules of the repository refuse these lines:', ...findings.map((finding) => `${finding.location}: ${finding.title}. ${finding.recommendation}. Line: ${finding.evidence}`)].join('\n'))
-    const { passed, results } = await runOracle(record.unit.oracle, [...below, union], written(isManager(record) ? union : own))
+    const { passed, results } = await runOracle(record.unit.oracle, [...below, union], written(isManager(record) ? union : own), { retry: true })
     if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
     if (isManager(record)) ledger.put(`union:${record.unit.id}`, union)
   }
@@ -785,7 +786,7 @@ export function unitTree(context: SwarmContext) {
     const script = overlayState(ledger, `${record.unit.id}/script`).get()
     const scripted = await Promise.all(
       request.shards.map(async (files): Promise<ShardRun> => {
-        const { result, overlay } = await deps.jobs.transform([...below, script], { name: 'script', command: command.replaceAll('{files}', files.map(quote).join(' ')) }, files)
+        const { result, overlay } = await deps.jobs.transform([...below, script], { name: 'script', command: command.replaceAll('{files}', files.map(quote).join(' ')) }, files, { retry: true })
         const failed = result.status === 'fail'
         return { files, status: failed ? 'failed' : 'passed', output: overlay, failure: failed ? `the script failed\n${failures([result])}` : '' }
       }),
@@ -796,7 +797,7 @@ export function unitTree(context: SwarmContext) {
       const shards = await Promise.all(
         scripted.map(async (shard): Promise<ShardRun> => {
           if (shard.status === 'failed') return shard
-          const { passed, results } = await runOracle(oracle, [...below, shard.output], present(shard))
+          const { passed, results } = await runOracle(oracle, [...below, shard.output], present(shard), { retry: true })
           return passed ? shard : { ...shard, status: 'failed', failure: `the oracle failed\n${failures(results)}` }
         }),
       )
@@ -806,7 +807,7 @@ export function unitTree(context: SwarmContext) {
     const ran = scripted.filter((shard) => shard.status === 'passed')
     if (ran.length === 0) return { command, mode, shards: scripted, failure: '' }
     const files = ran.flatMap((shard) => shard.files)
-    const { results } = await runOracle(oracle, [...below, unionOverlays(ran.map((shard) => shard.output)).overlay], ran.flatMap(present))
+    const { results } = await runOracle(oracle, [...below, unionOverlays(ran.map((shard) => shard.output)).overlay], ran.flatMap(present), { retry: true })
     const failed = results.filter((result) => result.status === 'fail')
     const named = failed.map((result) => new Set(namedFiles(result.output, files)))
     const shards = scripted.map((shard): ShardRun => {

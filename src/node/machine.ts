@@ -52,6 +52,9 @@ export function cliMachine(host: boolean | undefined, log: (line: string) => voi
   return host ? localMachine : (tree) => dockerMachine(tree, { log })
 }
 
+/** A machine factory and the identity of its image, which is part of each job key (section 8.1). */
+export type ImageMachine = { factory: MachineFactory; image: string }
+
 /** The image of the local build container. The first local run builds it from containers/build. */
 export const buildImage = 'agent-factory-build'
 
@@ -105,6 +108,15 @@ function ensureImage(image: string, log: (line: string) => void): Promise<void> 
     ready.catch(() => images.delete(image))
   }
   return ready
+}
+
+/** The machine of the CLIs with its image: `host` with --host-machine, or else the ID of the build image, after it exists. */
+export async function cliImageMachine(host: boolean | undefined, log: (line: string) => void): Promise<ImageMachine> {
+  const factory = cliMachine(host, log)
+  if (host) return { factory, image: 'host' }
+  await ensureImage(buildImage, log)
+  const { stdout } = await docker('docker', ['image', 'inspect', '--format', '{{.Id}}', buildImage])
+  return { factory, image: stdout.trim() }
 }
 
 /** Runs one command in a running container. The time limit applies in the container, so that its kill also stops the children. */

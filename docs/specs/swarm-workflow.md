@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1.1 to S1.6 are built, on Node, without `interfaces` (S3). The real runs of the S1 exit are next. Section 16 is the build plan.
+Status: S1.1 to S1.6 are built, on Node, without `interfaces` (S3). The Node pool keeps results by job key (section 8.1). The real runs of the S1 exit are next. Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -226,7 +226,8 @@ type JobResult = { exit_code: number | null; output: string; outputs: string | n
 ```
 
 - **The key of a job is the SHA-256 of the job.** The same key gives the same result, so the pool keeps each result.
-  A result from the pool costs nothing.
+  A result from the pool costs nothing. On Node, the key also includes the setup command, which is not a job there
+  (section 8.2).
 - A failed key runs again one time in a run, before a repair (D14). A pass after a failure marks the command as flaky
   in the report.
 - **A job runs to its end when its caller stops.** A tool call that waits for a job can stop in a reset. The model
