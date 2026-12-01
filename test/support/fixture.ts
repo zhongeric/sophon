@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Contracts } from 'nanocode-ts'
@@ -12,6 +11,7 @@ import { codeReviewLoop, defaultModels, type LoopInput } from '../../src/core/wo
 import type { GitSource } from '../../src/node/git.ts'
 import { loadRepoConfig, nodeRun } from '../../src/node/platform.ts'
 import type { Script } from './scripted-model.ts'
+import { processTempDir } from './temp.ts'
 
 export const module = await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm'))))
 
@@ -44,7 +44,7 @@ export function withoutKey(repo: string): void {
  * of the base config.
  */
 export function fixtureRepo(options: { light?: boolean; strict?: boolean; config?: Record<string, unknown> } = {}): string {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-repo-'))
+  const repo = processTempDir('factory-repo-')
   const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' })
   const write = (path: string, content: string) => {
     mkdirSync(join(repo, path, '..'), { recursive: true })

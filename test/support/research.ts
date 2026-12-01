@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Contracts } from 'nanocode-ts'
 import { artifactId, isArtifactId } from '../../src/core/artifacts.ts'
@@ -14,6 +13,7 @@ import { nodeResearch } from '../../src/node/platform.ts'
 import { fakePulls } from './develop.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
 import type { Script, Turn } from './scripted-model.ts'
+import { processTempDir } from './temp.ts'
 
 export const holdoutPrefix = 'https://archive.example.org/holdout/'
 export const lenses = ['literature', 'catalogs']
@@ -161,7 +161,7 @@ export const prices: Prices = {
  * `config` replaces the config on main, and main also has the files of `committed`.
  */
 export function notebook(options: { config?: Record<string, unknown>; committed?: Record<string, string>; uncommitted?: Record<string, string> } = {}): { repo: string; origin: string; base: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-notebook-'))
+  const dir = processTempDir('factory-notebook-')
   const origin = join(dir, 'origin.git')
   const repo = join(dir, 'repo')
   const write = (files: Record<string, string>) => {
