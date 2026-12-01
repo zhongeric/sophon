@@ -28,11 +28,7 @@ import {
   type UsageRow,
 } from '../src/core/usage.ts'
 import { fileLedger } from '../src/node/ledger.ts'
-
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, structuredClone(value)) }
-}
+import { memoryLedger } from './support/ledger.ts'
 
 /**
  * A channel that answers each batch from `replies`. A batch without a reply has no answer yet. `events` keeps the order

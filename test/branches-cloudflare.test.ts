@@ -9,11 +9,11 @@ import { sqlBranches } from '../src/cloudflare/branches.ts'
 import { github } from '../src/cloudflare/github.ts'
 import { githubRepo } from '../src/cloudflare/repo.ts'
 import { systemClock } from '../src/core/clock.ts'
-import type { Ledger } from '../src/core/ledger.ts'
 import { hasConflictMarkers } from '../src/core/merge.ts'
 import { git } from '../src/node/git.ts'
 import { moveBase, parents } from './support/base-merge.ts'
 import { developRepo } from './support/develop.ts'
+import { memoryLedger } from './support/ledger.ts'
 import { mockServices } from './support/mock-services.ts'
 
 const read = async (tree: FileSystem.FileSystem, path: string) => new TextDecoder().decode(await tree.read(path))
@@ -41,11 +41,6 @@ function sqlHost(): Contracts.SqlHost {
       }
     },
   }
-}
-
-function memoryLedger(): Ledger {
-  const values = new Map<string, unknown>()
-  return { get: <T>(key: string) => values.get(key) as T | undefined, put: (key, value) => void values.set(key, structuredClone(value)) }
 }
 
 /** Run branches in SQL over the mock GitHub, whose repository is the origin, and a run branch with a change to src/math.ts, pushed. */

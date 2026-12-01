@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Ledger } from '../src/core/ledger.ts'
 import { crashRestartsKey, PlannedStop, plannedStopsKey } from '../src/core/planned-stop.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
 import { afterError, alarmBudgetMs, countRestart, initCounters, maxErrorRestarts, maxRestarts, preflightKey, progressLedger, restartAtKey } from '../src/cloudflare/alarm.ts'
 import { GitHubError } from '../src/cloudflare/github.ts'
-
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, value) }
-}
+import { memoryLedger } from './support/ledger.ts'
 
 const options = { now: 1_000, pauseSeconds: undefined }
 
