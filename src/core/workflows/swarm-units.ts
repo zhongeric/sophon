@@ -11,8 +11,9 @@ import { isStrictPath, staticFindings, type Profile } from '../profiles.ts'
 import { checkQuestions, PausedError, questionsSchema, type asker, type Question } from '../questions.ts'
 import { instructions, swarmRoles, type ModelChoice, type Role } from '../roles.ts'
 import { checkShards, checkUnits, namedFiles, oracleCommands, oracleProblems, providerOf, unitInputSchema, unitLimits, type Oracle, type OracleMode, type Unit, type UnitContext } from '../units.ts'
-import { BudgetStop } from '../usage.ts'
+import { BudgetStop, usageOf } from '../usage.ts'
 import { allowFiles, createWorkspace, guard, readOnly } from '../workspace.ts'
+import { summaryText, summaryView } from './swarm-summary.ts'
 import type { SwarmDeps, SwarmInput } from './swarm.ts'
 
 /**
@@ -440,11 +441,11 @@ export function unitTree(context: SwarmContext) {
   const reported = new Set<string>()
   /** When each idle manager gets its next turn for the reports that wait. */
   const wakes = new Map<string, number>()
-  /** The count of units in each summary state. */
-  const shown = new Map<string, number>()
-  /** The units that wait for the answer of a user question, and the count of open user questions. */
+  /** The summary of the subtree of each unit (section 6). */
+  const summaries = summaryView(deps.prices ?? {})
+  /** The units that wait for the answer of a user question, and the askers of each open user question. */
   let askers = new Set<string>()
-  let openQuestions = 0
+  let openAskers: string[][] = []
 
   const unreadOf = (parent: UnitNode, id: string, child: UnitNode | undefined) => (child && child.state !== 'ended' ? Math.max(0, child.reports - (parent.delivered[id] ?? 0)) : 0)
 
@@ -456,8 +457,7 @@ export function unitTree(context: SwarmContext) {
     const active = node.state === 'ended' ? 0 : (self ? 1 : 0) + node.below
     const state = node.state === 'ended' ? (node.ended ?? 'ended') : node.state === 'running' ? 'running' : node.manager && node.below > 0 ? 'waiting' : (node.last ?? 'waiting')
     if (state !== node.shown) {
-      if (node.shown) shown.set(node.shown, shown.get(node.shown)! - 1)
-      shown.set(state, (shown.get(state) ?? 0) + 1)
+      summaries.state(id, state)
       node.shown = state
     }
     if (node.state === 'idle' && node.pending > 0) wakes.set(id, node.at + context.wakeMs)
@@ -493,6 +493,7 @@ export function unitTree(context: SwarmContext) {
     }
     for (const child of record.children) node.pending += unreadOf(node, child, nodes.get(child))
     nodes.set(id, node)
+    if (!old) summaries.add(id, record.parent, record.unit.model)
     marked.add(id)
     if (node.reports !== (old?.reports ?? 0)) reported.add(id)
     const parent = record.parent === null ? undefined : nodes.get(record.parent)
@@ -521,8 +522,9 @@ export function unitTree(context: SwarmContext) {
   function showQuestions(queue: UserQuestion[]) {
     const open = queue.filter((entry) => entry.answer === null)
     const before = askers
-    askers = new Set(open.flatMap((entry) => entry.askers.map((asker) => asker.unit)))
-    openQuestions = open.length
+    openAskers = open.map((entry) => entry.askers.map((asker) => asker.unit))
+    askers = new Set(openAskers.flat())
+    summaries.questions(openAskers)
     for (const id of new Set([...before, ...askers])) if (before.has(id) !== askers.has(id)) refresh(id)
   }
 
@@ -1092,6 +1094,8 @@ export function unitTree(context: SwarmContext) {
     } finally {
       aborts.delete(id)
       turnsEnded += 1
+      // The usage of the turn changes the spend of the unit and of each manager above it.
+      summaries.usage(id, usageOf(ledger).agents.find((row) => row.step === id))
     }
   }
 
@@ -1103,10 +1107,10 @@ export function unitTree(context: SwarmContext) {
     return last.status === 'blocked' && last.questions.length > 0 ? null : last
   }
 
-  /** The units by state, an idle unit by its last report, and the open user questions: the summary of section 6. */
+  /** The summary of the root (section 6): the units by state, an idle unit by its last report, the open user questions and the spend. */
   function summaryLine(): string {
-    const counts = [...shown].filter(([, count]) => count > 0)
-    return `summary: ${nodes.size} units: ${counts.map(([state, count]) => `${count} ${state}`).join(', ')}${openQuestions > 0 ? `; ${openQuestions} open user questions` : ''}`
+    const root = summaries.summary(rootId)
+    return root ? `summary: ${summaryText(root)}` : ''
   }
 
   /**
@@ -1118,7 +1122,11 @@ export function unitTree(context: SwarmContext) {
     if (!unitRecord(ledger, rootId)) {
       const unit: Unit = { id: rootId, kind: 'plan', task: input.ask, scope: [''], oracle: { commands: [], files: [], base: 'fails' }, model: input.models.root.model }
       put(newRecord(unit, null, 0, {}))
-    } else for (const record of treeOf(ledger)) track(record)
+    } else {
+      for (const record of treeOf(ledger)) track(record)
+      for (const row of usageOf(ledger).agents) summaries.usage(row.step, row)
+      summaries.questions(openAskers)
+    }
     const running = new Map<string, Promise<void>>()
     let summary = { line: '', at: -Infinity }
     for (;;) {
@@ -1171,7 +1179,7 @@ export function unitTree(context: SwarmContext) {
     return end!
   }
 
-  return { run }
+  return { run, summaries: { summary: summaries.summary, own: summaries.own } }
 }
 
 /** The report of a run to the program agent: the counts, and the failed shards with the end of their output. */

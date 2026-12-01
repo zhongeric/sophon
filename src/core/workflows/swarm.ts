@@ -13,8 +13,9 @@ import { asker, type Channel } from '../questions.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
 import { subagentKey, type SubagentRecord } from '../subagents.ts'
-import { BudgetStop, budgetGate, checkPriced, costOf, formatUsd, priceOf, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
+import { BudgetStop, budgetGate, checkPriced, formatUsd, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
+import { summaryText, type SummaryView } from './swarm-summary.ts'
 import { limiter, overlayState, programRun, rootId, treeOf, unionOf, unitRecord, unitTree, type SwarmContext, type UnitRecord, type UnitReport } from './swarm-units.ts'
 
 /** The model of the root session. Each other unit names its own model. */
@@ -116,14 +117,15 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
     wakeMs: deps.wakeMs ?? defaultWakeMs,
   }
   let pr: { number: number; url: string } | null = null
+  const tree = unitTree(context)
   const finish = (status: SwarmStatus, note: string): SwarmResult => {
     const limit = gate.limit()
-    const text = renderReport(input, ledger, { status, note, pr }, prices, limit === undefined ? undefined : { limit, spent: gate.spent() }, deps.storage?.())
+    const text = renderReport(input, ledger, { status, note, pr }, prices, tree.summaries, limit === undefined ? undefined : { limit, spent: gate.spent() }, deps.storage?.())
     deps.files.write('report.md', text)
     return { status, pr, report: text }
   }
   try {
-    const end = await unitTree(context).run()
+    const end = await tree.run()
     if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
     const title = end.title ?? input.runId
     const union = ledger.get<Overlay>(`union:${rootId}`) ?? {}
@@ -203,19 +205,10 @@ function median(values: number[]): number | undefined {
 
 /**
  * The measurements of section 13 that a run on Node can give, and a line for each that waits for a later phase. The
- * spend of a unit is the spend of its agent, with its subagents. The spend of a subtree adds the units under it. A
- * spend that includes a model without a price is not known.
+ * spend of a unit is the spend of its agent, with its subagents, and the summary of a unit gives the spend of its
+ * subtree. A spend that includes a model without a price is not known.
  */
-function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, storage: { rows: number; bytes: number } | undefined): string[] {
-  const spend = new Map<string, number>()
-  const unpriced = new Set<string>()
-  for (const row of usageOf(ledger).agents) {
-    const price = priceOf(prices, row.model)
-    if (price) spend.set(row.step, (spend.get(row.step) ?? 0) + costOf(row.tokens, price))
-    else unpriced.add(row.step)
-  }
-  const spendOf = (records: UnitRecord[]) =>
-    records.some((record) => unpriced.has(record.unit.id)) ? undefined : records.reduce((sum, record) => sum + (spend.get(record.unit.id) ?? 0), 0)
+function measurements(ledger: Ledger, units: UnitRecord[], summaries: SummaryView, storage: { rows: number; bytes: number } | undefined): string[] {
   const usd = (value: number | undefined) => (value === undefined ? 'no price' : formatUsd(value))
   const perThousand = (count: number) => Math.round((count / units.length) * 1000)
   const builds = units.filter((record) => record.unit.kind === 'build')
@@ -239,7 +232,6 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
   const questions = ledger.get<unknown[]>('user-questions')?.length ?? 0
   const subagents = (record: UnitRecord) =>
     Object.values(ledger.get<SubagentRecord>(subagentKey(record.unit.id))?.turns ?? {}).reduce((sum, counts) => sum + counts.started.length, 0)
-  const subtree = (record: UnitRecord) => units.filter((each) => each.unit.id === record.unit.id || each.unit.id.startsWith(`${record.unit.id}.`))
   const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`
   const counts = jobCounts(ledger)
   const flaky = counts.flaky.map((command) => `\`${command.replace(/\|/g, '\\|')}\``)
@@ -251,7 +243,7 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     '| --- | --- |',
     `| Units | ${units.length}: ${(['plan', 'program', 'build'] as const).map((kind) => `${units.filter((record) => record.unit.kind === kind).length} ${kind}`).join(', ')} |`,
     `| Control: ledger rows and storage for each unit | ${storage ? `${Math.round(storage.rows / units.length)} rows, ${kb(storage.bytes / units.length)}` : 'not measured on this platform'} |`,
-    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => spendOf([record]) ?? [])))} |`,
+    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => summaries.own(record.unit.id) ?? [])))} |`,
     `| Build units done in their first report, by model | ${first.join('; ') || 'none'} |`,
     `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
     `| Refused done reports, starts, replaced units and turns of each manager | ${directed.join('; ')} |`,
@@ -265,8 +257,11 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     '',
     '| Subtree | Units | Spend |',
     '| --- | ---: | ---: |',
-    `| r (its own agent) | 1 | ${usd(spendOf([root]))} |`,
-    ...root.children.map((id) => unitRecord(ledger, id)!).map((record) => `| ${record.unit.id} | ${subtree(record).length} | ${usd(spendOf(subtree(record)))} |`),
+    `| r (its own agent) | 1 | ${usd(summaries.own(root.unit.id))} |`,
+    ...root.children.flatMap((id) => {
+      const summary = summaries.summary(id)
+      return summary ? [`| ${id} | ${summary.units} | ${usd(summary.usd)} |`] : []
+    }),
   ]
 }
 
@@ -275,15 +270,18 @@ function renderReport(
   ledger: Ledger,
   result: { status: SwarmStatus; note: string; pr: { url: string } | null },
   prices: Prices,
+  summaries: SummaryView,
   budget: { limit: number; spent: number } | undefined,
   storage: { rows: number; bytes: number } | undefined,
 ): string {
   const units = treeOf(ledger)
   const root = units[0]
   const end = root?.reports.at(-1)
+  const summary = root ? summaries.summary(rootId) : undefined
   return [
     `# Swarm run: ${end?.title ?? input.runId}`,
     '',
+    ...(summary ? [`- Summary: ${summaryText(summary)}`] : []),
     `- Result: ${result.status.toUpperCase()}. ${result.note}`,
     `- Source: ${input.source}, base ${input.baseRef} at ${input.base.slice(0, 12)}`,
     ...(result.pr ? [`- PR: ${result.pr.url}`] : []),
@@ -297,7 +295,7 @@ function renderReport(
           '',
           ...unitRows(ledger, units),
           ...programRows(ledger, units),
-          ...measurements(ledger, units, prices, storage),
+          ...measurements(ledger, units, summaries, storage),
         ]
       : []),
     '',
