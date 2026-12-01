@@ -28,6 +28,7 @@ import type { ResearchConfig } from '../src/core/research.ts'
 import { computeOf } from '../src/core/usage.ts'
 import { diskFileSystem } from '../src/node/disk.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
+import { memoryLedger } from './support/ledger.ts'
 
 const research: ResearchConfig = {
   egress: ['archive.example.org'],
@@ -51,15 +52,6 @@ const config: RepoConfig = { stack: 'Python', checks: {}, research }
 const bytes = (text: string) => new TextEncoder().encode(text)
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 const unit = (id: string, targets: string[] = []): PlanUnit => ({ id, targets, expected_seconds: 1 })
-
-function memoryLedger(): Ledger & { entries: Map<string, unknown> } {
-  const entries = new Map<string, unknown>()
-  return {
-    entries,
-    get: <T>(key: string) => (entries.has(key) ? (structuredClone(entries.get(key)) as T) : undefined),
-    put: (key, value) => void entries.set(key, structuredClone(value)),
-  }
-}
 
 /**
  * What each attempt of a unit does, in order: done after one running poll (ok), a bad last line, a wrong hash, exit 2,

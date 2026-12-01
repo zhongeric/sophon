@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import type { InputFile, ScanBoxes } from '../src/core/fanout.ts'
-import type { Ledger } from '../src/core/ledger.ts'
 import type { Plan } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
 import { runSweep, type SweepBox, type SweepContext } from '../src/core/research-sweep.ts'
@@ -16,6 +15,7 @@ import { nodeResearch } from '../src/node/platform.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
 import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
+import { memoryLedger } from './support/ledger.ts'
 import { archive, memoryData, notebook, prices, researchInput, researchScript, sweepConfig } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
 
@@ -33,14 +33,6 @@ const config: RepoConfig = { stack: 'Python', checks: {}, research }
 const bytes = (text: string) => new TextEncoder().encode(text)
 const decode = (data: Uint8Array) => new TextDecoder().decode(data)
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
-
-function memoryLedger(): Ledger {
-  const entries = new Map<string, unknown>()
-  return {
-    get: <T>(key: string) => (entries.has(key) ? (structuredClone(entries.get(key)) as T) : undefined),
-    put: (key, value) => void entries.set(key, structuredClone(value)),
-  }
-}
 
 /** What each attempt of a job does: it passes, exits with code 2, or prints a negative tls_passes. */
 type Kind = 'ok' | 'exit' | 'bad-passes'

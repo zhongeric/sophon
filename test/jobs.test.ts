@@ -10,12 +10,7 @@ import { jobRunner, resetJobStarts, type JobRecord } from '../src/cloudflare/job
 import { systemClock } from '../src/core/clock.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { PausedError } from '../src/core/questions.ts'
-
-/** A ledger in memory. A value goes through JSON, as in Durable Object SQL. */
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, JSON.parse(JSON.stringify(value))) }
-}
+import { memoryLedger } from './support/ledger.ts'
 
 /**
  * A machine whose jobs the test controls: a job runs until the test sets its state, and each start and kill is in

@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { Ledger } from '../src/core/ledger.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
 import { zeroTokens } from '../src/core/usage.ts'
 import type { LoopResult } from '../src/core/workflows/code-review-loop.ts'
 import { afterError, maxErrorRestarts, progressLedger } from '../src/cloudflare/alarm.ts'
 import { reviewPass, type ReviewRuns } from '../src/cloudflare/review.ts'
-
-function memoryLedger(): Ledger {
-  const state = new Map<string, unknown>()
-  return { get: <T>(key: string) => state.get(key) as T | undefined, put: (key, value) => void state.set(key, value) }
-}
+import { memoryLedger } from './support/ledger.ts'
 
 const options = { now: 1_000, pauseSeconds: undefined }
 const note = 'step1.patch.1 did not call submit_patch_log'
