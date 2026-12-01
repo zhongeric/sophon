@@ -1,6 +1,4 @@
 /** Scripted swarm runs with no model, for the scheduler cost of section 13 of docs/specs/swarm-workflow.md. */
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Contracts } from 'nanocode-ts'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
@@ -13,6 +11,7 @@ import { sqliteStore } from '../../src/node/platform.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
 import { memoryLedger } from './ledger.ts'
 import { memoryData } from './research.ts'
+import { processTempDir } from './temp.ts'
 
 /** What a scripted turn gets: the unit, the request and the prompt of the turn, the host tools of the unit, and its workspace. */
 export type ScriptedTurn = {
@@ -126,7 +125,7 @@ export type ScaleRun = { result: SwarmResult; units: number; reads: number; deli
  * wakeMs 0. A model request fails at once, so the run fails when the engine does not use the scripted turns.
  */
 export async function treeRun(plans: number, builds: number): Promise<ScaleRun> {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-scale-'))
+  const dir = processTempDir('factory-scale-')
   const ledger = countingLedger()
   const files: Record<string, string> = { '/README.md': '# Scale\n' }
   for (const index of range(plans)) files[`/src/p${index}/index.ts`] = 'export {}\n'
