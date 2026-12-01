@@ -440,32 +440,12 @@ export function unitTree(context: SwarmContext) {
   const reported = new Set<string>()
   /** When each idle manager gets its next turn for the reports that wait. */
   const wakes = new Map<string, number>()
-  /** The units of each summary state, in the order of treeOf. */
-  const shown = new Map<string, string[]>()
+  /** The count of units in each summary state. */
+  const shown = new Map<string, number>()
   /** The units that wait for the answer of a user question, and the count of open user questions. */
   let askers = new Set<string>()
   let openQuestions = 0
 
-  /** The order of treeOf: a child ID is the ID of its manager and its index in the list of the manager. */
-  const treeOrder = (a: string, b: string) => {
-    const left = a.split('.')
-    const right = b.split('.')
-    for (let index = 1; index < Math.min(left.length, right.length); index++) {
-      const difference = Number(left[index]) - Number(right[index])
-      if (difference !== 0) return difference
-    }
-    return left.length - right.length
-  }
-  const place = (ids: string[], id: string) => {
-    let low = 0
-    let high = ids.length
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (treeOrder(ids[middle]!, id) < 0) low = middle + 1
-      else high = middle
-    }
-    return low
-  }
   const unreadOf = (parent: UnitNode, id: string, child: UnitNode | undefined) => (child && child.state !== 'ended' ? Math.max(0, child.reports - (parent.delivered[id] ?? 0)) : 0)
 
   /** Computes the state of one unit from its node, and gives a change of its active count to its manager. */
@@ -476,11 +456,8 @@ export function unitTree(context: SwarmContext) {
     const active = node.state === 'ended' ? 0 : (self ? 1 : 0) + node.below
     const state = node.state === 'ended' ? (node.ended ?? 'ended') : node.state === 'running' ? 'running' : node.manager && node.below > 0 ? 'waiting' : (node.last ?? 'waiting')
     if (state !== node.shown) {
-      const old = shown.get(node.shown)
-      if (old) old.splice(place(old, id), 1)
-      const ids = shown.get(state) ?? []
-      ids.splice(place(ids, id), 0, id)
-      shown.set(state, ids)
+      if (node.shown) shown.set(node.shown, shown.get(node.shown)! - 1)
+      shown.set(state, (shown.get(state) ?? 0) + 1)
       node.shown = state
     }
     if (node.state === 'idle' && node.pending > 0) wakes.set(id, node.at + context.wakeMs)
@@ -1127,9 +1104,8 @@ export function unitTree(context: SwarmContext) {
 
   /** The units by state, an idle unit by its last report, and the open user questions: the summary of section 6. */
   function summaryLine(): string {
-    // The states in the order of their first unit in treeOf.
-    const counts = [...shown].filter(([, ids]) => ids.length > 0).sort(([, left], [, right]) => treeOrder(left[0]!, right[0]!))
-    return `summary: ${nodes.size} units: ${counts.map(([state, ids]) => `${ids.length} ${state}`).join(', ')}${openQuestions > 0 ? `; ${openQuestions} open user questions` : ''}`
+    const counts = [...shown].filter(([, count]) => count > 0)
+    return `summary: ${nodes.size} units: ${counts.map(([state, count]) => `${count} ${state}`).join(', ')}${openQuestions > 0 ? `; ${openQuestions} open user questions` : ''}`
   }
 
   /**
