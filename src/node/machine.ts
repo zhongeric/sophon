@@ -7,14 +7,18 @@ import { StopError } from '../core/stop.ts'
 
 const outputTailChars = 20_000
 
-let queue: Promise<unknown> = Promise.resolve()
+/** Gives a function that runs one command at a time, in the order of the calls. */
+function serializer(): <T>(run: () => Promise<T>) => Promise<T> {
+  let queue: Promise<unknown> = Promise.resolve()
+  return (run) => {
+    const result = queue.then(run, run)
+    queue = result.catch(() => undefined)
+    return result
+  }
+}
 
 /** Runs one command at a time across the whole host: parallel test runs slow each other down. */
-function serialize<T>(run: () => Promise<T>): Promise<T> {
-  const result = queue.then(run, run)
-  queue = result.catch(() => undefined)
-  return result
-}
+const serialize = serializer()
 
 export function runCommand(cwd: string, command: string, timeoutMs: number, allowed: string[]): Promise<{ exit_code: number | null; output: string }> {
   const names = new Set(allowed)
@@ -148,10 +152,12 @@ function containerCommand(container: string, command: string, timeoutMs: number,
 /**
  * Runs the commands of one worktree in a Docker container, as the user of this process. The worktree is the only mount,
  * so a command cannot read the ledger, the journals or the secrets of the run directory. The container gets only the
- * environment names of the config, never a host secret.
+ * environment names of the config, never a host secret. It runs one command at a time, and the containers of other
+ * worktrees run at the same time: the slots of a job pool limit the parallel jobs.
  */
 export function dockerMachine(tree: string, options: { image?: string; log?: (line: string) => void } = {}): Machine {
   const image = options.image ?? buildImage
+  const serial = serializer()
   const name = `agent-factory-${createHash('sha256').update(tree).digest('hex').slice(0, 12)}`
   const user = process.getuid && process.getgid ? ['--user', `${process.getuid()}:${process.getgid()}`] : []
   let ready: Promise<void> | undefined
@@ -164,7 +170,7 @@ export function dockerMachine(tree: string, options: { image?: string; log?: (li
   }
   return {
     run: (command, { env, timeoutMs }) =>
-      serialize(async () => {
+      serial(async () => {
         ready ??= start().catch((error: unknown) => {
           ready = undefined
           throw error
