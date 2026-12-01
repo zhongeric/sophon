@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Contracts } from 'nanocode-ts'
 import type { CiJob } from '../../src/core/ci.ts'
@@ -13,13 +12,14 @@ import { defaultDevelopModels, develop, type DevelopDeps, type DevelopInput, typ
 import { loadRepoConfig, nodeDevelop } from '../../src/node/platform.ts'
 import { credentials, memoryChannel, module, withoutKey } from './fixture.ts'
 import type { Script } from './scripted-model.ts'
+import { processTempDir } from './temp.ts'
 
 /**
  * A repository with add() on main, and a bare origin that the run pushes to. `config` replaces the checks config.
  * `merge` adds the merge permission to the config.
  */
 export function developRepo(config?: Record<string, unknown>, options: { merge?: MergeMethod } = {}): { repo: string; origin: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-develop-'))
+  const dir = processTempDir('factory-develop-')
   const origin = join(dir, 'origin.git')
   const repo = join(dir, 'repo')
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin])
@@ -48,7 +48,7 @@ export function developRepo(config?: Record<string, unknown>, options: { merge?:
 
 /** Pushes a commit with `files` to main on origin, as when another PR merges while a run works. Returns its commit ID. */
 export function pushBase(origin: string, files: Record<string, string>): string {
-  const clone = join(mkdtempSync(join(tmpdir(), 'factory-base-')), 'clone')
+  const clone = join(processTempDir('factory-base-'), 'clone')
   execFileSync('git', ['clone', '-q', origin, clone], { stdio: 'pipe' })
   const run = (...args: string[]) => execFileSync('git', args, { cwd: clone, stdio: 'pipe' }).toString().trim()
   run('config', 'user.email', 'other@example.com')

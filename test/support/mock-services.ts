@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { constants, tmpdir } from 'node:os'
@@ -10,6 +10,7 @@ import { commandResult, type BoxResult, type JobState } from '../../src/cloudfla
 import { probeOutputTokens } from '../../src/core/preflight.ts'
 import type { Provider } from '../../src/core/providers.ts'
 import { scriptedDispatch, type Script, type Turn } from './scripted-model.ts'
+import { processTempDir } from './temp.ts'
 
 export type MockComment = { id: number; issue: number; user: { login: string }; body: string; created_at: string; updated_at: string; html_url: string }
 type TreeEntry = { path: string; mode: string; type: string; sha: string | null }
@@ -286,7 +287,7 @@ export async function mockServices(
         const [mode, type] = meta.split(' ')
         return { name: path.slice(path.lastIndexOf('/') + 1), path, type: type === 'tree' ? 'dir' : type === 'commit' ? 'submodule' : mode === '120000' ? 'symlink' : 'file' }
       })
-  const machineRoot = mkdtempSync(join(tmpdir(), 'factory-machine-'))
+  const machineRoot = processTempDir('factory-machine-')
 
   const read = (request: IncomingMessage) =>
     new Promise<Buffer>((resolve) => {
@@ -614,7 +615,7 @@ export async function mockServices(
         })
         const inputs = [base_tree, ...tree.flatMap((entry) => (entry.sha ? [entry.sha] : []))]
         const sha = written(JSON.stringify(['tree', base_tree, tree]), inputs, () => {
-          const index = join(mkdtempSync(join(tmpdir(), 'factory-index-')), 'index')
+          const index = join(processTempDir('factory-index-'), 'index')
           const env = { GIT_INDEX_FILE: index }
           git(['read-tree', base_tree], undefined, env)
           for (const entry of tree)

@@ -1,8 +1,6 @@
 /** A swarm run with one build unit that adds src/sub.ts, for the tests of the jobs of a run. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { flattenLayers } from '../../src/core/job-keys.ts'
 import type { Ledger } from '../../src/core/ledger.ts'
@@ -14,6 +12,7 @@ import { loadRepoConfig, nodeSwarm } from '../../src/node/platform.ts'
 import { developRepo, fakePulls } from './develop.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
 import { scriptedDispatch, type Script, type Turn } from './scripted-model.ts'
+import { processTempDir } from './temp.ts'
 
 export const sub = 'export function sub(a: number, b: number): number {\n  return a - b\n}\n'
 const subTest = "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { sub } from '../src/sub.ts'\n\ntest('sub', () => assert.equal(sub(5, 3), 2))\n"
@@ -69,7 +68,7 @@ export async function runSub(options: { config?: Record<string, unknown>; unitCo
     runId: 'swarm-1',
     source: repo,
   }
-  const made = await nodeSwarm({ channel: memoryChannel().channel, credentials, dispatch: scriptedDispatch(script, turns), input, log: () => {}, module, pulls: fakePulls().pulls, repo, runsDir: mkdtempSync(join(tmpdir(), 'factory-swarm-')) })
+  const made = await nodeSwarm({ channel: memoryChannel().channel, credentials, dispatch: scriptedDispatch(script, turns), input, log: () => {}, module, pulls: fakePulls().pulls, repo, runsDir: processTempDir('factory-swarm-') })
   const deps = { ...made, jobs: options.wrap ? options.wrap(made.jobs) : made.jobs, wakeMs: 0 }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
