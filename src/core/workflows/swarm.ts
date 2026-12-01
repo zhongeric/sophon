@@ -191,14 +191,19 @@ function median(values: number[]): number | undefined {
 
 /**
  * The measurements of section 13 that a run on Node can give, and a line for each that waits for a later phase. The
- * spend of a unit is the spend of its agent, with its subagents. The spend of a subtree adds the units under it.
+ * spend of a unit is the spend of its agent, with its subagents. The spend of a subtree adds the units under it. A
+ * spend that includes a model without a price is not known.
  */
 function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, storage: { rows: number; bytes: number } | undefined): string[] {
   const spend = new Map<string, number>()
+  const unpriced = new Set<string>()
   for (const row of usageOf(ledger).agents) {
     const price = priceOf(prices, row.model)
     if (price) spend.set(row.step, (spend.get(row.step) ?? 0) + costOf(row.tokens, price))
+    else unpriced.add(row.step)
   }
+  const spendOf = (records: UnitRecord[]) =>
+    records.some((record) => unpriced.has(record.unit.id)) ? undefined : records.reduce((sum, record) => sum + (spend.get(record.unit.id) ?? 0), 0)
   const usd = (value: number | undefined) => (value === undefined ? 'no price' : formatUsd(value))
   const perThousand = (count: number) => Math.round((count / units.length) * 1000)
   const builds = units.filter((record) => record.unit.kind === 'build')
@@ -223,7 +228,6 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
   const subagents = (record: UnitRecord) =>
     Object.values(ledger.get<SubagentRecord>(subagentKey(record.unit.id))?.turns ?? {}).reduce((sum, counts) => sum + counts.started.length, 0)
   const subtree = (record: UnitRecord) => units.filter((each) => each.unit.id === record.unit.id || each.unit.id.startsWith(`${record.unit.id}.`))
-  const subtreeSpend = (record: UnitRecord) => subtree(record).reduce((sum, each) => sum + (spend.get(each.unit.id) ?? 0), 0)
   const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`
   return [
     '',
@@ -233,7 +237,7 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     '| --- | --- |',
     `| Units | ${units.length}: ${(['plan', 'program', 'build'] as const).map((kind) => `${units.filter((record) => record.unit.kind === kind).length} ${kind}`).join(', ')} |`,
     `| Control: ledger rows and storage for each unit | ${storage ? `${Math.round(storage.rows / units.length)} rows, ${kb(storage.bytes / units.length)}` : 'not measured on this platform'} |`,
-    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => spend.get(record.unit.id) ?? [])))} |`,
+    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => spendOf([record]) ?? [])))} |`,
     `| Build units done in their first report, by model | ${first.join('; ') || 'none'} |`,
     `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
     `| Refused done reports, starts, replaced units and turns of each manager | ${directed.join('; ')} |`,
@@ -246,8 +250,8 @@ function measurements(ledger: Ledger, units: UnitRecord[], prices: Prices, stora
     '',
     '| Subtree | Units | Spend |',
     '| --- | ---: | ---: |',
-    `| r (its own agent) | 1 | ${usd(spend.get(rootId))} |`,
-    ...root.children.map((id) => unitRecord(ledger, id)!).map((record) => `| ${record.unit.id} | ${subtree(record).length} | ${formatUsd(subtreeSpend(record))} |`),
+    `| r (its own agent) | 1 | ${usd(spendOf([root]))} |`,
+    ...root.children.map((id) => unitRecord(ledger, id)!).map((record) => `| ${record.unit.id} | ${subtree(record).length} | ${usd(spendOf(subtree(record)))} |`),
   ]
 }
 

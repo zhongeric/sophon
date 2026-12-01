@@ -156,7 +156,7 @@ test('the root starts units, gets their reports in one turn, and reports done wh
     /^\| Build units done in their first report, by model \| claude-opus-5-5: 1 of 1; gpt-6\.2-sol: 1 of 1 \|$/m,
     /^\| Refused done reports, starts, replaced units and turns of each manager \| r: 0, 1, 0, 2 \|$/m,
     /^\| Reports to the root agent, for each 1,000 units \| 667 \|$/m,
-    /^\| r\.2 \| 1 \| \$0\.0000 \|$/m,
+    /^\| r\.2 \| 1 \| no price \|$/m,
   ])
     assert.match(result.report, row)
   // The run of a ledger that finished ends again without a model turn.
