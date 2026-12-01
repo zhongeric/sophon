@@ -14,7 +14,7 @@ import { fileChannel, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
-import { fileLedger } from './ledger.ts'
+import { swarmLedger } from './ledger.ts'
 import { cliImageMachine } from './machine.ts'
 import { loadRepoConfig, nodeSwarm } from './platform.ts'
 
@@ -112,11 +112,12 @@ async function main(): Promise<number> {
 }
 
 function resumeInput(runsDir: string, runId: string): { input: SwarmInput; repo: string } {
-  const path = join(runsDir, runId, 'state.json')
-  if (!existsSync(path)) throw new StopError(`no run ${runId} in ${runsDir}`)
-  const ledger = fileLedger(path)
+  const dir = join(runsDir, runId)
+  if (!existsSync(join(dir, 'state.sqlite')) && !existsSync(join(dir, 'state.json'))) throw new StopError(`no run ${runId} in ${runsDir}`)
+  const ledger = swarmLedger(dir)
   const input = ledger.get<SwarmInput>('input')
   const repo = ledger.get<string>('repo')
+  ledger.close()
   if (!input || !repo) throw new StopError(`run ${runId} has no recorded input`)
   return { input, repo }
 }
