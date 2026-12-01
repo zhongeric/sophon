@@ -171,17 +171,23 @@ function programRows(ledger: Ledger, units: UnitRecord[]): string[] {
   ]
 }
 
+/** The commands of an oracle, and its files. */
+const oracleText = (oracle: UnitRecord['unit']['oracle']) => `${oracle.commands.join(', ') || 'none'}${oracle.files.length > 0 ? ` on ${oracle.files.join(', ')}` : ''}`
+
+/** The summary of the root first, and the run, its oracle and its units in a collapsed block. */
 function prBody(input: SwarmInput, ledger: Ledger, end: UnitReport): string {
   const units = treeOf(ledger)
   const root = units[0]!
   return [
     end.summary,
     '',
-    `A swarm run of agent-factory (${input.runId}): ${units.length - 1} units, each checked by an oracle that it could not change.`,
+    '<details><summary>Run, oracle and units</summary>',
+    '',
+    `agent-factory swarm run \`${input.runId}\` (${input.source}) opened this draft PR. The root oracle passed on the union of the units: ${oracleText(root.unit.oracle)}. Each other unit passed its own oracle, which it could not change.`,
     '',
     ...unitRows(ledger, units),
     '',
-    `Root oracle: ${root.unit.oracle.commands.join(', ')}, passed on the union.`,
+    '</details>',
   ].join('\n')
 }
 
@@ -280,7 +286,7 @@ function renderReport(
     ...(result.pr ? [`- PR: ${result.pr.url}`] : []),
     ...(root
       ? [
-          `- Root oracle: ${root.unit.oracle.commands.join(', ') || 'none'}${root.unit.oracle.files.length > 0 ? ` on ${root.unit.oracle.files.join(', ')}` : ''}`,
+          `- Root oracle: ${oracleText(root.unit.oracle)}`,
           `- Frozen files of the root: ${root.frozen?.join(', ') || 'none'}`,
           `- Files of the root: ${Object.keys(overlayState(ledger, rootId).get()).length}`,
           '',

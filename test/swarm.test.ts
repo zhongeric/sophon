@@ -141,6 +141,11 @@ test('the root starts units, gets their reports in one turn, and reports done wh
   assert.equal(result.pr?.url, 'https://github.com/acme/app/pull/9')
   assert.equal(run.pulls.state.opened[0]?.head, 'factory/swarm-1')
   assert.equal(run.pulls.state.opened[0]?.title, 'Add sub and mul')
+  const body = run.pulls.state.opened[0]?.body ?? ''
+  assert.ok(body.startsWith('Adds sub and mul.\n\n<details><summary>'), body)
+  assert.match(body, /The root oracle passed on the union of the units: tests on test\/sub\.test\.ts, test\/mul\.test\.ts\./)
+  assert.match(body, /^\| r\.2 \| build \| gpt-6\.2-sol \| src\/mul\.ts \| done: wrote mul \| 1 \| 1 \|$/m)
+  assert.ok(body.trimEnd().endsWith('</details>'), body)
   assert.equal(run.show('src/sub.ts'), sources.sub)
   assert.equal(run.show('src/mul.ts'), sources.mul)
   assert.equal(run.show('test/mul.test.ts'), tests.mul)

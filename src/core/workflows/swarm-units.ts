@@ -223,7 +223,7 @@ const reportTool: Contracts.HostTool = {
       status: { type: 'string', enum: ['done', 'failed', 'blocked'] },
       summary: { type: 'string', description: 'What you did, or why you failed or are blocked' },
       questions: reportQuestions,
-      title: { type: 'string', description: 'The root only, with done: the title of the PR' },
+      title: { type: 'string', description: 'The root only, with done: the title of the PR, as the recent commit titles of the repository write it' },
     },
     required: ['status', 'summary'],
     additionalProperties: false,
