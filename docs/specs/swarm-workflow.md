@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1 is built on Node, without `interfaces` (S3), and its exit runs are done (section 16.1). S2.1 to S2.4 and S2.6 are built on Node (section 16.2). Section 16 is the build plan.
+Status: S1 is built on Node, and its exit runs are done (section 16.1). Interface versions (`interfaces`, section 4.6) are built on Node. S2.1 to S2.4 and S2.6 are built on Node (section 16.2). Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
@@ -129,8 +129,9 @@ the children of the caller.
   starts one turn with all of them, at most one time in each 60 s.
 - **The host keeps these steps at all levels:** the job retries, the oracle gates, the union check, the sample and the
   limits. A manager cannot change or skip them.
-- A plan writes only before its first `start`. Its files at that start are its frozen files. A new child also reads
-  the changes of the siblings that reported `done`, for example to fix a union that failed.
+- Before its first `start`, a plan writes in its scope. Its files at that start are its frozen files. After that
+  start, it writes only its frozen files, in a draft (section 4.6). A new child also reads the changes of the siblings
+  that reported `done`, for example to fix a union that failed.
 - A turn that ends with an error is a `failed` report to the manager of the unit. For the root, the run fails.
 - **nanocode subagents** work inside a unit, for example scouts that survey a scope, or helpers for a few files. They
   share the workspace, the scope and the oracle of the unit, and they can send messages to each other. They cannot call
@@ -162,12 +163,27 @@ The union is the gate of a `done` report.
 A child cannot write an interface, because interfaces are outside its scope. When it needs a change, it reports
 `blocked` with an interface request: the file, the change and the reason. The request goes up the tree, through each
 manager, to the plan unit that froze the file. That agent examines all its requests in one turn. It gives a new
-version with `interfaces`, or a reason to refuse each request. After a new version:
+version with `interfaces`, or a reason to refuse each request.
+
+- **The draft.** After its first `start`, each write of a plan goes to its draft (`overlay:<id>/draft`), on its
+  overlay. The host refuses each write outside its frozen files, also a new file in its scope. Only the plan reads its
+  draft. Its children and its union do not.
+- **Versions.** The first `start` gives version 1. `interfaces` with a reason puts the draft into the overlay of the
+  plan, removes all entries from the draft, and gives the next version. The host refuses it when the draft changes
+  nothing. The record of the plan keeps the version.
+
+After a new version:
 
 - The strict review loop reads the interface diff.
-- Each child that passed runs its oracle again on the new base. A pass keeps its overlay. A failure goes to the
-  manager of the child as a report.
-- Each child that runs gets the new base at its next turn.
+- Each idle child whose last report is `done` runs its oracle again on the new version, with its overlay, or with its
+  union for a manager. A pass keeps its report. A failure adds a `failed` report of the child, with the version and
+  the failed output. Its manager gets it at its next turn. `wait_reports` accepts a manager with such reports.
+- Each child that runs reads the new version in its oracle runs, and in its workspace at its next turn.
+
+**No loop.** The run fails when the root reports `blocked` with questions 3 times in a row, and nothing changes between
+these reports. A change is an accepted `start`, `message`, `replace`, `cancel`, `answer` or `interfaces` of the
+root, or a new report of a unit. The report of the run gives the reason. The record of the root keeps the count, so a
+resumed run keeps it.
 
 ## 5. Rails
 
