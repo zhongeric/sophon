@@ -23,8 +23,9 @@ const pausedExitCode = 3
 const usage = `Usage: npm run swarm -- --ask <text> [options]
 
 Runs a swarm: a root agent plans units that work at the same time, each in its own scope and checked by an oracle that
-it cannot change, and directs them. Plan and program units direct their own build units. A program unit runs a script
-on shards of its scope. The host checks the union of the changes with the root oracle, and opens a draft PR.
+it cannot change, and directs them. A plan unit directs plan, program and build units, to a depth of 5. A program unit
+runs a script on shards of its scope, and directs only build units. The host checks the union of the changes with the
+root oracle, and opens a draft PR.
 
 Options:
   --repo <path>          Repository (default: current directory). It needs an origin on GitHub.

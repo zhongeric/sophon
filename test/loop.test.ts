@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -670,6 +670,8 @@ test('a run that crashed right after a patch commit keeps that commit when it re
   const keys = Object.keys(state)
   for (const key of keys.slice(keys.indexOf('step:step1.gate') + 1)) if (key.startsWith('step:') || key === 'result') delete state[key]
   writeFileSync(path, JSON.stringify(state))
+  // The ledger applies its log over the file at open, so the edited file is the state only without the log.
+  rmSync(join(dir, 'crash', 'state.log.jsonl'))
 
   // The patch log was accepted before the crash, so the resumed step runs no agent and no gate.
   const { calls, checker } = testCalls()
@@ -793,6 +795,7 @@ test('a resumed ledger from before D11, where the user accepted the rejection of
   state[questionsKey] = (state[questionsKey] as Record<string, unknown>[]).map(({ level: _level, rule: _rule, ...question }) => question)
   state['decisions'] = [...(state['decisions'] as Entry[]).filter((entry) => !accepted.some((answer) => answer.question === entry.question)), ...accepted]
   writeFileSync(path, JSON.stringify(state, null, 2))
+  rmSync(join(dir, 'accepted', 'state.log.jsonl'))
 
   const { channel, posted } = memoryChannel()
   const result = await runLoop(repo, 'accepted', dir, { channel, dispatch: dispatch() })

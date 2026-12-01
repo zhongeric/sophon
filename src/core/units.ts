@@ -19,8 +19,8 @@ export type Unit = { id: string; kind: UnitKind; task: string; scope: string[]; 
 /** A unit as an agent proposes it, without the ID. */
 export type UnitInput = Omit<Unit, 'id'>
 
-/** The limits of section 5. S1 runs a depth of at most 2: the root, its children and their children. */
-export const unitLimits = { children: 200, depth: 2, shards: 100_000 }
+/** The limits of section 5. The root is at depth 0, and a unit at the depth limit starts no units. */
+export const unitLimits = { children: 200, depth: 5, shards: 100_000 }
 
 /** Where the oracle of a program unit runs: on each shard, or one time on the output of all shards (section 4.2). */
 export type OracleMode = 'shard' | 'unit'
