@@ -11,7 +11,7 @@
   "merge": "squash",
   "tests": {
     "pattern": "^test/[^/]+\\.test\\.ts$",
-    "command": "node --disable-warning=ExperimentalWarning --test {tests}"
+    "command": "node --disable-warning=ExperimentalWarning --test --test-timeout=300000 {tests}"
   },
   "protect": [
     "package.json",
