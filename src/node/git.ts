@@ -166,6 +166,9 @@ async function removeWorktrees(repo: string, match: (path: string, branch: strin
   for (const entry of linked) if (match(entry.path, entry.branch)) await git(repo, 'worktree', 'remove', '--force', entry.path)
 }
 
+/** Removes the worktrees under `dir`, for example the checkouts of a run that ended. Their branches stay. */
+export const removeWorktreesUnder = (repo: string, dir: string) => removeWorktrees(repo, (path) => isUnder(path, dir))
+
 /** Removes the worktree of the branch, wherever it is, then deletes the branch. An absent branch counts as deleted. */
 async function deleteLocalBranch(repo: string, name: string): Promise<void> {
   await removeWorktrees(repo, (_path, branch) => branch === name)
