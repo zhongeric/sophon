@@ -1,6 +1,6 @@
 # Spec: the swarm workflow
 
-Status: S1 is built on Node, without `interfaces` (S3), and its exit runs are done (section 16.1). S2.1 to S2.4 are built on Node (section 16.2). Section 16 is the build plan.
+Status: S1 is built on Node, without `interfaces` (S3), and its exit runs are done (section 16.1). S2.1 to S2.4 and S2.6 are built on Node (section 16.2). Section 16 is the build plan.
 
 This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
 that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
