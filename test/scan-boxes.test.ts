@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { localScanBoxes, writeInputs } from '../src/node/scan-boxes.ts'
+import { tempDir } from './support/temp.ts'
 
-test('local scan boxes: setup creates files and environment for each fresh unit checkout', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: setup creates files and environment for each fresh unit checkout', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, {
     stack: 'python',
     checks: {},
@@ -37,8 +37,8 @@ test('local scan boxes: setup creates files and environment for each fresh unit 
   }
 })
 
-test('local scan boxes: a failed setup prevents the unit command', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: a failed setup prevents the unit command', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {}, setup: '(exit 7) # dependencies' })
   try {
     await boxes.start('run/u1', { command: 'touch output', inputs: [], timeoutMs: 5_000 })
@@ -57,8 +57,8 @@ test('local scan boxes: a failed setup prevents the unit command', async () => {
   }
 })
 
-test('local scan boxes: the unit time limit starts after the setup, and only the timer limits a unit', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: the unit time limit starts after the setup, and only the timer limits a unit', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {}, setup: 'sleep 0.6 # dependencies' })
   try {
     assert.equal(boxes.maxUnitMs, 2 ** 31 - 1)
@@ -77,8 +77,8 @@ test('local scan boxes: the unit time limit starts after the setup, and only the
   }
 })
 
-test('local scan boxes: a background helper does not delay a unit without setup', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: a background helper does not delay a unit without setup', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {} })
   const pidFile = join(dir, 'run', 'u1', 'pid')
   try {
@@ -109,8 +109,8 @@ test('local scan boxes: a background helper does not delay a unit without setup'
   }
 })
 
-test('writeInputs: a path through a committed symlink is refused', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('writeInputs: a path through a committed symlink is refused', (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   try {
     const root = join(dir, 'checkout')
     const outside = join(dir, 'outside')
@@ -170,8 +170,8 @@ async function hostWithUnit(dir: string, end: 'exit' | 'SIGINT' | 'SIGTERM'): Pr
 }
 
 for (const end of ['exit', 'SIGINT', 'SIGTERM'] as const) {
-  test(`local scan boxes: no unit process stays after the host ends with ${end}`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+  test(`local scan boxes: no unit process stays after the host ends with ${end}`, async (t) => {
+    const dir = tempDir(t, 'scan-boxes-')
     try {
       const pid = await hostWithUnit(dir, end)
       const deadline = Date.now() + 5_000
@@ -193,8 +193,8 @@ async function finish(boxes: ReturnType<typeof localScanBoxes>, slot: string) {
   return state.result
 }
 
-test('local scan boxes: only an egress job gets AGENT_FACTORY_EGRESS, and its requests reach the handler', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: only an egress job gets AGENT_FACTORY_EGRESS, and its requests reach the handler', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const seen: string[] = []
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {} }, {
     egress: async (request) => {
@@ -220,8 +220,8 @@ test('local scan boxes: only an egress job gets AGENT_FACTORY_EGRESS, and its re
   }
 })
 
-test('local scan boxes: without an egress handler, egress is false and an egress job does not start', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'scan-boxes-'))
+test('local scan boxes: without an egress handler, egress is false and an egress job does not start', async (t) => {
+  const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {} })
   try {
     assert.equal(boxes.egress, false)

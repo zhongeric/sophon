@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -11,17 +10,18 @@ import { newInput, parseWait, researchModels, resumeInput } from '../src/node/re
 import { memoryChannel } from './support/fixture.ts'
 import { notebook, researchScript, runResearch } from './support/research.ts'
 import { scriptedDispatch } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-research-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-research-runs-')
 const stops = (pattern: RegExp) => (error: unknown) => error instanceof StopError && pattern.test(error.message)
 
-test('research CLI: a bad --models file or a bad --wait stops with status 2 and names the option', () => {
+test('research CLI: a bad --models file or a bad --wait stops with status 2 and names the option', (t) => {
   const { repo } = notebook()
-  const models = join(mkdtempSync(join(tmpdir(), 'factory-research-models-')), 'models.json')
+  const models = join(tempDir(t, 'factory-research-models-'), 'models.json')
   writeFileSync(models, '{"generators":null}')
   const cli = fileURLToPath(new URL('../src/node/research.ts', import.meta.url))
   const run = (...args: string[]) =>
-    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', cli, '--repo', repo, '--program', 'p', '--runs-dir', runsDir(), ...args], { encoding: 'utf8' })
+    spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', cli, '--repo', repo, '--program', 'p', '--runs-dir', runsDir(t), ...args], { encoding: 'utf8' })
   const badModels = run('--models', models)
   assert.equal(badModels.status, 2, badModels.stderr)
   assert.match(badModels.stderr, /stop: --models .*models\.json: generators must be a list of two models/)
@@ -60,9 +60,9 @@ test('research CLI: researchModels refuses a models file with another shape', ()
   for (const [text, reason] of refused) assert.throws(() => researchModels(text, 'm.json'), stops(reason))
 })
 
-test('research CLI: a --models file retains valid thinking settings', async () => {
+test('research CLI: a --models file retains valid thinking settings', async (t) => {
   const { repo } = notebook()
-  const models = join(mkdtempSync(join(tmpdir(), 'factory-research-models-')), 'models.json')
+  const models = join(tempDir(t, 'factory-research-models-'), 'models.json')
   const choices = {
     intake: { provider: 'claude', model: 'm', thinking: 'low' },
     surveyor: { provider: 'codex', model: 'm', thinking: 'high' },
@@ -85,8 +85,8 @@ test('research CLI: parseWait refuses a wait that is not a number of 0 or more m
   for (const text of ['1h', 'abc', '', '-1', 'Infinity']) assert.throws(() => parseWait(text), stops(/^--wait must be a number of minutes of 0 or more/))
 })
 
-test('research CLI: a resume of a part 1 run fills in the new roles with the default models', () => {
-  const dir = runsDir()
+test('research CLI: a resume of a part 1 run fills in the new roles with the default models', (t) => {
+  const dir = runsDir(t)
   const sol = { provider: 'codex' as const, model: 'gpt-6.2-sol' }
   const { intake, generators, preregistrar } = defaultResearchModels
   const models = { intake, surveyor: sol, generators, preregistrar }
@@ -97,8 +97,8 @@ test('research CLI: a resume of a part 1 run fills in the new roles with the def
   assert.deepEqual(input.models, { ...defaultResearchModels, surveyor: sol })
 })
 
-test('research CLI: a resume fills a missing step1.cleanup model and keeps the recorded review models', () => {
-  const dir = runsDir()
+test('research CLI: a resume fills a missing step1.cleanup model and keeps the recorded review models', (t) => {
+  const dir = runsDir(t)
   const { cleanup: _cleanup, ...step1 } = defaultResearchModels.review.step1
   const review = { ...defaultResearchModels.review, step1: { ...step1, patch: { ...step1.patch, thinking: 'low' as const } } }
   mkdirSync(join(dir, 'r2'))
@@ -107,13 +107,13 @@ test('research CLI: a resume fills a missing step1.cleanup model and keeps the r
   assert.deepEqual(input.models.review, { ...review, step1: { ...review.step1, cleanup: defaultResearchModels.review.step1.cleanup } })
 })
 
-test('research CLI: a new run keeps --budget as the budget before the intake, so the intake recommends it and its cap replaces it', async () => {
+test('research CLI: a new run keeps --budget as the budget before the intake, so the intake recommends it and its cap replaces it', async (t) => {
   const { repo } = notebook()
   const { input } = await newInput({ repo, program: 'Find quiet dwarf galaxies in the deep fields.' }, 10)
   assert.equal(input.budget, 10)
   assert.equal(input.budgetOverride, undefined)
   const { channel, posted } = memoryChannel({ intake: '/answer\nQ1: a\nQ2: 40', pick: '/answer\nQ1: None' })
-  const { deps, result } = await runResearch(repo, runsDir(), input, { channel, dispatch: scriptedDispatch(researchScript(), []) })
+  const { deps, result } = await runResearch(repo, runsDir(t), input, { channel, dispatch: scriptedDispatch(researchScript(), []) })
   assert.equal(result.status, 'stopped', result.report)
   assert.ok(posted[0]!.questions.some((question) => question.recommendation === '10 USD'))
   assert.equal(deps.ledger.get<{ limit: number }>('budget')?.limit, 40)

@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, verify } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { appBotLogin, appJwt, githubAccess, githubApp, type BotLogins, type GitHubSecrets, type InstallationTokens } from '../src/cloudflare/github-app.ts'
 import { StopError } from '../src/core/stop.ts'
 import { mockServices } from './support/mock-services.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { format: 'pem', type: 'pkcs8' }, publicKeyEncoding: { format: 'pem', type: 'spki' } })
 const pkcs1 = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { format: 'pem', type: 'pkcs1' }, publicKeyEncoding: { format: 'pem', type: 'spki' } })
@@ -22,8 +20,8 @@ function signed(jwt: string): boolean {
 }
 
 /** The GitHub mock on an empty directory: the tests use only routes that do not read the repository. */
-async function withMock(app: { slug: string; installed: boolean; expiresInSeconds?: number } | undefined, run: (mock: Awaited<ReturnType<typeof mockServices>>) => Promise<void>) {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-app-'))
+async function withMock(t: TempOwner, app: { slug: string; installed: boolean; expiresInSeconds?: number } | undefined, run: (mock: Awaited<ReturnType<typeof mockServices>>) => Promise<void>) {
+  const repo = tempDir(t, 'factory-app-')
   const mock = await mockServices(repo, {
     app,
     botLogin: 'factory-bot',
@@ -37,7 +35,6 @@ async function withMock(app: { slug: string; installed: boolean; expiresInSecond
     await run(mock)
   } finally {
     await mock.close()
-    rmSync(repo, { force: true, recursive: true })
   }
 }
 
@@ -61,8 +58,8 @@ test('the App JWT has the RS256 header, the claims of the clock and a signature 
   assert.ok(signed(jwt))
 })
 
-test('with the App, many requests use one installation token, and a new one comes 5 minutes or less before it expires', async () => {
-  await withMock({ expiresInSeconds: 600, installed: true, slug: 'factory' }, async (mock) => {
+test('with the App, many requests use one installation token, and a new one comes 5 minutes or less before it expires', async (t) => {
+  await withMock(t, { expiresInSeconds: 600, installed: true, slug: 'factory' }, async (mock) => {
     const start = Date.now()
     let clock = start
     const { app, gh } = await githubAccess(appSecrets(mock.url), 'acme', 'app', new Map(), { now: () => clock })
@@ -84,8 +81,8 @@ test('with the App, many requests use one installation token, and a new one come
   })
 })
 
-test('the cache that the caller keeps gives the token to a new client', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('the cache that the caller keeps gives the token to a new client', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     const cache: InstallationTokens = new Map()
     await (await githubAccess(appSecrets(mock.url), 'acme', 'app', cache)).gh.json('GET', '/repos/acme/app')
     await (await githubAccess(appSecrets(mock.url), 'acme', 'app', cache)).gh.json('GET', '/repos/acme/app')
@@ -93,16 +90,16 @@ test('the cache that the caller keeps gives the token to a new client', async ()
   })
 })
 
-test('concurrent requests share one installation token request', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('concurrent requests share one installation token request', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     const { gh } = await githubAccess(appSecrets(mock.url), 'acme', 'app', new Map())
     await Promise.all([1, 2, 3].map(() => gh.json('GET', '/repos/acme/app')))
     assert.equal(mock.state.requests.filter((route) => route === 'POST /app/installations/42/access_tokens').length, 1)
   })
 })
 
-test('without the App secrets, requests carry GITHUB_TOKEN and no App route is called', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('without the App secrets, requests carry GITHUB_TOKEN and no App route is called', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     const { app, gh } = await githubAccess({ GITHUB_API_URL: mock.url, GITHUB_TOKEN: 'personal' }, 'acme', 'app', new Map())
     assert.equal(app, false)
     await gh.json('GET', '/repos/acme/app')
@@ -131,8 +128,8 @@ test('the client of githubAccess waits between its tries with the injected sleep
   }
 })
 
-test('with the App secrets and GITHUB_TOKEN, requests carry the installation token, never GITHUB_TOKEN', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('with the App secrets and GITHUB_TOKEN, requests carry the installation token, never GITHUB_TOKEN', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     const { app, gh } = await githubAccess({ ...appSecrets(mock.url), GITHUB_TOKEN: 'personal' }, 'acme', 'app', new Map())
     assert.equal(app, true)
     await gh.json('GET', '/repos/acme/app')
@@ -141,8 +138,8 @@ test('with the App secrets and GITHUB_TOKEN, requests carry the installation tok
   })
 })
 
-test('the App helper gives the App JWT client and an installation client that shares the token cache with githubAccess', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('the App helper gives the App JWT client and an installation client that shares the token cache with githubAccess', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     const cache: InstallationTokens = new Map()
     const { app, installation } = githubApp(appSecrets(mock.url), cache)
     assert.deepEqual(await app.json('GET', '/app'), { slug: 'factory' })
@@ -157,8 +154,8 @@ test('the App helper gives the App JWT client and an installation client that sh
   })
 })
 
-test('one App secret alone, or no credential at all, stops before any request and names the missing secret', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('one App secret alone, or no credential at all, stops before any request and names the missing secret', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     await stops(githubAccess({ GITHUB_API_URL: mock.url, GITHUB_APP_ID: '123', GITHUB_TOKEN: 'personal' }, 'acme', 'app', new Map()), /^GITHUB_APP_PRIVATE_KEY is not set/)
     await stops(githubAccess({ GITHUB_API_URL: mock.url, GITHUB_APP_PRIVATE_KEY: keys.privateKey }, 'acme', 'app', new Map()), /^GITHUB_APP_ID is not set/)
     await stops(githubAccess({ GITHUB_API_URL: mock.url }, 'acme', 'app', new Map()), /^GITHUB_TOKEN is not set/)
@@ -166,24 +163,24 @@ test('one App secret alone, or no credential at all, stops before any request an
   })
 })
 
-test('a PKCS#1 key stops before any request and names GITHUB_APP_PRIVATE_KEY', async () => {
-  await withMock({ installed: true, slug: 'factory' }, async (mock) => {
+test('a PKCS#1 key stops before any request and names GITHUB_APP_PRIVATE_KEY', async (t) => {
+  await withMock(t, { installed: true, slug: 'factory' }, async (mock) => {
     assert.match(pkcs1.privateKey, /BEGIN RSA PRIVATE KEY/)
     await stops(githubAccess({ ...appSecrets(mock.url), GITHUB_APP_PRIVATE_KEY: pkcs1.privateKey }, 'acme', 'app', new Map()), /^GITHUB_APP_PRIVATE_KEY is not an RSA key in PKCS#8/)
     assert.deepEqual(mock.state.requests, [])
   })
 })
 
-test('a repository without the App stops with the install link of the slug from GET /app', async () => {
-  await withMock({ installed: false, slug: 'sophon-factory' }, async (mock) => {
+test('a repository without the App stops with the install link of the slug from GET /app', async (t) => {
+  await withMock(t, { installed: false, slug: 'sophon-factory' }, async (mock) => {
     await stops(githubAccess(appSecrets(mock.url), 'acme', 'app', new Map()), /https:\/\/github\.com\/apps\/sophon-factory\/installations\/new/)
     assert.deepEqual(mock.state.requests, ['GET /repos/acme/app/installation', 'GET /app'])
     assert.ok(mock.state.authorizations.every((entry) => signed(entry.authorization.replace(/^Bearer /, ''))))
   })
 })
 
-test('the login of the App bot comes from GET /app with the App JWT, one time for each cache', async () => {
-  await withMock({ installed: true, slug: 'sophon-factory' }, async (mock) => {
+test('the login of the App bot comes from GET /app with the App JWT, one time for each cache', async (t) => {
+  await withMock(t, { installed: true, slug: 'sophon-factory' }, async (mock) => {
     const cache: BotLogins = new Map()
     assert.equal(await appBotLogin(appSecrets(mock.url), cache), 'sophon-factory[bot]')
     assert.equal(await appBotLogin(appSecrets(mock.url), cache), 'sophon-factory[bot]')
@@ -192,16 +189,16 @@ test('the login of the App bot comes from GET /app with the App JWT, one time fo
   })
 })
 
-test('without the App secrets, the login of the App bot is undefined and no request goes to GitHub', async () => {
-  await withMock({ installed: true, slug: 'sophon-factory' }, async (mock) => {
+test('without the App secrets, the login of the App bot is undefined and no request goes to GitHub', async (t) => {
+  await withMock(t, { installed: true, slug: 'sophon-factory' }, async (mock) => {
     assert.equal(await appBotLogin({ GITHUB_API_URL: mock.url, GITHUB_TOKEN: 'personal' }, new Map()), undefined)
     assert.equal(await appBotLogin({ GITHUB_API_URL: mock.url, GITHUB_APP_ID: '123' }, new Map()), undefined)
     assert.deepEqual(mock.state.requests, [])
   })
 })
 
-test('a failed GET /app is not cached', async () => {
-  await withMock(undefined, async (mock) => {
+test('a failed GET /app is not cached', async (t) => {
+  await withMock(t, undefined, async (mock) => {
     const cache: BotLogins = new Map()
     await assert.rejects(appBotLogin(appSecrets(mock.url), cache))
     assert.equal(cache.size, 0)

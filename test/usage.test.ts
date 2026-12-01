@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -29,6 +27,7 @@ import {
 } from '../src/core/usage.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 /**
  * A channel that answers each batch from `replies`. A batch without a reply has no answer yet. `events` keeps the order
@@ -111,8 +110,8 @@ test('costOf bills the input without the cached and cache-write tokens at the in
   assert.ok(Math.abs(usd - (600 * 3 + 300 * 0.3 + 100 * 3.75 + 50 * 15) / 1e6) < 1e-15)
 })
 
-test('recordUsage sums each agent and the run, counts missing fields as zero, and counts each event one time', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'factory-usage-')), 'state.json')
+test('recordUsage sums each agent and the run, counts missing fields as zero, and counts each event one time', (t) => {
+  const path = join(tempDir(t, 'factory-usage-'), 'state.json')
   const first = [
     call('r1', 1, { input_tokens: 100, input_tokens_details: { cached_tokens: 40, cache_write_tokens: 10 }, output_tokens: 20 }),
     toolCall,
@@ -220,7 +219,7 @@ test('clearBudget removes the limit without removing usage or reusing budget ans
   assert.notEqual(posted[1]?.batch, first.batch)
 })
 
-test('at the budget, concurrent checks post one notice for the round, and the run continues without a question', async () => {
+test('at the budget, concurrent checks post one notice for the round, and the run continues without a question', async (t) => {
   const { ledger, posted, notices, logs, gate } = spentTen()
   resolveBudget(ledger, 10)
   const one = gate()
@@ -236,7 +235,7 @@ test('at the budget, concurrent checks post one notice for the round, and the ru
 
   // A resumed run reads the notice of the round from the ledger, and does not post it again.
   const round = ledger.get<{ round: number }>('budget')?.round
-  await gate({}, fileLedgerCopy(ledger, ['budget', 'usage', `budget-notice.${round}`])).check()
+  await gate({}, fileLedgerCopy(t, ledger, ['budget', 'usage', `budget-notice.${round}`])).check()
   assert.equal(notices.length, 1)
 
   // A new budget is a new round, with its own notice.
@@ -443,7 +442,7 @@ test('the gate adds the extra rows to the spend, and the notice lists the three 
   assert.match(notices[0] ?? '', /^The run spent about \$16\.50 of its budget of \$16\.00\..* The most expensive steps: a \$10\.00, review\.1 \$5\.00, review\.4 \$1\.00\.$/)
 })
 
-test('a new given budget replaces the recorded one; the same value keeps a raise', async () => {
+test('a new given budget replaces the recorded one; the same value keeps a raise', async (t) => {
   const { ledger, posted, replies, gate } = spentTen()
   assert.equal(resolveBudget(ledger, undefined), undefined)
   assert.equal(resolveBudget(ledger, 5), 5)
@@ -453,7 +452,7 @@ test('a new given budget replaces the recorded one; the same value keeps a raise
   assert.equal(resolveBudget(ledger, 5), 12)
   assert.equal(resolveBudget(ledger, undefined), 12)
   assert.equal(resolveBudget(ledger, 30), 30)
-  assert.equal(resolveBudget(fileLedgerCopy(ledger), undefined), 30)
+  assert.equal(resolveBudget(fileLedgerCopy(t, ledger), undefined), 30)
 
   // A new budget above the spend lets a paused run go on without an answer.
   const paused = spentTen()
@@ -464,7 +463,7 @@ test('a new given budget replaces the recorded one; the same value keeps a raise
   assert.equal(paused.posted.length, 1)
 })
 
-test('a budget of the current invocation applies also when it is the same as the first given value', async () => {
+test('a budget of the current invocation applies also when it is the same as the first given value', async (t) => {
   const { ledger, posted, replies, gate } = spentTen()
   assert.equal(resolveBudget(ledger, 5), 5)
   await assert.rejects(gate().check(), PausedError)
@@ -473,22 +472,22 @@ test('a budget of the current invocation applies also when it is the same as the
   assert.equal(resolveBudget(ledger, 5), 12)
   // A resume with --budget 5 lowers the budget again, and a later resume without --budget keeps it.
   assert.equal(resolveBudget(ledger, 5, 5), 5)
-  assert.equal(resolveBudget(fileLedgerCopy(ledger), 5), 5)
+  assert.equal(resolveBudget(fileLedgerCopy(t, ledger), 5), 5)
   await assert.rejects(gate().check(), PausedError)
   assert.equal(posted.length, 2)
 })
 
 /** The same state in a new ledger object, as a resumed run reads it. */
-function fileLedgerCopy(ledger: Ledger, keys = ['budget']): Ledger {
-  const path = join(mkdtempSync(join(tmpdir(), 'factory-usage-')), 'state.json')
+function fileLedgerCopy(t: TempOwner, ledger: Ledger, keys = ['budget']): Ledger {
+  const path = join(tempDir(t, 'factory-usage-'), 'state.json')
   const copy = fileLedger(path)
   for (const key of keys) copy.put(key, ledger.get(key))
   return fileLedger(path)
 }
 
 const standard4 = { type: 'standard-4', vcpu: 4, gib: 12 }
-test('a repeated start keeps the first start time, and the first finish stays', () => {
-  const path = join(mkdtempSync(join(tmpdir(), 'factory-usage-')), 'state.json')
+test('a repeated start keeps the first start time, and the first finish stays', (t) => {
+  const path = join(tempDir(t, 'factory-usage-'), 'state.json')
   const ledger = fileLedger(path)
   startCompute(ledger, 'unit.c1.u1.1', 'unit u1', standard4, 1_000)
   startCompute(ledger, 'plan', 'plan', null, 2_000)

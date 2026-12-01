@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ScanBoxes } from '../src/core/fanout.ts'
@@ -13,8 +12,9 @@ import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { archive, fanOutConfig, notebook, prices, researchInput, researchScript, runResearch, sweepConfig } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-fanout-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-fanout-runs-')
 const config = { checks: { smoke: 'true' }, research: fanOutConfig }
 
 type Round = { head: string; pass: boolean; reason?: string; outputs: Record<string, string>; fanout?: { retries: number; units: { id: string; status: string; attempts: number }[] } }
@@ -48,10 +48,10 @@ const calibrations = (ledger: Ledger): Round[] => {
   }
 }
 
-test('research fan-out: a lost unit starts again, and merge gets the fetch outputs and gives the hashes of known and inject', { timeout: 300_000 }, async () => {
+test('research fan-out: a lost unit starts again, and merge gets the fetch outputs and gives the hashes of known and inject', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config })
   const { channel, notices } = memoryChannel({ pick: '/answer\nQ1: a' })
-  const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'f1'), { channel, dispatch: scriptedDispatch(researchScript(), []), scanBoxes: losing })
+  const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, 'f1'), { channel, dispatch: scriptedDispatch(researchScript(), []), scanBoxes: losing })
   assert.equal(result.status, 'ready', result.report)
   const rounds = calibrations(deps.ledger)
   assert.equal(rounds[0]?.fanout?.retries, 1)
@@ -73,10 +73,10 @@ test('research fan-out: a lost unit starts again, and merge gets the fetch outpu
   assert.ok(notices.some((text) => /, has 3 units of 180 expected seconds\.$/.test(text)), notices.join('\n'))
 })
 
-test('research fan-out: a fetch output at the path of a commit file replaces it at merge', { timeout: 300_000 }, async () => {
+test('research fan-out: a fetch output at the path of a commit file replaces it at merge', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config, committed: { 'runs/hyp-001/data/field-a.manifest.json': 'stale' } })
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-  const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'f4'), { channel, dispatch: scriptedDispatch(researchScript(), []) })
+  const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, 'f4'), { channel, dispatch: scriptedDispatch(researchScript(), []) })
   assert.equal(result.status, 'ready', result.report)
   assert.equal(calibrations(deps.ledger).at(-1)?.pass, true)
 })
@@ -85,7 +85,7 @@ for (const scenario of [
   { name: 'calibration', research: fanOutConfig, alias: 'runs/hyp-001/data/field-a.manifest.json' },
   { name: 'sweep', research: sweepConfig(), alias: 'data/field-000.txt' },
 ]) {
-  test(`research fan-out: ${scenario.name} merge replaces a committed file alias without writing through it`, { timeout: 300_000 }, async () => {
+  test(`research fan-out: ${scenario.name} merge replaces a committed file alias without writing through it`, { timeout: 300_000 }, async (t) => {
     const original = join(scenario.alias, '..', 'stale.txt')
     const { repo } = notebook({ config: { checks: { smoke: 'true' }, research: scenario.research }, committed: { [original]: 'stale' } })
     symlinkSync('stale.txt', join(repo, scenario.alias))
@@ -93,7 +93,7 @@ for (const scenario of [
     await git(repo, 'commit', '-m', 'file alias')
     const base = (await git(repo, 'rev-parse', 'HEAD')).trim()
     const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-    const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, `alias-${scenario.name}`), { channel, dispatch: scriptedDispatch(researchScript(), []) })
+    const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, `alias-${scenario.name}`), { channel, dispatch: scriptedDispatch(researchScript(), []) })
     assert.equal(result.status, 'ready', result.report)
     assert.equal(calibrations(deps.ledger).at(-1)?.pass, true)
 
@@ -106,12 +106,12 @@ for (const scenario of [
   })
 }
 
-test('research fan-out: a budget runs past intake and counts only the model cost, with no compute cost in the cap question or the notices', { timeout: 120_000 }, async () => {
+test('research fan-out: a budget runs past intake and counts only the model cost, with no compute cost in the cap question or the notices', { timeout: 120_000 }, async (t) => {
   const { repo, base } = notebook({ config })
   const input = researchInput(base, 'f2', { budget: 40 })
   const { channel, notices, posted } = memoryChannel({ pick: '/answer\nQ1: None' })
   const turns: Turn[] = []
-  const { result } = await runResearch(repo, runsDir(), input, { channel, dispatch: scriptedDispatch(researchScript(), turns) })
+  const { result } = await runResearch(repo, runsDir(t), input, { channel, dispatch: scriptedDispatch(researchScript(), turns) })
   // The run goes past intake to the pick, where the user picks no hypothesis.
   assert.equal(result.status, 'stopped', result.report)
   assert.ok(turns.some((turn) => turn.role === 'surveyor'))
@@ -121,9 +121,9 @@ test('research fan-out: a budget runs past intake and counts only the model cost
   assert.ok(!notices.some((text) => /container.prices?|compute cost/i.test(text)), notices.join('\n'))
 })
 
-test('research fan-out: a plan that runs again on a new copy adds its seconds to the compute meter', { timeout: 300_000 }, async () => {
+test('research fan-out: a plan that runs again on a new copy adds its seconds to the compute meter', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config })
-  const runs = runsDir()
+  const runs = runsDir(t)
   const input = researchInput(base, 'f3')
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
   const deps = await nodeResearch({

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { coreSections, freezePrereg } from '../src/core/prereg.ts'
@@ -14,14 +13,15 @@ import { fakePulls } from './support/develop.ts'
 import { credentials, memoryChannel, module } from './support/fixture.ts'
 import { archive, earlierPrereg, holdoutPrefix, notebook, prices, researchConfig, researchInput, researchScript, runResearch } from './support/research.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-research-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-research-runs-')
 const gitIn = (repo: string, ...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString()
 const stops = (pattern: RegExp) => (error: unknown) => error instanceof StopError && pattern.test(error.message)
 // The builder submits a blocked log, so these runs end at stage 5 before any push.
 const blocked = researchScript({ blockBuilder: true })
 
-test('research: each clean box is a new checkout at a new path, and only the last one stays', async () => {
+test('research: each clean box is a new checkout at a new path, and only the last one stays', async (t) => {
   const { repo, base } = notebook()
   gitIn(repo, 'commit', '--allow-empty', '-m', 'next head')
   const head = gitIn(repo, 'rev-parse', 'HEAD').trim()
@@ -35,7 +35,7 @@ test('research: each clean box is a new checkout at a new path, and only the las
     pulls: fakePulls().pulls,
     repo,
     reviewChannel: async () => channel,
-    runsDir: runsDir(),
+    runsDir: runsDir(t),
   })
   const first = await deps.cleanBox(base, 'calibrate.hyp-001.1')
   const location = await first.run('pwd', { env: [], timeoutMs: 10_000 })
@@ -64,9 +64,9 @@ test('research: each clean box is a new checkout at a new path, and only the las
   }
 })
 
-test('research: intake with a cap, surveys through the egress, two generators, the pick, an approval with a rejection, and the freeze', { timeout: 120_000 }, async () => {
+test('research: intake with a cap, surveys through the egress, two generators, the pick, an approval with a rejection, and the freeze', { timeout: 120_000 }, async (t) => {
   const { repo, origin, base } = notebook()
-  const runs = runsDir()
+  const runs = runsDir(t)
   const turns: Turn[] = []
   const web = archive()
   const { channel, posted } = memoryChannel({
@@ -161,11 +161,11 @@ test('research: intake with a cap, surveys through the egress, two generators, t
   assert.equal(again.length, 0)
 })
 
-test('research: a Drop answer at the approval removes the hypothesis without a freeze or a new round', { timeout: 120_000 }, async () => {
+test('research: a Drop answer at the approval removes the hypothesis without a freeze or a new round', { timeout: 120_000 }, async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const { channel, posted } = memoryChannel({ pick: '/answer\nQ1: a, c', 'approve.1': '/answer\nQ1: a\nQ2: c' })
-  const { result } = await runResearch(repo, runsDir(), researchInput(base, 'drop'), { channel, dispatch: scriptedDispatch(blocked, turns) })
+  const { result } = await runResearch(repo, runsDir(t), researchInput(base, 'drop'), { channel, dispatch: scriptedDispatch(blocked, turns) })
 
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(
@@ -180,10 +180,10 @@ test('research: a Drop answer at the approval removes the hypothesis without a f
   assert.match(result.report, /Dropped at the approval: hyp-003/)
 })
 
-test('research: with the standing answers of the notebook, the run confirms, picks and approves the recommendations and posts no question', { timeout: 120_000 }, async () => {
+test('research: with the standing answers of the notebook, the run confirms, picks and approves the recommendations and posts no question', { timeout: 120_000 }, async (t) => {
   const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, questions: 'recommended', research: researchConfig } })
   const { channel, posted } = memoryChannel({ intake: null, pick: null, 'approve.1': null })
-  const { result } = await runResearch(repo, runsDir(), researchInput(base, 'standing'), { channel, dispatch: scriptedDispatch(blocked, []) })
+  const { result } = await runResearch(repo, runsDir(t), researchInput(base, 'standing'), { channel, dispatch: scriptedDispatch(blocked, []) })
 
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(posted, [])
@@ -193,7 +193,7 @@ test('research: with the standing answers of the notebook, the run confirms, pic
   )
 })
 
-test('research: a fresh run creates the next version when the base has an identical prereg', { timeout: 120_000 }, async () => {
+test('research: a fresh run creates the next version when the base has an identical prereg', { timeout: 120_000 }, async (t) => {
   const { repo } = notebook()
   const previous = await freezePrereg({
     hypothesis: 'hyp-001',
@@ -205,7 +205,7 @@ test('research: a fresh run creates the next version when the base has an identi
   gitIn(repo, 'commit', '-m', 'freeze earlier prereg')
   const base = gitIn(repo, 'rev-parse', 'HEAD').trim()
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
-  const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'identical-base'), {
+  const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, 'identical-base'), {
     channel,
     dispatch: scriptedDispatch(blocked, []),
   })
@@ -225,9 +225,9 @@ test('research: a fresh run creates the next version when the base has an identi
   assert.deepEqual(deps.ledger.get('frozen'), result.frozen)
 })
 
-test('research: a resume commits a prereg left in the worktree before it records the freeze', { timeout: 120_000 }, async () => {
+test('research: a resume commits a prereg left in the worktree before it records the freeze', { timeout: 120_000 }, async (t) => {
   const { repo, base } = notebook()
-  const runs = runsDir()
+  const runs = runsDir(t)
   const input = researchInput(base, 'freeze-interrupted')
   const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
   const deps = await nodeResearch({
@@ -289,11 +289,11 @@ test('research: the CLI module runs no command when a test imports it', async ()
   assert.equal(process.exitCode, exit)
 })
 
-test('research: the user stops the run at intake, so no surveyor runs and no branch exists', async () => {
+test('research: the user stops the run at intake, so no surveyor runs and no branch exists', async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const { channel } = memoryChannel({ intake: '/answer\nQ1: b' })
-  const { result } = await runResearch(repo, runsDir(), researchInput(base, 'r2'), { channel, dispatch: scriptedDispatch(blocked, turns) })
+  const { result } = await runResearch(repo, runsDir(t), researchInput(base, 'r2'), { channel, dispatch: scriptedDispatch(blocked, turns) })
   assert.equal(result.status, 'stopped')
   assert.equal(result.branch, null)
   assert.deepEqual([...new Set(turns.map((turn) => turn.role))], ['intake'])
@@ -301,39 +301,39 @@ test('research: the user stops the run at intake, so no surveyor runs and no bra
   assert.equal(gitIn(repo, 'branch', '--list', 'factory/*'), '')
 })
 
-test('research: a missing egress secret and two generators of one family stop the run before the first turn', async () => {
+test('research: a missing egress secret and two generators of one family stop the run before the first turn', async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const { channel } = memoryChannel()
   const dispatch = scriptedDispatch(blocked, turns)
   await assert.rejects(
-    runResearch(repo, runsDir(), researchInput(base, 'r3'), { channel, dispatch, env: {} }),
+    runResearch(repo, runsDir(t), researchInput(base, 'r3'), { channel, dispatch, env: {} }),
     stops(/^egress: the secret ARCHIVE_TOKEN for archive\.example\.org is not set$/),
   )
   const opus = defaultResearchModels.intake
   const models = { ...defaultResearchModels, generators: [opus, opus] as [typeof opus, typeof opus] }
-  await assert.rejects(runResearch(repo, runsDir(), researchInput(base, 'r4', { models }), { channel, dispatch }), stops(/both use claude/))
+  await assert.rejects(runResearch(repo, runsDir(t), researchInput(base, 'r4', { models }), { channel, dispatch }), stops(/both use claude/))
   assert.equal(turns.length, 0)
 })
 
-test('research: the run reads the config and the holdout from the base commit, not from the working copy', async () => {
+test('research: the run reads the config and the holdout from the base commit, not from the working copy', async (t) => {
   const uncommitted = { 'research/new-holdout.json': JSON.stringify({ refuse: [holdoutPrefix], targets: ['t'] }) }
   const moved = notebook({ config: { checks: { smoke: 'true' }, research: { ...researchConfig, holdout: 'research/new-holdout.json' } }, uncommitted })
   const { channel } = memoryChannel()
   const turns: Turn[] = []
   const dispatch = scriptedDispatch(blocked, turns)
-  await assert.rejects(runResearch(moved.repo, runsDir(), researchInput(moved.base, 'r5'), { channel, dispatch }), stops(/^research\/new-holdout\.json at main: the file does not exist$/))
+  await assert.rejects(runResearch(moved.repo, runsDir(t), researchInput(moved.base, 'r5'), { channel, dispatch }), stops(/^research\/new-holdout\.json at main: the file does not exist$/))
   const plain = notebook({ config: { checks: { smoke: 'true' } }, uncommitted: { '.agent-factory.json': JSON.stringify({ research: researchConfig }) } })
-  await assert.rejects(runResearch(plain.repo, runsDir(), researchInput(plain.base, 'r6'), { channel, dispatch }), stops(/^\.agent-factory\.json at main has no research field$/))
+  await assert.rejects(runResearch(plain.repo, runsDir(t), researchInput(plain.base, 'r6'), { channel, dispatch }), stops(/^\.agent-factory\.json at main has no research field$/))
   assert.equal(turns.length, 0)
 })
 
-test('research: a surveyor that fails the claim check two times stops the run and names its lens', async () => {
+test('research: a surveyor that fails the claim check two times stops the run and names its lens', async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const { channel } = memoryChannel()
   await assert.rejects(
-    runResearch(repo, runsDir(), researchInput(base, 'r7'), { channel, dispatch: scriptedDispatch(researchScript({ failLens: 'catalogs' }), turns) }),
+    runResearch(repo, runsDir(t), researchInput(base, 'r7'), { channel, dispatch: scriptedDispatch(researchScript({ failLens: 'catalogs' }), turns) }),
     stops(/^the survey of lens "catalogs" failed its claim check 2 times$/),
   )
   assert.ok(!turns.some((turn) => turn.role === 'generator'))
@@ -341,18 +341,18 @@ test('research: a surveyor that fails the claim check two times stops the run an
   assert.ok(!turns.some((turn) => turn.request.includes('You ended the turn without calling submit_survey')))
 })
 
-test('research: parallel submits of a surveyor get no more than two tries', async () => {
+test('research: parallel submits of a surveyor get no more than two tries', async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const { channel } = memoryChannel()
   await assert.rejects(
-    runResearch(repo, runsDir(), researchInput(base, 'r7p'), { channel, dispatch: scriptedDispatch(researchScript({ parallelLens: 'catalogs' }), turns) }),
+    runResearch(repo, runsDir(t), researchInput(base, 'r7p'), { channel, dispatch: scriptedDispatch(researchScript({ parallelLens: 'catalogs' }), turns) }),
     stops(/^the survey of lens "catalogs" failed its claim check 2 times$/),
   )
   assert.ok(!turns.some((turn) => turn.role === 'generator'))
 })
 
-test('research: the intake cap replaces --budget, and an unreadable cap or pick answer gets its question again', { timeout: 120_000 }, async () => {
+test('research: the intake cap replaces --budget, and an unreadable cap or pick answer gets its question again', { timeout: 120_000 }, async (t) => {
   const { repo, base } = notebook()
   const { channel, posted } = memoryChannel({
     intake: '/answer\nQ1: a\nQ2: lots',
@@ -360,7 +360,7 @@ test('research: the intake cap replaces --budget, and an unreadable cap or pick 
     pick: '/answer\nQ1: I pick a and c',
     'pick.2': '/answer\nQ1: a',
   })
-  const { result, deps } = await runResearch(repo, runsDir(), researchInput(base, 'r10', { budgetOverride: 100 }), { channel, dispatch: scriptedDispatch(blocked, []) })
+  const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, 'r10', { budgetOverride: 100 }), { channel, dispatch: scriptedDispatch(blocked, []) })
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(
     posted.map((batch) => batch.batch),
@@ -376,20 +376,20 @@ test('research: the intake cap replaces --budget, and an unreadable cap or pick 
   )
 
   const uncapped = memoryChannel({ intake: '/answer\nQ2: No cap', pick: '/answer\nQ1: None' })
-  const second = await runResearch(repo, runsDir(), researchInput(base, 'r11', { budgetOverride: 100 }), { channel: uncapped.channel, dispatch: scriptedDispatch(blocked, []) })
+  const second = await runResearch(repo, runsDir(t), researchInput(base, 'r11', { budgetOverride: 100 }), { channel: uncapped.channel, dispatch: scriptedDispatch(blocked, []) })
   assert.equal(second.result.status, 'stopped')
   assert.equal(second.deps.ledger.get<{ limit?: number }>('budget')?.limit, undefined)
 })
 
-test('research: with no pick, or with no hypothesis, the run stops before any preregistrar', async () => {
+test('research: with no pick, or with no hypothesis, the run stops before any preregistrar', async (t) => {
   const { repo, base } = notebook()
   const turns: Turn[] = []
   const none = memoryChannel({ pick: '/answer\nQ1: None' })
-  const picked = await runResearch(repo, runsDir(), researchInput(base, 'r8'), { channel: none.channel, dispatch: scriptedDispatch(blocked, turns) })
+  const picked = await runResearch(repo, runsDir(t), researchInput(base, 'r8'), { channel: none.channel, dispatch: scriptedDispatch(blocked, turns) })
   assert.equal(picked.result.status, 'stopped')
   assert.match(picked.result.report, /You picked no hypothesis, so the run stopped after stage 3\./)
   const empty = memoryChannel()
-  const generated = await runResearch(repo, runsDir(), researchInput(base, 'r9'), { channel: empty.channel, dispatch: scriptedDispatch(researchScript({ noHypotheses: true }), turns) })
+  const generated = await runResearch(repo, runsDir(t), researchInput(base, 'r9'), { channel: empty.channel, dispatch: scriptedDispatch(researchScript({ noHypotheses: true }), turns) })
   assert.equal(generated.result.status, 'stopped')
   assert.ok(!empty.posted.some((batch) => batch.batch === 'pick'))
   assert.ok(!turns.some((turn) => turn.role === 'preregistrar'))

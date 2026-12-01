@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { JobResult } from '../src/core/overlay.ts'
 import { swarm } from '../src/core/workflows/swarm.ts'
 import { defaultConfig, hasSub, runSub, sub } from './support/swarm-sub.ts'
+import { tempDir } from './support/temp.ts'
 
 test('the engine asks the pool to run a failed key again only for a done report, not for base checks or run_oracle', async () => {
   const calls: { sub: boolean; retry: boolean }[] = []
@@ -29,8 +28,8 @@ test('the engine asks the pool to run a failed key again only for a done report,
   assert.ok(changed.slice(1).every((each) => each.retry), JSON.stringify(calls))
 })
 
-test('a flaky check fails at run_oracle, passes when the done report runs it again, and the report names it', async () => {
-  const marker = join(mkdtempSync(join(tmpdir(), 'factory-flaky-')), 'failed')
+test('a flaky check fails at run_oracle, passes when the done report runs it again, and the report names it', async (t) => {
+  const marker = join(tempDir(t, 'factory-flaky-'), 'failed')
   const flaky = `if test -e src/sub.ts && test ! -e ${marker}; then touch ${marker}; exit 1; fi`
   const config = { ...defaultConfig, checks: { flaky } }
   const run = await runSub({ config, unitCommands: ['check:flaky', 'tests'] })

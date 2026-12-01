@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -12,8 +10,9 @@ import { codeReviewLoop, type LoopInput, type LoopResult } from '../src/core/wor
 import { nodeRun } from '../src/node/platform.ts'
 import { credentials, fixed, fixtureRepo, gitSource, loopInput, memoryChannel, module, scriptFor } from './support/fixture.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-runs-')
 
 const budgetMs = 780_000
 
@@ -68,9 +67,9 @@ function testRunner(answers: (() => CheckResult[])[]) {
 
 const regateNote = 'the gate ran again after the end of a call stopped it'
 
-test('a cut of the targeted tests at a patch submit stops the call, and the next call runs the gate again and passes', async () => {
+test('a cut of the targeted tests at a patch submit stops the call, and the next call runs the gate again and passes', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = await loopInput(repo, 'regate-pass')
   const time = clock()
   const { turns, dispatch } = model(scriptFor({ tests: false }))
@@ -95,9 +94,9 @@ test('a cut of the targeted tests at a patch submit stops the call, and the next
   assert.match(resumed.result.report, new RegExp(`^- Step 1 patch: commit [0-9a-f]{12}; applied: bugs-001 \\(sub returns a - b\\); .*; ${regateNote}$`, 'm'))
 })
 
-test('a setup that the end of the call stops at a patch submit is a cut, not a failed setup', async () => {
+test('a setup that the end of the call stops at a patch submit is a cut, not a failed setup', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = await loopInput(repo, 'regate-setup')
   const time = clock()
   const { dispatch } = model(scriptFor({ tests: false }))
@@ -116,9 +115,9 @@ test('a setup that the end of the call stops at a patch submit is a cut, not a f
   assert.ok(!resumed.result.report.includes('the setup failed'), resumed.result.report)
 })
 
-test('a re-gate that fails gives the same patch session one more turn, and its new log counts', async () => {
+test('a re-gate that fails gives the same patch session one more turn, and its new log counts', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = await loopInput(repo, 'regate-fail')
   const time = clock()
   const base = scriptFor({ tests: false })
@@ -147,11 +146,11 @@ test('a re-gate that fails gives the same patch session one more turn, and its n
   assert.match(resumed.result.report, new RegExp(`^- Step 1 patch: commit [0-9a-f]{12}; applied: bugs-001 \\(sub returns a - b after the re-gate\\); .*; ${regateNote}$`, 'm'))
 })
 
-test('a result with no exit code while the call has time refuses the patch log', async () => {
+test('a result with no exit code while the call has time refuses the patch log', async (t) => {
   const repo = fixtureRepo()
   const input = await loopInput(repo, 'regate-time')
   const { turns, dispatch } = model(scriptFor({ tests: false, breakFirst: true }))
-  const run = await loopCall(repo, runsDir(), input, { now: () => 0, checker: testRunner([() => [killed('tests')]]), dispatch })
+  const run = await loopCall(repo, runsDir(t), input, { now: () => 0, checker: testRunner([() => [killed('tests')]]), dispatch })
 
   assert.ok(run.result, String(run.error))
   assert.equal(run.result.pass, true, run.result.report)
@@ -162,9 +161,9 @@ test('a result with no exit code while the call has time refuses the patch log',
   assert.ok(!run.result.report.includes(regateNote))
 })
 
-test('a cut of the ci commands at a light submit stops the call, and the next call runs the gate again and passes', async () => {
+test('a cut of the ci commands at a light submit stops the call, and the next call runs the gate again and passes', async (t) => {
   const repo = fixtureRepo({ light: true })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const given = await loopInput(repo, 'regate-light')
   const input = { ...given, config: { ...given.config, tests: null, ci: { ok: 'node -e "process.exit(0)"' } } }
   const time = clock()
@@ -196,9 +195,9 @@ test('a cut of the ci commands at a light submit stops the call, and the next ca
   assert.match(resumed.result.report, new RegExp(`^- Light review: commit [0-9a-f]{12}; .*; ${regateNote}$`, 'm'))
 })
 
-test('a patch agent whose gate still fails after 4 turns fails the run with the gate output', async () => {
+test('a patch agent whose gate still fails after 4 turns fails the run with the gate output', async (t) => {
   const repo = fixtureRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = await loopInput(repo, 'regate-limit')
   const time = clock()
   const { turns, dispatch } = model(scriptFor({ tests: false }))

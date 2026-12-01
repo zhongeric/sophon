@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { AgentRuntime, type Contracts } from 'nanocode-ts'
@@ -17,6 +15,7 @@ import { sqliteStore } from '../src/node/platform.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
 import { credentials, module } from './support/fixture.ts'
 import { scriptedDispatch, webSearch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const submitNote: Contracts.HostTool = {
   name: 'submit_note',
@@ -25,8 +24,8 @@ const submitNote: Contracts.HostTool = {
 }
 
 /** Two hosts on the same files, as a run and its resumed run. Each logs to `lines`, and each submit_note call counts. */
-function resumeSetup() {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-agent-resume-'))
+function resumeSetup(t: TempOwner) {
+  const dir = tempDir(t, 'factory-agent-resume-')
   const lines: string[] = []
   let submits = 0
   const host = (dispatch: Contracts.RuntimeOptions['dispatch']): AgentHost => ({
@@ -52,8 +51,8 @@ function resumeSetup() {
   return { host, spec, changed, submits: () => submits }
 }
 
-test('a turn that failed on a model error asks again under a new request ID when the run resumes', async () => {
-  const run = resumeSetup()
+test('a turn that failed on a model error asks again under a new request ID when the run resumes', async (t) => {
+  const run = resumeSetup(t)
   const turns: Turn[] = []
   const scripted = scriptedDispatch((turn) => (turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), turns)
   let credit = false
@@ -77,8 +76,8 @@ test('a turn that failed on a model error asks again under a new request ID when
   assert.equal(second.ledger.get('retries:note:task'), 1)
 })
 
-test('a turn that ends without its submit, also after the nudge, asks again under a new request ID, and the second such turn stops the run', async () => {
-  const run = resumeSetup()
+test('a turn that ends without its submit, also after the nudge, asks again under a new request ID, and the second such turn stops the run', async (t) => {
+  const run = resumeSetup(t)
   const turns: Turn[] = []
   let submits = false
   const dispatch = scriptedDispatch((turn) => (submits && turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), turns)
@@ -98,7 +97,7 @@ test('a turn that ends without its submit, also after the nudge, asks again unde
   assert.match(turns[asked]!.request, /Your last turn ended without a call to submit_note/)
 
   // Two such turns stop the run, so that D13 does not restart a run that ends the same way each time.
-  const other = resumeSetup()
+  const other = resumeSetup(t)
   const never = scriptedDispatch(() => ({ text: 'done' }), [])
   for (const expected of [/note did not call submit_note$/, /note did not call submit_note in 2 turns/]) {
     const host = other.host(never)
@@ -111,8 +110,8 @@ test('a turn that ends without its submit, also after the nudge, asks again unde
 
 const changedLine = 'note: the prompt of turn task changed, so the turn continues with the prompt of its journal'
 
-test('a resumed ask with a changed prompt drives the pending journal turn without a new request for its finished cell', async () => {
-  const run = resumeSetup()
+test('a resumed ask with a changed prompt drives the pending journal turn without a new request for its finished cell', async (t) => {
+  const run = resumeSetup(t)
   // The submit cell, then a second cell, then the end of the turn.
   const script: Script = (turn) => {
     // The cell builds the word, so that only the cell output, not the cell code, has it.
@@ -161,8 +160,8 @@ test('a resumed ask with a changed prompt drives the pending journal turn withou
   assert.deepEqual(run.changed(), [changedLine])
 })
 
-test('a resumed ask with a changed prompt returns the report of the finished journal turn with no model request', async () => {
-  const run = resumeSetup()
+test('a resumed ask with a changed prompt returns the report of the finished journal turn with no model request', async (t) => {
+  const run = resumeSetup(t)
   const turns: Turn[] = []
   const dispatch = scriptedDispatch((turn) => (turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), turns)
   const first = run.host(dispatch)
@@ -185,7 +184,7 @@ test('a resumed ask with a changed prompt returns the report of the finished jou
 })
 
 test('a resumed ask with a changed prompt still fails when the journal has no turn for the request ID', async (t) => {
-  const run = resumeSetup()
+  const run = resumeSetup(t)
   const dispatch = scriptedDispatch((turn) => (turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), [])
   const first = run.host(dispatch)
   const firstAgent = await openAgent(await run.spec(first), first)
@@ -210,8 +209,8 @@ test('a resumed ask with a changed prompt still fails when the journal has no tu
   assert.deepEqual(run.changed(), [])
 })
 
-test('a rejected beforeTurn opens no agent, and a completed turn leaves the usage of the agent in the ledger', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-agent-'))
+test('a rejected beforeTurn opens no agent, and a completed turn leaves the usage of the agent in the ledger', async (t) => {
+  const dir = tempDir(t, 'factory-agent-')
   const turns: Turn[] = []
   const dispatch = scriptedDispatch((turn) => (turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), turns)
   const host: AgentHost = {
@@ -246,8 +245,8 @@ test('a rejected beforeTurn opens no agent, and a completed turn leaves the usag
   assert.deepEqual(usageOf(fileLedger(join(dir, 'state.json'))).total, tokens)
 })
 
-test('the budget check also runs before the nudge turn, so a first turn that reaches the budget opens no nudge', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-agent-'))
+test('the budget check also runs before the nudge turn, so a first turn that reaches the budget opens no nudge', async (t) => {
+  const dir = tempDir(t, 'factory-agent-')
   const turns: Turn[] = []
   // The model ends each turn with a text and never calls the submit tool.
   const dispatch = scriptedDispatch(() => ({ text: 'done' }), turns)
@@ -279,8 +278,8 @@ test('the budget check also runs before the nudge turn, so a first turn that rea
   assert.equal(host.ledger.get('retries:note:task'), undefined)
 })
 
-test('a turn longer than the turn time of its spec logs a warning, and a short turn logs none', async () => {
-  const run = resumeSetup()
+test('a turn longer than the turn time of its spec logs a warning, and a short turn logs none', async (t) => {
+  const run = resumeSetup(t)
   const lines: string[] = []
   // Each model request moves the injected clock of the host 8 minutes forward.
   let offset = 0
@@ -295,7 +294,7 @@ test('a turn longer than the turn time of its spec logs a warning, and a short t
   assert.equal(lines.filter((line) => /warning/.test(line)).length, 1)
   assert.match(lines.find((line) => /warning/.test(line))!, /^note: warning: turn task took \d+ s, more than the turn time of 420 s$/)
 
-  const quick = resumeSetup()
+  const quick = resumeSetup(t)
   const quickLines: string[] = []
   const fast: AgentHost = { ...quick.host(scripted), log: (line) => quickLines.push(line) }
   await runTurn(fast, { ...(await quick.spec(fast)), turnMs: 7 * 60_000 }, 'Write a note.', 'submit_note')
@@ -306,8 +305,8 @@ const archive: Egress = { hosts: ['archive.example.org'], web_search: true }
 const page = 'archive page'
 
 /** A host with an EgressHost over an injected fetch that records each URL. Without `egress`, the host has no EgressHost. */
-function egressSetup(script: Script, options: { egress?: boolean; lock?: string[] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-agent-egress-'))
+function egressSetup(t: TempOwner, script: Script, options: { egress?: boolean; lock?: string[] } = {}) {
+  const dir = tempDir(t, 'factory-agent-egress-')
   const turns: Turn[] = []
   const fetched: string[] = []
   const artifacts = memoryArtifacts()
@@ -339,13 +338,13 @@ function egressSetup(script: Script, options: { egress?: boolean; lock?: string[
   return { host, spec, turns, fetched, artifacts }
 }
 
-test('an egress agent fetches an allowed URL in a cell, gets the body and the artifact ID, and has web search', async () => {
+test('an egress agent fetches an allowed URL in a cell, gets the body and the artifact ID, and has web search', async (t) => {
   const cell = [
     `const response = await fetch('https://archive.example.org/paper')`,
     `await tools.submit_note({ note: (await response.text()) + ' ' + response.headers.get('x-artifact-id') })`,
     `text('submitted')`,
   ].join('\n')
-  const run = egressSetup((turn) => (turn.output === null ? { cell } : { text: 'done' }))
+  const run = egressSetup(t, (turn) => (turn.output === null ? { cell } : { text: 'done' }))
   const output = await runTurn<{ note: string }>(run.host, await run.spec(archive), 'Read the paper.', 'submit_note')
   const id = createHash('sha256').update(page).digest('hex')
   assert.equal(output.note, `${page} ${id}`)
@@ -354,28 +353,28 @@ test('an egress agent fetches an allowed URL in a cell, gets the body and the ar
   assert.match(run.turns[0]!.request, webSearch)
 })
 
-test('openAgent refuses an egress spec when the host has no EgressHost', async () => {
-  const run = egressSetup(() => ({ text: 'done' }), { egress: false })
+test('openAgent refuses an egress spec when the host has no EgressHost', async (t) => {
+  const run = egressSetup(t, () => ({ text: 'done' }), { egress: false })
   await assert.rejects(openAgent(await run.spec(archive), run.host), /^Error: note: .*no egress/)
   assert.equal(run.host.ledger.get('session:note'), undefined)
   assert.equal(run.turns.length, 0)
 })
 
-test('openAgent allows web_search while the lock has a pending pattern: web search is outside the lock (RD9)', async () => {
-  const run = egressSetup(() => ({ text: 'done' }), { lock: ['https://archive.example.org/holdout/'] })
+test('openAgent allows web_search while the lock has a pending pattern: web search is outside the lock (RD9)', async (t) => {
+  const run = egressSetup(t, () => ({ text: 'done' }), { lock: ['https://archive.example.org/holdout/'] })
   const agent = await openAgent(await run.spec(archive), run.host)
   await agent.close()
   assert.notEqual(run.host.ledger.get('session:note'), undefined)
 })
 
-test('an agent without egress is offline: the cell fetch fails, the request has no web search, the host fetch is never called', async () => {
+test('an agent without egress is offline: the cell fetch fails, the request has no web search, the host fetch is never called', async (t) => {
   const cell = [
     `let note = 'FETCHED'`,
     `try { await fetch('https://archive.example.org/paper') } catch (error) { note = String(error) }`,
     `await tools.submit_note({ note })`,
     `text('submitted')`,
   ].join('\n')
-  const run = egressSetup((turn) => (turn.output === null ? { cell } : { text: 'done' }))
+  const run = egressSetup(t, (turn) => (turn.output === null ? { cell } : { text: 'done' }))
   const output = await runTurn<{ note: string }>(run.host, await run.spec(), 'Read the paper.', 'submit_note')
   assert.match(output.note, /network access is off for agents/)
   assert.deepEqual(run.fetched, [])

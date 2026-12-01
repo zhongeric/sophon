@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { AgentHost } from '../src/core/agent.ts'
@@ -15,6 +13,7 @@ import { loadRepoConfig, sqliteStore } from '../src/node/platform.ts'
 import { developRepo } from './support/develop.ts'
 import { credentials, module } from './support/fixture.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const changedMath = 'export function add(a: number, b: number): number {\n  return b + a\n}\n'
 const write = `await tools.Write({ file_path: '/repo/src/math.ts', content: ${JSON.stringify(changedMath)} })`
@@ -67,9 +66,9 @@ function recorded(inner: Checker) {
  * One build() on a new git branch of developRepo, with a scripted model and the checks on `machine`. Without `script`,
  * the model runs `cell` at the start of each turn. `timeLeft` is the time that the alarm call has left.
  */
-async function buildWith(options: { cell: string; machine: Machine; config?: Record<string, unknown>; script?: Script; timeLeft?: () => number; baseFiles?: Record<string, string>; active?: Profile[] }) {
+async function buildWith(t: TempOwner, options: { cell: string; machine: Machine; config?: Record<string, unknown>; script?: Script; timeLeft?: () => number; baseFiles?: Record<string, string>; active?: Profile[] }) {
   const { repo } = developRepo(options.config)
-  const dir = mkdtempSync(join(tmpdir(), 'factory-build-'))
+  const dir = tempDir(t, 'factory-build-')
   const config = await loadRepoConfig(repo)
   const base = execFileSync('git', ['rev-parse', 'main'], { cwd: repo }).toString().trim()
   const branch = await gitBranches(repo, join(dir, 'branches')).branch('factory/task-build-add', base)
@@ -105,7 +104,7 @@ async function buildWith(options: { cell: string; machine: Machine; config?: Rec
 
 const pass = { exit_code: 0, output: 'ok' }
 
-test('build: checkpoint refuses edits to inherited base files before and after a commit', { timeout: 60_000 }, async () => {
+test('build: checkpoint refuses edits to inherited base files before and after a commit', { timeout: 60_000 }, async (t) => {
   const { machine } = fakeMachine(() => pass)
   const inherited = 'pragma solidity ^0.8.28;\ncontract Base {\n  function caller() external view returns (address) { return msg.sender; }\n}\n'
   const replace = (content: string) => `await tools.Write({ file_path: '/repo/src/Base.sol', content: ${JSON.stringify(content)} })`
@@ -118,7 +117,7 @@ test('build: checkpoint refuses edits to inherited base files before and after a
     `await tools.Bash({ command: 'rm /repo/src/Base.sol' })`, tryCheckpoint,
     replace(inherited), trySubmit,
   ].join('\n')
-  const { output, result } = await buildWith({ cell, machine, baseFiles: { 'src/Base.sol': inherited }, active: profilesById(['solidity']) })
+  const { output, result } = await buildWith(t, { cell, machine, baseFiles: { 'src/Base.sol': inherited }, active: profilesById(['solidity']) })
 
   assert.equal(output.match(/edit refused: Error: checkpoint refused: restore the unchanged files from the base merge: src\/Base\.sol/g)?.length, 3)
   assert.doesNotMatch(output, /UNSAFE CHECKPOINT ACCEPTED/)
@@ -126,25 +125,25 @@ test('build: checkpoint refuses edits to inherited base files before and after a
   assert.equal(result.blocked, '')
 })
 
-test('build: submit refuses a reverted base file even when the tree matches HEAD', { timeout: 60_000 }, async () => {
+test('build: submit refuses a reverted base file even when the tree matches HEAD', { timeout: 60_000 }, async (t) => {
   const { machine } = fakeMachine(() => pass)
   const original = changedMath.replace('b + a', 'a + b')
   const cell = [
     `await tools.Write({ file_path: '/repo/src/math.ts', content: ${JSON.stringify(original)} })`, trySubmit,
     write, checkpoint, trySubmit,
   ].join('\n')
-  const { output, result } = await buildWith({ cell, machine, baseFiles: { 'src/math.ts': changedMath } })
+  const { output, result } = await buildWith(t, { cell, machine, baseFiles: { 'src/math.ts': changedMath } })
 
   assert.match(output, /submit refused: Error: submit refused: restore the unchanged files from the base merge: src\/math\.ts/)
   assert.equal(output.match(/LOG ACCEPTED/g)?.length, 1)
   assert.equal(result.blocked, '')
 })
 
-test('build: in a base merge, the submit runs no targeted test of the files that the base brings unchanged', { timeout: 60_000 }, async () => {
+test('build: in a base merge, the submit runs no targeted test of the files that the base brings unchanged', { timeout: 60_000 }, async (t) => {
   const { machine } = fakeMachine(() => pass)
   const own = `await tools.Write({ file_path: '/repo/src/extra.ts', content: 'export const extra = 1\\n' })`
   const submit = `await tools.submit_build_log(${JSON.stringify({ summary: 'merge', changes: [{ path: 'src/extra.ts', why: 'resolve' }], tests: [], blocked: '' })}); text('LOG ACCEPTED')`
-  const { calls, output, result } = await buildWith({ cell: [own, checkpoint, submit].join('\n'), machine, baseFiles: { 'src/math.ts': changedMath } })
+  const { calls, output, result } = await buildWith(t, { cell: [own, checkpoint, submit].join('\n'), machine, baseFiles: { 'src/math.ts': changedMath } })
 
   assert.match(output, /LOG ACCEPTED/)
   // test/add.test.ts imports only src/math.ts, which the base brings: the CI of the base tested it.
@@ -152,10 +151,10 @@ test('build: in a base merge, the submit runs no targeted test of the files that
   assert.equal(result.blocked, '')
 })
 
-test('build: run_checks runs only the configured checks, and submit runs the targeted tests and accepts the log when they pass', { timeout: 60_000 }, async () => {
+test('build: run_checks runs only the configured checks, and submit runs the targeted tests and accepts the log when they pass', { timeout: 60_000 }, async (t) => {
   const { commands, machine } = fakeMachine(() => pass)
   const cell = [write, checkpoint, `text('checks: ' + JSON.stringify(await tools.run_checks({})))`, trySubmit].join('\n')
-  const { calls, output, result } = await buildWith({ cell, machine })
+  const { calls, output, result } = await buildWith(t, { cell, machine })
 
   assert.deepEqual(calls.checks, [{ tests: false }])
   assert.deepEqual(calls.tests, [['test/add.test.ts']])
@@ -168,7 +167,7 @@ test('build: run_checks runs only the configured checks, and submit runs the tar
   assert.equal(result.blocked, '')
 })
 
-test('build: submit refuses the log when a targeted test fails, with the end of its output, and a second submit works', { timeout: 60_000 }, async () => {
+test('build: submit refuses the log when a targeted test fails, with the end of its output, and a second submit works', { timeout: 60_000 }, async (t) => {
   let runs = 0
   const { machine } = fakeMachine((command) => {
     if (!command.includes('--test')) return pass
@@ -176,7 +175,7 @@ test('build: submit refuses the log when a targeted test fails, with the end of 
     return runs === 1 ? { exit_code: 1, output: `START OF OUTPUT ${'x'.repeat(6_000)} not ok 1 - add: expected 5` } : pass
   })
   const cell = [write, checkpoint, trySubmit, trySubmit].join('\n')
-  const { calls, output, result } = await buildWith({ cell, machine })
+  const { calls, output, result } = await buildWith(t, { cell, machine })
 
   assert.match(output, /submit refused: .*the targeted tests failed \(test\/add\.test\.ts\)\. Fix the cause, checkpoint and submit again.*--- tests \(exit code 1\) ---.*not ok 1 - add: expected 5/)
   assert.doesNotMatch(output, /START OF OUTPUT/)
@@ -185,7 +184,7 @@ test('build: submit refuses the log when a targeted test fails, with the end of 
   assert.equal(result.blocked, '')
 })
 
-test('build: submit runs ci after the targeted tests, and refuses the log while a ci command fails, with the end of its output', { timeout: 60_000 }, async () => {
+test('build: submit runs ci after the targeted tests, and refuses the log while a ci command fails, with the end of its output', { timeout: 60_000 }, async (t) => {
   let runs = 0
   const { commands, machine } = fakeMachine((command) => {
     if (command !== 'npm run lint') return pass
@@ -199,7 +198,7 @@ test('build: submit runs ci after the targeted tests, and refuses the log while 
     ci: { lint: 'npm run lint', docs: { command: 'markdownlint {files}', files: '\\.md$' } },
   }
   const cell = [write, checkpoint, trySubmit, trySubmit].join('\n')
-  const { calls, output, result } = await buildWith({ cell, machine, config })
+  const { calls, output, result } = await buildWith(t, { cell, machine, config })
 
   assert.match(output, /submit refused: .*the ci commands failed \(ci lint\)\. Fix the cause, checkpoint and submit again.*--- ci lint \(exit code 1\) ---.*src\/math\.ts:2 operands swapped/)
   assert.doesNotMatch(output, /START OF OUTPUT/)
@@ -212,7 +211,7 @@ test('build: submit runs ci after the targeted tests, and refuses the log while 
   assert.equal(result.blocked, '')
 })
 
-test('build: submit refuses the log when the setup fails, with the end of the setup output', { timeout: 60_000 }, async () => {
+test('build: submit refuses the log when the setup fails, with the end of the setup output', { timeout: 60_000 }, async (t) => {
   const { commands, machine } = fakeMachine((command) => (command === 'npm ci' ? { exit_code: 2, output: `${'y'.repeat(6_000)} npm ERR! lockfile is out of date` } : pass))
   const config = {
     stack: 'TypeScript',
@@ -221,7 +220,7 @@ test('build: submit refuses the log when the setup fails, with the end of the se
     tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' },
   }
   const cell = [write, checkpoint, trySubmit, log('npm ci fails')].join('\n')
-  const { output, result } = await buildWith({ cell, machine, config })
+  const { output, result } = await buildWith(t, { cell, machine, config })
 
   assert.match(output, /submit refused: .*the setup failed, so the targeted tests \(test\/add\.test\.ts\) did not run\. Fix the cause.*--- setup \(exit code 2\) ---.*npm ERR! lockfile is out of date/)
   assert.doesNotMatch(output, /LOG ACCEPTED/)
@@ -229,10 +228,10 @@ test('build: submit refuses the log when the setup fails, with the end of the se
   assert.equal(result.blocked, 'npm ci fails')
 })
 
-test('build: a blocked log runs no tests', { timeout: 60_000 }, async () => {
+test('build: a blocked log runs no tests', { timeout: 60_000 }, async (t) => {
   const { commands, machine } = fakeMachine(() => pass)
   const cell = [write, checkpoint, log('add needs a decision')].join('\n')
-  const { calls, result } = await buildWith({ cell, machine })
+  const { calls, result } = await buildWith(t, { cell, machine })
 
   assert.equal(result.blocked, 'add needs a decision')
   assert.deepEqual(calls.checks, [])
@@ -240,7 +239,7 @@ test('build: a blocked log runs no tests', { timeout: 60_000 }, async () => {
   assert.deepEqual(commands, [])
 })
 
-test('build: with less than a minute left in the call, the tools run no command, and a new turn of the session continues the task', { timeout: 60_000 }, async () => {
+test('build: with less than a minute left in the call, the tools run no command, and a new turn of the session continues the task', { timeout: 60_000 }, async (t) => {
   const { commands, machine } = fakeMachine(() => pass)
   let left = 30_000
   const first = [write, checkpoint, `try { await tools.run_checks({}) } catch (error) { text('checks refused: ' + error) }`, log('', 'run the checks, then submit')].join('\n')
@@ -251,7 +250,7 @@ test('build: with less than a minute left in the call, the tools run no command,
     left = 600_000
     return { cell: trySubmit }
   }
-  const { calls, host, output, result, turns } = await buildWith({ cell: '', machine, script, timeLeft: () => left })
+  const { calls, host, output, result, turns } = await buildWith(t, { cell: '', machine, script, timeLeft: () => left })
 
   assert.match(output, /checks refused: Error: the alarm call of this run has 30 s left, so this turn runs no more commands\. Call submit_build_log now, with what is left to do in remaining\./)
   assert.match(output, /LOG ACCEPTED/)
@@ -266,7 +265,7 @@ test('build: with less than a minute left in the call, the tools run no command,
   assert.match(second.request, /Build task add\./)
 })
 
-test('build: when the end of the call stops the targeted tests of a submit, the host accepts the log with remaining, and the next turn runs them again', { timeout: 60_000 }, async () => {
+test('build: when the end of the call stops the targeted tests of a submit, the host accepts the log with remaining, and the next turn runs them again', { timeout: 60_000 }, async (t) => {
   let left = 200_000
   let runs = 0
   // The first test run uses the rest of the call, and the box stops it at the end of the call.
@@ -281,7 +280,7 @@ test('build: when the end of the call stops the targeted tests of a submit, the 
     left = 600_000
     return { cell: trySubmit }
   }
-  const { calls, host, result } = await buildWith({ cell: '', machine, script, timeLeft: () => left })
+  const { calls, host, result } = await buildWith(t, { cell: '', machine, script, timeLeft: () => left })
 
   assert.match(host.ledger.get<{ remaining: string }>('output:build.add')?.remaining ?? '', /The end of the alarm call stopped the targeted tests/)
   assert.deepEqual(calls.tests, [['test/add.test.ts'], ['test/add.test.ts']])
@@ -289,31 +288,31 @@ test('build: when the end of the call stops the targeted tests of a submit, the 
   assert.equal(result.remaining, undefined)
 })
 
-test('build: a test run with no exit code while the call has time is a failure, as before', { timeout: 60_000 }, async () => {
+test('build: a test run with no exit code while the call has time is a failure, as before', { timeout: 60_000 }, async (t) => {
   let runs = 0
   const { machine } = fakeMachine(() => (++runs > 1 ? pass : { exit_code: null, output: '[host] killed after 1800000 ms' }))
   const cell = [write, checkpoint, trySubmit, trySubmit].join('\n')
-  const { output, result } = await buildWith({ cell, machine, timeLeft: () => 600_000 })
+  const { output, result } = await buildWith(t, { cell, machine, timeLeft: () => 600_000 })
   assert.match(output, /submit refused: Error: the targeted tests failed/)
   assert.match(output, /LOG ACCEPTED/)
   assert.equal(result.remaining, undefined)
 })
 
-test('build: remaining is refused while the call has time, also on a platform without call limits', { timeout: 60_000 }, async () => {
+test('build: remaining is refused while the call has time, also on a platform without call limits', { timeout: 60_000 }, async (t) => {
   const { machine } = fakeMachine(() => pass)
   const cell = [write, checkpoint, `try { ${log('', 'more work')} } catch (error) { text('remaining refused: ' + error) }`, trySubmit].join('\n')
   for (const timeLeft of [undefined, () => 600_000]) {
-    const { output, result } = await buildWith({ cell, machine, ...(timeLeft ? { timeLeft } : {}) })
+    const { output, result } = await buildWith(t, { cell, machine, ...(timeLeft ? { timeLeft } : {}) })
     assert.match(output, /remaining refused: Error: remaining is only for a turn whose alarm call has no time left/)
     assert.match(output, /LOG ACCEPTED/)
     assert.equal(result.remaining, undefined)
   }
 })
 
-test('build: a task that is out of time at the end of each of its 4 turns is blocked, with what is left', { timeout: 60_000 }, async () => {
+test('build: a task that is out of time at the end of each of its 4 turns is blocked, with what is left', { timeout: 60_000 }, async (t) => {
   const { commands, machine } = fakeMachine(() => pass)
   const cell = [`try { await tools.checkpoint({ message: 'x' }) } catch {}`, write, log('', 'finish add')].join('\n')
-  const { result, turns } = await buildWith({ cell, machine, timeLeft: () => 10_000 })
+  const { result, turns } = await buildWith(t, { cell, machine, timeLeft: () => 10_000 })
 
   assert.equal(turns.filter((turn) => turn.output === null).length, 4)
   assert.equal(result.blocked, 'the task did not finish in 4 turns. What is left: finish add')

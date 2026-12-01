@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
@@ -14,6 +12,7 @@ import { sqliteStore } from '../src/node/platform.ts'
 import { credentials, module } from './support/fixture.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -35,8 +34,8 @@ const submitOnNudge: Script = (turn) => {
  * The hosts of several alarm calls on the same files. Each call gets a new ledger with a budget that is already spent
  * at its start (a fake clock), so the run can stop at each safe point after its first new work.
  */
-function callSetup() {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-planned-stop-'))
+function callSetup(t: TempOwner) {
+  const dir = tempDir(t, 'factory-planned-stop-')
   const turns: Turn[] = []
   const dispatch = scriptedDispatch(submitOnNudge, turns)
   const call = (): AgentHost => ({
@@ -58,8 +57,8 @@ function callSetup() {
   return { call, spec, turns }
 }
 
-test('a spent budget stops the run before the nudge, and a new call continues without a request for the finished turn', async () => {
-  const run = callSetup()
+test('a spent budget stops the run before the nudge, and a new call continues without a request for the finished turn', async (t) => {
+  const run = callSetup(t)
   const first = run.call()
   // The budget is spent at the start, but the first turn runs: the call has no new work yet (D12).
   await assert.rejects(runTurn(first, await run.spec(first, 'note'), 'Write a note.', 'submit_note'), PlannedStop)
@@ -102,8 +101,8 @@ test('a spent budget stops before a new step only after the call recorded new wo
   assert.doesNotThrow(() => open.safePoint?.())
 })
 
-test('two agents at the same time both stop at their safe points, and a new call finishes both', async () => {
-  const run = callSetup()
+test('two agents at the same time both stop at their safe points, and a new call finishes both', async (t) => {
+  const run = callSetup(t)
   const settled: string[] = []
   // The specs exist before the turns start, so both agents pass the first safe point before either turn ends.
   const turns = async (host: AgentHost) => {
@@ -169,8 +168,8 @@ test('a safe point stops before work that does not fit in the time that is left,
   assert.throws(() => budget.safePoint?.(), PlannedStop)
 })
 
-test('runTurn starts a turn only when the turn time of its spec fits in the time that the call has left', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-turn-time-'))
+test('runTurn starts a turn only when the turn time of its spec fits in the time that the call has left', async (t) => {
+  const dir = tempDir(t, 'factory-turn-time-')
   const turns: Turn[] = []
   const host: AgentHost = {
     module,

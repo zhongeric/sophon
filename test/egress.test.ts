@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { artifactSizeLimit } from '../src/core/artifacts.ts'
 import { checkEgress, egressFetch, runLock, type Egress, type EgressHost, type RunLock } from '../src/core/egress.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 type Call = { url: string; method: string; headers: Headers; body: Uint8Array | null; redirect: string | undefined }
 
@@ -15,7 +14,7 @@ const emptySha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 const secretValue = 's3cret-value'
 const base: Egress = { hosts: ['api.example.com', 'files.example.com'], web_search: false }
-const ledgerPath = () => join(mkdtempSync(join(tmpdir(), 'factory-egress-')), 'state.json')
+const ledgerPath = (t: TempOwner) => join(tempDir(t, 'factory-egress-'), 'state.json')
 
 /** An egress over a scripted fetch that records each call. The default answer is 200 with the text "ok". */
 function setup(options: { egress?: Partial<Egress>; answer?: (call: Call, index: number) => Response; lock?: RunLock; secret?: string } = {}) {
@@ -408,8 +407,8 @@ test('a redirect hop over max_request_bytes is refused, and nothing is stored', 
   assert.deepEqual(await run.artifacts.list(), [])
 })
 
-test('the run lock refuses a matching first URL', async () => {
-  const lock = runLock(fileLedger(ledgerPath()), ['https://api.example.com/holdout'])
+test('the run lock refuses a matching first URL', async (t) => {
+  const lock = runLock(fileLedger(ledgerPath(t)), ['https://api.example.com/holdout'])
   const run = setup({ lock })
   await refuses(run.egress('https://api.example.com/holdout/paper.pdf'), /lock: https:\/\/api\.example\.com\/holdout\/paper\.pdf is locked/)
   await refuses(run.egress('https://API.example.com/holdout#x'), /lock/)
@@ -418,16 +417,16 @@ test('the run lock refuses a matching first URL', async () => {
   assert.equal(run.calls.length, 1)
 })
 
-test('the run lock refuses a matching redirect hop', async () => {
-  const lock = runLock(fileLedger(ledgerPath()), ['https://files.example.com/holdout/'])
+test('the run lock refuses a matching redirect hop', async (t) => {
+  const lock = runLock(fileLedger(ledgerPath(t)), ['https://files.example.com/holdout/'])
   const run = setup({ lock, answer: () => redirect(302, 'https://files.example.com/holdout/a') })
   await refuses(run.egress('https://api.example.com/a'), /redirect to https:\/\/files\.example\.com\/holdout\/a: lock/)
   assert.equal(run.calls.length, 1)
   assert.deepEqual(await run.artifacts.list(), [])
 })
 
-test('the run lock refuses a trailing dot on the host and escaped letters in the path and query, on the first URL and on a redirect hop', async () => {
-  const lock = runLock(fileLedger(ledgerPath()), ['https://api.example.com/holdout', 'https://api.example.com/papers?range=holdout'])
+test('the run lock refuses a trailing dot on the host and escaped letters in the path and query, on the first URL and on a redirect hop', async (t) => {
+  const lock = runLock(fileLedger(ledgerPath(t)), ['https://api.example.com/holdout', 'https://api.example.com/papers?range=holdout'])
   const spellings = [
     'https://api.example.com./holdout/x',
     'https://api.example.com/%68oldout/x',
@@ -448,8 +447,8 @@ test('the run lock refuses a trailing dot on the host and escaped letters in the
   assert.ok(!lock.locked('https://api.example.com/hold%2Fout/x'))
 })
 
-test('an unlock opens the pattern, and a new lock over the same ledger keeps it', async () => {
-  const path = ledgerPath()
+test('an unlock opens the pattern, and a new lock over the same ledger keeps it', async (t) => {
+  const path = ledgerPath(t)
   const patterns = ['https://api.example.com/holdout', 'https://files.example.com/secret']
   const lock = runLock(fileLedger(path), patterns)
   assert.deepEqual(lock.pending(), patterns)
@@ -633,8 +632,8 @@ test('checkEgress refuses a secret that is not a valid header value, and the mes
   }
 })
 
-test('checkEgress accepts web_search while the lock has a pending pattern: web search is outside the lock (RD9)', () => {
-  const lock = runLock(fileLedger(ledgerPath()), ['https://api.example.com/holdout'])
+test('checkEgress accepts web_search while the lock has a pending pattern: web search is outside the lock (RD9)', (t) => {
+  const lock = runLock(fileLedger(ledgerPath(t)), ['https://api.example.com/holdout'])
   checkEgress({ ...base, web_search: true }, checkHost(lock))
   assert.deepEqual(lock.pending(), ['https://api.example.com/holdout'])
 })

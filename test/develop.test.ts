@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { hasConflictMarkers } from '../src/core/merge.ts'
@@ -20,16 +19,17 @@ import { developInput, developScript, developRepo, fakePulls, mergeCommit, pause
 import { parents } from './support/base-merge.ts'
 import { credentials, memoryChannel, module, withoutKey } from './support/fixture.ts'
 import { probeNetwork, scriptedDispatch, webSearch, type Turn } from './support/scripted-model.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 import { visible, visibleLines, visibleWords } from './support/visible.ts'
 
-const runsDir = () => mkdtempSync(join(tmpdir(), 'factory-runs-'))
+const runsDir = (t: TempOwner) => tempDir(t, 'factory-runs-')
 /** The turns of the planner session and of the spec agent, in order: 'intake' and 'plan' are the two turns of the planner (D19). */
 const planningTurns = (turns: Turn[]) =>
   turns.filter((turn) => turn.output === null && (turn.role === 'planner' || turn.role === 'spec')).map((turn) => (turn.role === 'spec' ? 'spec' : planTurn(turn.request) ? 'plan' : 'intake'))
 
-test('develop: a resume fills a missing step1.cleanup model and keeps the recorded models', async () => {
+test('develop: a resume fills a missing step1.cleanup model and keeps the recorded models', async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const input = await developInput(repo, 'old-models')
   const { cleanup: _cleanup, ...step1 } = input.models.review.step1
   const recorded = {
@@ -60,13 +60,13 @@ test('developModels: drops a stale intake override and keeps spec, planner and b
   assert.deepEqual(developModels(stale), { ...defaultDevelopModels, builder })
 })
 
-test('develop: intake, plan, parallel builders on their own branches, draft PR, a CI repair, the review loop, a ready PR', { timeout: 120_000 }, async () => {
+test('develop: intake, plan, parallel builders on their own branches, draft PR, a CI repair, the review loop, a ready PR', { timeout: 120_000 }, async (t) => {
   const { repo, origin } = developRepo()
   const turns: Turn[] = []
   const { channel, posted } = memoryChannel()
   const github = fakePulls([false, true])
   const prices = { 'claude-opus-5-5': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 }, 'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 } }
-  const result = await runDevelop(repo, runsDir(), { channel, dispatch: scriptedDispatch(probeNetwork(developScript(), 'builder'), turns), prices, pulls: github.pulls, runId: 'dev' })
+  const result = await runDevelop(repo, runsDir(t), { channel, dispatch: scriptedDispatch(probeNetwork(developScript(), 'builder'), turns), prices, pulls: github.pulls, runId: 'dev' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.equal(result.branch, 'factory/dev-add-sub-mul')
@@ -158,9 +158,9 @@ test('develop: intake, plan, parallel builders on their own branches, draft PR, 
   assert.doesNotMatch(result.report, /^Budget:/m)
 })
 
-test('develop: with the merge permission, the host merges the ready PR at the checked head and deletes the branches of the run', { timeout: 120_000 }, async () => {
+test('develop: with the merge permission, the host merges the ready PR at the checked head and deletes the branches of the run', { timeout: 120_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   // The prune deletes the local branch after the merge, so the head is read at the merge.
   let head = ''
   const github = fakePulls([false, true], {
@@ -201,7 +201,7 @@ test('develop: with the merge permission, the host merges the ready PR at the ch
   assert.equal(github.state.comments.length, 1)
 })
 
-test('develop: a refused merge and a merge error leave the PR ready with the reason, and a resumed run does not merge again', { timeout: 240_000 }, async () => {
+test('develop: a refused merge and a merge error leave the PR ready with the reason, and a resumed run does not merge again', { timeout: 240_000 }, async (t) => {
   const cases = [
     { reason: 'Pull Request is not mergeable', merge: () => ({ merged: false as const, reason: 'Pull Request is not mergeable', kind: 'other' as const }) },
     {
@@ -213,7 +213,7 @@ test('develop: a refused merge and a merge error leave the PR ready with the rea
   ]
   for (const { reason, merge } of cases) {
     const { repo, origin } = developRepo(undefined, { merge: 'rebase' })
-    const dir = runsDir()
+    const dir = runsDir(t)
     const github = fakePulls([false, true], { merge })
     const result = await runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'refused' })
     assert.equal(result.status, 'ready', result.report)
@@ -231,7 +231,7 @@ test('develop: a refused merge and a merge error leave the PR ready with the rea
   }
 })
 
-test('develop: a merge whose branch delete fails keeps the run merged and notes the branch', { timeout: 120_000 }, async () => {
+test('develop: a merge whose branch delete fails keeps the run merged and notes the branch', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'merge' })
   const github = fakePulls([false, true], {
     merge: () => {
@@ -240,7 +240,7 @@ test('develop: a merge whose branch delete fails keeps the run merged and notes 
       return { merged: true, sha: mergeCommit }
     },
   })
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'undeleted' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'undeleted' })
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(result.merge, { method: 'merge', sha: mergeCommit })
   assert.match(result.report, new RegExp(`^Merged by the host \\(merge\\): ${mergeCommit}\\. The host did not delete the branch factory/dev-add-sub-mul: .+\\.$`, 'm'))
@@ -255,9 +255,9 @@ const repairRounds = (turns: Turn[]) =>
 /** What the fixer read in /review/repair.txt, in order. */
 const repairTexts = (turns: Turn[]) => turns.filter((turn) => turn.role === 'builder' && turn.output?.includes('repair.txt: ')).map((turn) => turn.output ?? '')
 
-test('develop: CI red two times gets two repair rounds, then a review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async () => {
+test('develop: CI red two times gets two repair rounds, then a review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, false, true])
   // The run pauses at the CI of the first repair.
   const first: Turn[] = []
@@ -286,9 +286,9 @@ test('develop: CI red two times gets two repair rounds, then a review pass, and 
   assert.ok(visibleLines(result.report).length <= 10, result.report)
 })
 
-test('develop: a failed intent check gets a repair round and a second review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async () => {
+test('develop: a failed intent check gets a repair round and a second review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const intentGap = { name: 'Intent reviewer affirms the original ask', ok: false, detail: 'no test checks mul(2, 3)' }
@@ -321,17 +321,17 @@ test('develop: a failed intent check gets a repair round and a second review pas
   assert.deepEqual(github.state.ready, [9])
 })
 
-test('develop: a ci command that fails in the final checks of a review pass gives the fixer the end of its output, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a ci command that fails in the final checks of a review pass gives the fixer the end of its output, and the run merges', { timeout: 240_000 }, async (t) => {
   // The ci command fails while the flag exists and test/rounds.txt does not. The bugs reviewer creates the flag after the
   // builders submit, so only the final checks of pass 1 fail.
-  const flag = join(mkdtempSync(join(tmpdir(), 'factory-flag-')), 'flag')
+  const flag = join(tempDir(t, 'factory-flag-'), 'flag')
   const output = `console.log('the start' + ' of the output'); console.log('filler line\\n'.repeat(500)); console.log('the cause: test/rounds.txt is missing')`
   const command = `if [ -e '${flag}' ] && [ ! -e test/rounds.txt ]; then node -e "${output}"; exit 1; fi`
   const config = { stack: 'TypeScript', checks: { smoke: 'node -e "process.exit(0)"' }, tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' }, ci: { test: command } }
   const { repo } = developRepo(config, { merge: 'squash' })
   const github = fakePulls([true])
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript({ checkFlag: flag }), turns), pulls: github.pulls, runId: 'check-failure' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ checkFlag: flag }), turns), pulls: github.pulls, runId: 'check-failure' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(result.merge, { method: 'squash', sha: mergeCommit })
@@ -350,9 +350,9 @@ test('develop: a ci command that fails in the final checks of a review pass give
 /** A box check that failed in the final checks of a review pass. The config runs it again with a command that passes. */
 const flakySmoke = { name: 'smoke', command: 'node -e "process.exit(0)"', output: 'EADDRINUSE: address already in use' }
 
-test('develop: a box check that fails one time in a review pass and passes on the rerun uses no repair round, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a box check that fails one time in a review pass and passes on the rerun uses no repair round, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const turns: Turn[] = []
@@ -371,11 +371,11 @@ test('develop: a box check that fails one time in a review pass and passes on th
   assert.match(result.report, /^- \[x\] Review loop PASS on the head, at least 1 pass: pass 1: PASS$/m)
 })
 
-test('develop: a GitHub CI that fails one time and passes on the rerun sends one rerun request, uses no repair round, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a GitHub CI that fails one time and passes on the rerun sends one rerun request, uses no repair round, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([false], { rerun: ['pass'] })
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[]], []), runId: 'flaky-ci' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[]], []), runId: 'flaky-ci' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(result.merge, { method: 'squash', sha: mergeCommit })
@@ -387,14 +387,14 @@ test('develop: a GitHub CI that fails one time and passes on the rerun sends one
   assert.match(result.report, new RegExp(`^- \\[x\\] CI green on the head: ${head}: CI \\(pull_request\\)=pass$`, 'm'))
 })
 
-test('develop: a fixer that blocks gets a rerun of the failed box check, and the next round gets the cause without the flaky check', { timeout: 240_000 }, async () => {
+test('develop: a fixer that blocks gets a rerun of the failed box check, and the next round gets the cause without the flaky check', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const intentGap = { name: 'Intent reviewer affirms the original ask', ok: false, detail: 'no test checks mul(2, 3)' }
   const review = scriptedReview([{ failed: [intentGap], checks: [flakySmoke] }, []], requests)
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript({ blockRepair: 1 }), turns), pulls: github.pulls, review, runId: 'blocked-flaky' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ blockRepair: 1 }), turns), pulls: github.pulls, review, runId: 'blocked-flaky' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(result.merge, { method: 'squash', sha: mergeCommit })
@@ -413,11 +413,11 @@ test('develop: a fixer that blocks gets a rerun of the failed box check, and the
   assert.match(result.report, /^- Round 2, review pass 1: failed: Intent reviewer affirms the original ask\. repair 2: mul\(2, 3\) is 6$/m)
 })
 
-test('develop: a rerun that GitHub refuses with 403 is in the report, and the repair round runs as before', { timeout: 240_000 }, async () => {
+test('develop: a rerun that GitHub refuses with 403 is in the report, and the repair round runs as before', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
   const github = fakePulls([false, true], { rerun: [403] })
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[]], []), runId: 'refused-rerun' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[]], []), runId: 'refused-rerun' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(github.state.reruns, [1])
@@ -427,9 +427,9 @@ test('develop: a rerun that GitHub refuses with 403 is in the report, and the re
   assert.match(result.report, new RegExp(`^- Round 1, CI: CI \\(pull_request\\) failed on ${head}\\. repair 1: mul\\(2, 3\\) is 6$`, 'm'))
 })
 
-test('develop: a resume after a rerun request waits for the new attempt and sends no second request', { timeout: 240_000 }, async () => {
+test('develop: a resume after a rerun request waits for the new attempt and sends no second request', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false], { rerun: ['pass'] })
   // The first look at CI after the rerun request pauses the run, as when the new attempt is slow.
   const pulls = {
@@ -450,9 +450,9 @@ test('develop: a resume after a rerun request waits for the new attempt and send
   assert.match(result.report, /^- CI \(pull_request\) on [0-9a-f]{12}: flaky$/m)
 })
 
-test('develop: a review that fails 6 times ends failed after 5 repair rounds, does not merge, and a resume starts no round 6', { timeout: 300_000 }, async () => {
+test('develop: a review that fails 6 times ends failed after 5 repair rounds, does not merge, and a resume starts no round 6', { timeout: 300_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const failing = (pass: number) => [{ name: 'Checks green', ok: false, detail: `failed: tests (pass ${pass})` }]
@@ -494,7 +494,7 @@ test('develop: a review that fails 6 times ends failed after 5 repair rounds, do
   assert.deepEqual(github.state.merges, [])
 })
 
-test('develop: a refused rejection of a high finding goes to the fixer with the report of the review pass', { timeout: 240_000 }, async () => {
+test('develop: a refused rejection of a high finding goes to the fixer with the report of the review pass', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
@@ -510,7 +510,7 @@ test('develop: a refused rejection of a high finding goes to the fixer with the 
     if (turn.role !== 'builder' || turn.output !== null || !/Repair round/.test(turn.request) || !('cell' in reply)) return reply
     return { cell: `text('review-report.md: ' + await tools.Read({ file_path: '/review/review-report.md' }))\n${reply.cell}` }
   }, turns)
-  const result = await runDevelop(repo, runsDir(), { dispatch, pulls: github.pulls, review, runId: 'refused-rejection' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch, pulls: github.pulls, review, runId: 'refused-rejection' })
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(repairRounds(turns), ['1'])
   const read = repairTexts(turns)[0] ?? ''
@@ -521,9 +521,9 @@ test('develop: a refused rejection of a high finding goes to the fixer with the 
   assert.equal(requests.length, 2)
 })
 
-test('develop: a base that moves without a conflict, also on a file of the change, gets a merge commit and CI again, no new review pass, and the run merges the new head', { timeout: 240_000 }, async () => {
+test('develop: a base that moves without a conflict, also on a file of the change, gets a merge commit and CI again, no new review pass, and the run merges the new head', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[]], requests)
@@ -561,9 +561,9 @@ test('develop: a base that moves without a conflict, also on a file of the chang
   assert.equal(github.state.shas.length, 2)
 })
 
-test('develop: a base merge with a conflict on a file of the change gets a repair round, a new review pass, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a base merge with a conflict on a file of the change gets a repair round, a new review pass, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[], []], requests)
@@ -598,13 +598,13 @@ test('develop: a base merge with a conflict on a file of the change gets a repai
   assert.deepEqual(result.merge, { method: 'squash', sha: mergeCommit })
 })
 
-test('develop: a base merge whose fixer keeps its side of the conflict gets the merge commit with the tree of the head, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a base merge whose fixer keeps its side of the conflict gets the merge commit with the tree of the head, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([true])
   const review = scriptedReview([[], []], [])
   const base = pushBase(origin, { 'src/sub.ts': 'export function sub(a: number, b: number): number {\n  return -(b - a)\n}\n' })
   const script = developScript({ resolved: { 'src/sub.ts': sources.sub } })
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(script, []), pulls: github.pulls, review, runId: 'base-keep' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(script, []), pulls: github.pulls, review, runId: 'base-keep' })
   assert.equal(result.status, 'ready', result.report)
 
   const [built, head] = github.state.shas as [string, string]
@@ -614,14 +614,14 @@ test('develop: a base merge whose fixer keeps its side of the conflict gets the 
   assert.deepEqual(github.state.merges, [{ pr: 9, method: 'squash', sha: head }])
 })
 
-test('develop: in a base merge with a conflict, the static rules skip the files that the base brings', { timeout: 240_000 }, async () => {
+test('develop: in a base merge with a conflict, the static rules skip the files that the base brings', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([true])
   const review = scriptedReview([[], []], [])
   // A .log file breaks a static rule. The base brings it, so the checkpoint of the fixer does not refuse it.
   const base = pushBase(origin, { 'src/sub.ts': 'export function sub(a: number, b: number): number {\n  return -(b - a)\n}\n', 'notes/base.log': 'base\n' })
   const script = developScript({ resolved: { 'src/sub.ts': 'export const sub = (a: number, b: number) => a - b\n' } })
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(script, []), pulls: github.pulls, review, runId: 'base-rules' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(script, []), pulls: github.pulls, review, runId: 'base-rules' })
   assert.equal(result.status, 'ready', result.report)
 
   const [built, head] = github.state.shas as [string, string]
@@ -629,9 +629,9 @@ test('develop: in a base merge with a conflict, the static rules skip the files 
   assert.equal(execFileSync('git', ['--git-dir', origin, 'show', `${head}:notes/base.log`]).toString(), 'base\n')
 })
 
-test('develop: CI red only on the merge with a moved base gets the base merge before the repair round, the fixer reproduces the failure, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: CI red only on the merge with a moved base gets the base merge before the repair round, the fixer reproduces the failure, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[]], requests)
@@ -684,7 +684,7 @@ test('develop: CI red only on the merge with a moved base gets the base merge be
   assert.match(result.report, /^- Round 1, CI: CI \(pull_request\) failed on [0-9a-f]{12}\. repair 1: sub of one number$/m)
 })
 
-test('develop: a conflict of the base merge before a CI repair round joins that round, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: a conflict of the base merge before a CI repair round joins that round, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
@@ -693,7 +693,7 @@ test('develop: a conflict of the base merge before a CI repair round joins that 
   const base = pushBase(origin, { 'src/sub.ts': 'export function sub(a: number, b: number): number {\n  return -(b - a)\n}\n', 'docs/base.md': '# Base\n' })
   const turns: Turn[] = []
   const script = developScript({ resolved: { 'src/sub.ts': sources.sub } })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const result = await runDevelop(repo, dir, { dispatch: scriptedDispatch(script, turns), input, pulls: github.pulls, review, runId: 'base-repair-conflict' })
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(result.merge, { method: 'squash', sha: mergeCommit })
@@ -726,9 +726,9 @@ test('develop: a conflict of the base merge before a CI repair round joins that 
   assert.match(result.report, new RegExp(`^- Before repair round 1: ${at}, conflict in src/sub\\.ts\\. Files: docs/base\\.md, src/sub\\.ts$`, 'm'))
 })
 
-test('develop: when the base merge before a CI repair round fixes the failure and the fixer blocks, the host pushes the merge commit, CI passes, and the run merges', { timeout: 240_000 }, async () => {
+test('develop: when the base merge before a CI repair round fixes the failure and the fixer blocks, the host pushes the merge commit, CI passes, and the run merges', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[]], requests)
@@ -754,7 +754,7 @@ test('develop: when the base merge before a CI repair round fixes the failure an
   assert.match(result.report, /^- Round 1, CI: CI \(pull_request\) failed on [0-9a-f]{12}\. Blocked: the failure does not occur here$/m)
 })
 
-test('develop: a conflicted CI repair skips unchanged task-scoped base files but checks fixer edits', { timeout: 240_000 }, async () => {
+test('develop: a conflicted CI repair skips unchanged task-scoped base files but checks fixer edits', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([false, true])
   const input = await developInput(repo, 'base-repair-rules')
@@ -772,7 +772,7 @@ test('develop: a conflicted CI repair skips unchanged task-scoped base files but
   }
   const turns: Turn[] = []
   const script = developScript()
-  const result = await runDevelop(repo, runsDir(), {
+  const result = await runDevelop(repo, runsDir(t), {
     input, pulls: github.pulls, review: scriptedReview([[]], []), runId: 'base-repair-rules',
     dispatch: scriptedDispatch((turn) => {
       if (turn.role !== 'builder' || turn.output !== null || !/Repair round 1 of/.test(turn.request)) return script(turn)
@@ -807,9 +807,9 @@ test('develop: a conflicted CI repair skips unchanged task-scoped base files but
   assert.equal(execFileSync('git', ['--git-dir', origin, 'show', `${head}:test/base.test.ts`]).toString(), fixed)
 })
 
-test('develop: a resumed ledger with a repair round from before the base check of CI repairs merges no base under that round', { timeout: 240_000 }, async () => {
+test('develop: a resumed ledger with a repair round from before the base check of CI repairs merges no base under that round', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, true])
   const review = scriptedReview([[]], [])
   const input = await developInput(repo, 'old-repair')
@@ -829,9 +829,9 @@ test('develop: a resumed ledger with a repair round from before the base check o
   assert.match(result.report, new RegExp(`^## Base merges\\n\\n- Before ready: ${base.slice(0, 12)}, clean\\. Files: docs/base\\.md\\n\\n`, 'm'))
 })
 
-test('develop: a merge that GitHub refuses as stale gets a base check, CI again and a second try, and the report lists both tries', { timeout: 240_000 }, async () => {
+test('develop: a merge that GitHub refuses as stale gets a base check, CI again and a second try, and the report lists both tries', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const stale = 'Base branch was modified. Review and try the merge again.'
   // The base moves at the first merge call, so GitHub refuses it.
   let base = ''
@@ -864,9 +864,9 @@ test('develop: a merge that GitHub refuses as stale gets a base check, CI again 
   assert.equal(github.state.merges.length, 2)
 })
 
-test('develop: a resume after a review pass with fixes and a base merge replays the head of each push and ends ready', { timeout: 240_000 }, async () => {
+test('develop: a resume after a review pass with fixes and a base merge replays the head of each push and ends ready', { timeout: 240_000 }, async (t) => {
   const { repo, origin } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const scripted = scriptedReview([[]], requests)
@@ -900,9 +900,9 @@ test('develop: a resume after a review pass with fixes and a base merge replays 
   assert.deepEqual(github.state.ready, [9])
 })
 
-test('develop: a resumed run with review passes from before D14 ends failed, does not repair, and does not mark the PR ready or merge', { timeout: 240_000 }, async () => {
+test('develop: a resumed run with review passes from before D14 ends failed, does not repair, and does not mark the PR ready or merge', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[]], requests)
@@ -928,9 +928,9 @@ test('develop: a resumed run with review passes from before D14 ends failed, doe
   assert.equal(result.merge, null)
 })
 
-test('develop: a pre-D14 CI-fix without a review enters the repair loop and resumes after a new review', { timeout: 240_000 }, async () => {
+test('develop: a pre-D14 CI-fix without a review enters the repair loop and resumes after a new review', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
   const review = scriptedReview([[{ name: 'Checks green', ok: false, detail: 'no test checks mul(2, 3)' }], []], requests)
@@ -963,9 +963,9 @@ test('develop: a pre-D14 CI-fix without a review enters the repair loop and resu
   assert.deepEqual(github.state.ready, [9])
 })
 
-test('develop: a user question of the intake turn pauses the run before the plan turn, and the run resumes in the same session without asking again or repeating the intake', { timeout: 120_000 }, async () => {
+test('develop: a user question of the intake turn pauses the run before the plan turn, and the run resumes in the same session without asking again or repeating the intake', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const { channel, posted, replies } = memoryChannel({ intake: null })
   // One dispatch for both runs: its tool_use IDs go on counting, as the IDs of a real model do not repeat in a session.
   const turns: Turn[] = []
@@ -997,21 +997,21 @@ test('develop: a user question of the intake turn pauses the run before the plan
   assert.match(result.report, /## Your decisions\n\n- Add div too\? \*\*No, only sub and mul\*\* \(recommended\)\n- Is this the ask\? Correct it in your own words if it is not\. \*\*Yes, go on\*\* \(recommended\)\n\n## Decisions the run made\n\n- How many review loop passes\?/)
 })
 
-test('develop: a hotfix takes the recommendation of every question, and marks only the run questions as decided by the run', { timeout: 120_000 }, async () => {
+test('develop: a hotfix takes the recommendation of every question, and marks only the run questions as decided by the run', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const { channel, posted } = memoryChannel({ intake: null })
   const input = { ...(await developInput(repo, 'hotfix')), hotfix: true }
-  const result = await runDevelop(repo, runsDir(), { channel, dispatch: scriptedDispatch(developScript({ askScope: true, blockSub: true }), []), input, pulls: fakePulls().pulls, runId: 'hotfix' })
+  const result = await runDevelop(repo, runsDir(t), { channel, dispatch: scriptedDispatch(developScript({ askScope: true, blockSub: true }), []), input, pulls: fakePulls().pulls, runId: 'hotfix' })
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(posted, [])
   assert.match(result.report, /## Your decisions\n\n- Add div too\? \*\*No, only sub and mul\*\* \(recommended\)\n- Is this the ask\? Correct it in your own words if it is not\. \*\*Yes, go on\*\* \(recommended\)\n\n## Decisions the run made\n\n- How many review loop passes\?/)
 })
 
-test('develop: with the spec option, the spec stage runs between the two turns of the planner session, and the plan turn reads the spec', { timeout: 120_000 }, async () => {
+test('develop: with the spec option, the spec stage runs between the two turns of the planner session, and the plan turn reads the spec', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const turns: Turn[] = []
   const input = { ...(await developInput(repo, 'spec')), spec: true }
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript({ blockSub: true }), turns), input, pulls: fakePulls().pulls, runId: 'spec' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ blockSub: true }), turns), input, pulls: fakePulls().pulls, runId: 'spec' })
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(planningTurns(turns), ['intake', 'spec', 'plan'])
   assert.equal(readFileSync(join(result.dir, 'spec.md'), 'utf8'), spec.spec)
@@ -1021,9 +1021,9 @@ test('develop: with the spec option, the spec stage runs between the two turns o
   assert.match(result.report, /## Decisions the run made\n\n- Is this the ask\?.*\n- How many review loop passes\?.*\n- May sub return a negative number\? \*\*Yes\*\*/)
 })
 
-test('develop: a ledger from before D19 resumes with its recorded intake and spec answer, runs the spec stage, and runs no intake turn', { timeout: 120_000 }, async () => {
+test('develop: a ledger from before D19 resumes with its recorded intake and spec answer, runs the spec stage, and runs no intake turn', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   // The intake session of a run before D19 recorded `larger`, and its batch had the spec route question with other IDs.
   const intake = { title: 'Add sub and mul', summary: 'Adds sub() and mul() next to add(), with tests.', slug: 'add-sub-mul', larger: true, passes: 1, reason: 'Two small functions.', questions: [] }
   const answers = [
@@ -1042,28 +1042,28 @@ test('develop: a ledger from before D19 resumes with its recorded intake and spe
   assert.match(result.report, /^- Route: spec, then plan, 2 review loop passes\./m)
 })
 
-test('develop: with the standing answers of the repository, the run takes every recommendation and posts no question', { timeout: 120_000 }, async () => {
+test('develop: with the standing answers of the repository, the run takes every recommendation and posts no question', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const { channel, posted } = memoryChannel({ intake: null })
   const base = await developInput(repo, 'standing')
   const input = { ...base, config: { ...base.config, questions: 'recommended' as const } }
-  const result = await runDevelop(repo, runsDir(), { channel, dispatch: scriptedDispatch(developScript({ askScope: true, blockSub: true }), []), input, pulls: fakePulls().pulls, runId: 'standing' })
+  const result = await runDevelop(repo, runsDir(t), { channel, dispatch: scriptedDispatch(developScript({ askScope: true, blockSub: true }), []), input, pulls: fakePulls().pulls, runId: 'standing' })
   assert.equal(result.status, 'blocked', result.report)
   assert.deepEqual(posted, [])
   assert.match(result.report, /## Your decisions\n\n- Add div too\? \*\*No, only sub and mul\*\* \(recommended\)/)
 })
 
-test('develop: CI that another branch ran on the same commit does not count until the push gets CI of its own', { timeout: 120_000 }, async () => {
+test('develop: CI that another branch ran on the same commit does not count until the push gets CI of its own', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const github = fakePulls([false, true], { stale: true })
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'stale' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'stale' })
   assert.equal(result.status, 'ready', result.report)
   assert.ok(Object.values(github.state.looks).every((looks) => looks >= 2), JSON.stringify(github.state.looks))
 })
 
-test('develop: a run without CI blocks, and the resumed run with CI posts its new report on the PR', { timeout: 120_000 }, async () => {
+test('develop: a run without CI blocks, and the resumed run with CI posts its new report on the PR', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   // The first commit with CI is red and the fix makes it green, as in the first test: the review then passes.
   const github = fakePulls([false, true])
   github.state.noCi = true
@@ -1092,7 +1092,7 @@ test('develop: a run without CI blocks, and the resumed run with CI posts its ne
   assert.equal(github.state.comments.length, 2)
 })
 
-test('develop: the planner sees the protected paths, the host refuses a plan that writes them, and the corrected plan runs', { timeout: 120_000 }, async () => {
+test('develop: the planner sees the protected paths, the host refuses a plan that writes them, and the corrected plan runs', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo({
     stack: 'TypeScript',
     checks: { smoke: 'node -e "process.exit(0)"' },
@@ -1102,7 +1102,7 @@ test('develop: the planner sees the protected paths, the host refuses a plan tha
   const turns: Turn[] = []
   const script = developScript()
   const protectedPlan = { ...plan, tasks: plan.tasks.map((task) => (task.id === 'sub' ? { ...task, files: [...task.files, 'wrangler.jsonc', '.agent-factory.json'] } : task)) }
-  const result = await runDevelop(repo, runsDir(), {
+  const result = await runDevelop(repo, runsDir(t), {
     runId: 'protected-plan',
     pulls: fakePulls([false, true]).pulls,
     dispatch: scriptedDispatch((turn) => {
@@ -1125,13 +1125,13 @@ test('develop: the planner sees the protected paths, the host refuses a plan tha
   assert.doesNotMatch(output, /PROTECTED PLAN ACCEPTED/)
 })
 
-test('develop: the host refuses a plan that puts a targeted test of a task in another task, and the corrected plan runs', { timeout: 120_000 }, async () => {
+test('develop: the host refuses a plan that puts a targeted test of a task in another task, and the corrected plan runs', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const turns: Turn[] = []
   const script = developScript()
   const task = (id: string, files: string[]) => ({ id, title: id, work: `Build ${id}.`, files, depends_on: [] })
   const splitPlan = { ...plan, tasks: [task('math', ['src/math.ts']), task('add-test', ['test/add.test.ts'])] }
-  const result = await runDevelop(repo, runsDir(), {
+  const result = await runDevelop(repo, runsDir(t), {
     runId: 'split-plan',
     pulls: fakePulls([false, true]).pulls,
     dispatch: scriptedDispatch((turn) => {
@@ -1154,10 +1154,10 @@ test('develop: the host refuses a plan that puts a targeted test of a task in an
   assert.doesNotMatch(output, /SPLIT PLAN ACCEPTED/)
 })
 
-test('develop: a blocked builder stops the run with the reason, before any PR', { timeout: 120_000 }, async () => {
+test('develop: a blocked builder stops the run with the reason, before any PR', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls()
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript({ blockSub: true }), []), pulls: github.pulls, runId: 'blocked' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ blockSub: true }), []), pulls: github.pulls, runId: 'blocked' })
   assert.equal(result.status, 'blocked')
   assert.match(result.report, /Task sub is blocked: sub needs a package that is not installed/)
   assert.equal(github.state.opened.length, 0)
@@ -1169,7 +1169,7 @@ test('develop: a blocked builder stops the run with the reason, before any PR', 
   assert.match(result.report, /^- deleted factory\/task-blocked-sub \(stranded\)$/m)
 })
 
-test('develop: a signing stop after the plan ends the run before any builder and before any commit on the run branch', { timeout: 120_000 }, async () => {
+test('develop: a signing stop after the plan ends the run before any builder and before any commit on the run branch', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const turns: Turn[] = []
   const checked: string[][] = []
@@ -1180,7 +1180,7 @@ test('develop: a signing stop after the plan ends the run before any builder and
     },
   })
   await assert.rejects(
-    runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), turns), pulls: fakePulls().pulls, runId: 'signing-stop', signing }),
+    runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), turns), pulls: fakePulls().pulls, runId: 'signing-stop', signing }),
     /requires signed commits \(required by Protect main\)/,
   )
   assert.deepEqual(checked, [['factory/dev-add-sub-mul']])
@@ -1189,9 +1189,9 @@ test('develop: a signing stop after the plan ends the run before any builder and
   await assert.rejects(git(repo, 'show-ref', '--verify', '--quiet', 'refs/heads/factory/dev-add-sub-mul'))
 })
 
-test('develop: a review pass uses the signing answer of the development branch and does not check again', { timeout: 120_000 }, async () => {
+test('develop: a review pass uses the signing answer of the development branch and does not check again', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const checked: string[][] = []
   const record = { origin: true, branches: [{ branch: 'factory/dev-add-sub-mul', rulesets: [], classic: 'none' as const }], mode: 'unsigned' as const }
   const signing = (node: Signing): Signing => ({ ...node, check: async (branches) => (checked.push(branches), record) })
@@ -1201,7 +1201,7 @@ test('develop: a review pass uses the signing answer of the development branch a
   assert.deepEqual(fileLedger(join(dir, 'signing-pass-review-1', 'state.json')).get('step:signing'), { result: record })
 })
 
-test('develop: a test command writes outside the task scope, checkpoint refuses, and the builder submits a blocked log', { timeout: 120_000 }, async () => {
+test('develop: a test command writes outside the task scope, checkpoint refuses, and the builder submits a blocked log', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo({
     stack: 'TypeScript',
     checks: { smoke: 'node -e "process.exit(0)"' },
@@ -1210,7 +1210,7 @@ test('develop: a test command writes outside the task scope, checkpoint refuses,
   const turns: Turn[] = []
   const script = developScript()
   const github = fakePulls()
-  const result = await runDevelop(repo, runsDir(), {
+  const result = await runDevelop(repo, runsDir(t), {
     runId: 'scope',
     keep: true,
     pulls: github.pulls,
@@ -1239,7 +1239,7 @@ test('develop: a test command writes outside the task scope, checkpoint refuses,
   await assert.rejects(git(tree, 'cat-file', '-e', 'HEAD:generated.txt'))
 })
 
-test('develop: checkpoint refuses an out-of-scope file type change from a test command', { timeout: 120_000 }, async () => {
+test('develop: checkpoint refuses an out-of-scope file type change from a test command', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo({
     stack: 'TypeScript',
     checks: { smoke: 'node -e "process.exit(0)"' },
@@ -1249,7 +1249,7 @@ test('develop: checkpoint refuses an out-of-scope file type change from a test c
   const turns: Turn[] = []
   const script = developScript()
   const github = fakePulls()
-  const result = await runDevelop(repo, runsDir(), {
+  const result = await runDevelop(repo, runsDir(t), {
     runId: 'type-change',
     keep: true,
     pulls: github.pulls,
@@ -1278,13 +1278,13 @@ test('develop: checkpoint refuses an out-of-scope file type change from a test c
   await assert.rejects(git(tree, 'cat-file', '-e', 'HEAD:src/sub.ts'))
 })
 
-test('develop: a branch that exists only on origin gets a new suffix', { timeout: 120_000 }, async () => {
+test('develop: a branch that exists only on origin gets a new suffix', { timeout: 120_000 }, async (t) => {
   const { repo, origin } = developRepo()
   const original = (await git(repo, 'rev-parse', 'main')).trim()
   await git(repo, 'push', 'origin', 'main:refs/heads/factory/dev-add-sub-mul')
   await assert.rejects(git(repo, 'show-ref', '--verify', '--quiet', 'refs/heads/factory/dev-add-sub-mul'))
   const github = fakePulls([false, true])
-  const result = await runDevelop(repo, runsDir(), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'remote-branch' })
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), []), pulls: github.pulls, runId: 'remote-branch' })
   assert.equal(result.status, 'ready', result.report)
   assert.equal(result.branch, 'factory/dev-add-sub-mul-2')
   assert.equal(github.state.opened[0]?.head, result.branch)
@@ -1334,11 +1334,11 @@ async function runBudget(
   return { ...(await develop(input, { ...deps, review })), github }
 }
 
-test('develop: at twice the budget, the run posts the notice, asks with the run totals, and a stop ends it before the PR', { timeout: 120_000 }, async () => {
+test('develop: at twice the budget, the run posts the notice, asks with the run totals, and a stop ends it before the PR', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const { channel, posted, notices, events } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
   const requests: ReviewRequest[] = []
-  const result = await runBudget(repo, runsDir(), { runId: 'budget-stop', budget: 0.001, channel, passes: [], requests })
+  const result = await runBudget(repo, runsDir(t), { runId: 'budget-stop', budget: 0.001, channel, passes: [], requests })
   assert.equal(result.status, 'stopped', result.report)
   const asked = posted.find((entry) => entry.batch.startsWith('budget.'))
   assert.ok(asked, JSON.stringify(posted.map((entry) => entry.batch)))
@@ -1353,7 +1353,7 @@ test('develop: at twice the budget, the run posts the notice, asks with the run 
   assert.equal(requests.length, 0)
 })
 
-test('develop: a stop in a build wave waits for a delayed task branch before pruning', { timeout: 120_000 }, async () => {
+test('develop: a stop in a build wave waits for a delayed task branch before pruning', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const input = await developInput(repo, 'wave-stop')
   const github = fakePulls()
@@ -1368,7 +1368,7 @@ test('develop: a stop in a build wave waits for a delayed task branch before pru
     pulls: github.pulls,
     repo,
     reviewChannel: async () => memoryChannel().channel,
-    runsDir: runsDir(),
+    runsDir: runsDir(t),
   })
   const created: string[] = []
   const probed: string[] = []
@@ -1417,9 +1417,9 @@ test('develop: a stop in a build wave waits for a delayed task branch before pru
   assert.equal(github.state.opened.length, 0)
 })
 
-test('develop: a review pass that stops at its budget is not recorded, and a resume with a higher budget runs it again', { timeout: 120_000 }, async () => {
+test('develop: a review pass that stops at its budget is not recorded, and a resume with a higher budget runs it again', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const { channel, posted, notices } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
   const requests: ReviewRequest[] = []
   // The pass spends $250 of the remaining budget of about $200, up to twice the run budget. The development gate then
@@ -1450,12 +1450,12 @@ test('develop: a review pass that stops at its budget is not recorded, and a res
   assert.equal(notices.length, 1)
 })
 
-test('develop: a hotfix run raises the budget at twice the budget with a notice, runs a stopped pass again, and ends ready', { timeout: 120_000 }, async () => {
+test('develop: a hotfix run raises the budget at twice the budget with a notice, runs a stopped pass again, and ends ready', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const { channel, posted, notices } = memoryChannel()
   const requests: ReviewRequest[] = []
   const passes = [{ usd: 100, stopped: true }, { usd: 150, stopped: false }]
-  const result = await runBudget(repo, runsDir(), { runId: 'budget-hotfix', budget: 0.01, channel, passes, requests, hotfix: true })
+  const result = await runBudget(repo, runsDir(t), { runId: 'budget-hotfix', budget: 0.01, channel, passes, requests, hotfix: true })
   assert.equal(result.status, 'ready', result.report)
   assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 0)
   // The development agents passed twice the first budget, and the stopped pass passed twice the raised budget.
@@ -1467,19 +1467,19 @@ test('develop: a hotfix run raises the budget at twice the budget with a notice,
   assert.match(result.report, /^Budget: \$20\d\.\d{2}\. Spent: \$15\d\.\d{2}\.$/m)
 })
 
-test('develop: a budget with a configured model without its own price and without the default price stops the run before any work', { timeout: 120_000 }, async () => {
+test('develop: a budget with a configured model without its own price and without the default price stops the run before any work', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const requests: ReviewRequest[] = []
   await assert.rejects(
-    runBudget(repo, runsDir(), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'gpt-6.2-sol': budgetPrices['gpt-6.2-sol'] } }),
+    runBudget(repo, runsDir(t), { runId: 'budget-unpriced', budget: 5, channel: memoryChannel().channel, passes: [], requests, prices: { 'gpt-6.2-sol': budgetPrices['gpt-6.2-sol'] } }),
     (error: unknown) => error instanceof StopError && /no price for: claude-opus-5-5$/.test(error.message),
   )
   assert.equal(requests.length, 0)
 })
 
-test('develop: $0.20 of development and $0.70 of review post the notice and pause at a $0.45 budget, then resume after a raise', { timeout: 120_000 }, async () => {
+test('develop: $0.20 of development and $0.70 of review post the notice and pause at a $0.45 budget, then resume after a raise', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const runId = 'budget-round-off'
   const path = join(dir, runId, 'state.json')
   const free = { input: 0, cached_input: 0, cache_write: 0, output: 0 }
@@ -1524,15 +1524,15 @@ test('develop: $0.20 of development and $0.70 of review post the notice and paus
   assert.equal(notices.length, 1)
 })
 
-test('Node branches: an origin error is not an absent branch', async () => {
+test('Node branches: an origin error is not an absent branch', async (t) => {
   const { repo } = developRepo()
   await git(repo, 'remote', 'set-url', 'origin', join(repo, 'absent.git'))
-  await assert.rejects(gitBranches(repo, runsDir()).exists('factory/dev-new'))
+  await assert.rejects(gitBranches(repo, runsDir(t)).exists('factory/dev-new'))
 })
 
-test('Node branches: a merge conflict aborts and leaves a clean worktree at the original head', async () => {
+test('Node branches: a merge conflict aborts and leaves a clean worktree at the original head', async (t) => {
   const { repo } = developRepo()
-  const dir = runsDir()
+  const dir = runsDir(t)
   const branches = gitBranches(repo, dir)
   const target = await branches.branch('target', 'main')
   const source = await branches.branch('source', 'main')
@@ -1549,8 +1549,8 @@ test('Node branches: a merge conflict aborts and leaves a clean worktree at the 
   assert.equal(readFileSync(join(tree, 'src/math.ts'), 'utf8'), "export const name = 'target'\n")
 })
 
-test('Node GitHub: failureLog returns a link when gh fails', async () => {
-  const dir = runsDir()
+test('Node GitHub: failureLog returns a link when gh fails', async (t) => {
+  const dir = runsDir(t)
   writeFileSync(join(dir, 'gh'), '#!/bin/sh\nprintf "log expired" >&2\nexit 1\n', { mode: 0o755 })
   const path = process.env.PATH
   process.env.PATH = `${dir}:${path ?? ''}`
@@ -1565,8 +1565,8 @@ test('Node GitHub: failureLog returns a link when gh fails', async () => {
   }
 })
 
-test('Node GitHub: failureLog keeps a not ok block far from the end of a long log, and the end', async () => {
-  const dir = runsDir()
+test('Node GitHub: failureLog keeps a not ok block far from the end of a long log, and the end', async (t) => {
+  const dir = runsDir(t)
   const passes = (from: number, count: number) => Array.from({ length: count }, (_, index) => `test\tRun npm test\tok ${from + index} - a test passes\n`).join('')
   const failure = 'test\tRun npm test\tnot ok 793 - the runs keep their invariants\ntest\tRun npm test\t  seed: 4242\n'
   const log = `${passes(1, 100)}${failure}${passes(794, 400)}test\tRun npm test\t# fail 1\n`
@@ -1588,8 +1588,8 @@ test('Node GitHub: failureLog keeps a not ok block far from the end of a long lo
   }
 })
 
-test('Node GitHub: rerunFailedJobs posts the rerun of the failed jobs, and a 403 of gh is a refusal result', async () => {
-  const dir = runsDir()
+test('Node GitHub: rerunFailedJobs posts the rerun of the failed jobs, and a 403 of gh is a refusal result', async (t) => {
+  const dir = runsDir(t)
   const calls = join(dir, 'calls')
   const gh = (script: string) => writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> "${calls}"\n${script}\n`, { mode: 0o755 })
   const path = process.env.PATH
@@ -1621,8 +1621,8 @@ test('Node GitHub: rerunFailedJobs posts the rerun of the failed jobs, and a 403
   }
 })
 
-test('Node GitHub: merge calls the merge API at the head in one call, and a refusal of gh goes to the core step', async () => {
-  const dir = runsDir()
+test('Node GitHub: merge calls the merge API at the head in one call, and a refusal of gh goes to the core step', async (t) => {
+  const dir = runsDir(t)
   const calls = join(dir, 'calls')
   const gh = (script: string) => writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> "${calls}"\n${script}\n`, { mode: 0o755 })
   const logged = () => readFileSync(calls, 'utf8').split('\n').filter(Boolean)

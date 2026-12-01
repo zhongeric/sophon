@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { systemClock } from '../src/core/clock.ts'
@@ -10,6 +8,7 @@ import { deleteRemoteBranch } from '../src/cloudflare/branches.ts'
 import { githubPulls } from '../src/cloudflare/pulls.ts'
 import { githubRepo } from '../src/cloudflare/repo.ts'
 import { sqliteStore } from '../src/node/platform.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
 
 const answer = (status: number, body: unknown = {}, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { headers, status })
 
@@ -337,25 +336,25 @@ test('a branch delete accepts a ref that is not there, but not a refused delete'
 })
 
 /** The repository of a review run of PR 7 on the stubbed GitHub client, with its fix branch factory/pr-7-x. */
-function stubbedRepo(stub: GitHub) {
+function stubbedRepo(t: TempOwner, stub: GitHub) {
   const entries = new Map<string, unknown>()
   const ledger: Ledger = { get: <T>(key: string) => entries.get(key) as T | undefined, put: (key, value) => void entries.set(key, value) }
-  const { sql } = sqliteStore(':memory:', join(mkdtempSync(join(tmpdir(), 'factory-github-')), 'agents'))
+  const { sql } = sqliteStore(':memory:', join(tempDir(t, 'factory-github-'), 'agents'))
   return githubRepo({ branch: 'factory/pr-7-x', gh: stub, ledger, log: () => {}, pull: { owner: 'acme', repo: 'app', pr: 7 }, runId: 'pr-7-x', sql })
 }
 
-test('the PR state of a GitHub repo is merged for a merge time, closed for a closed PR, else open', async () => {
+test('the PR state of a GitHub repo is merged for a merge time, closed for a closed PR, else open', async (t) => {
   const { calls, stub } = stubbed({ state: 'open', merged_at: null }, { state: 'closed', merged_at: '2026-11-16T12:00:00Z' }, { state: 'closed', merged_at: null })
-  const repo = stubbedRepo(stub)
+  const repo = stubbedRepo(t, stub)
   assert.deepEqual([await repo.pullState(7), await repo.pullState(7), await repo.pullState(7)], ['open', 'merged', 'closed'])
   assert.deepEqual(calls.map((call) => `${call.method} ${call.path}`), Array(3).fill('GET /repos/acme/app/pulls/7'))
 })
 
-test('the freeze of a GitHub repo gives its tree scope the time of the injected clock', async () => {
+test('the freeze of a GitHub repo gives its tree scope the time of the injected clock', async (t) => {
   const { stub } = stubbed({ head: { sha: 'head-sha', ref: 'feature' }, base: { ref: 'main' } }, { merge_base_commit: { sha: 'base-sha' } }, [])
   const entries = new Map<string, unknown>()
   const ledger: Ledger = { get: <T>(key: string) => entries.get(key) as T | undefined, put: (key, value) => void entries.set(key, value) }
-  const { sql } = sqliteStore(':memory:', join(mkdtempSync(join(tmpdir(), 'factory-github-')), 'agents'))
+  const { sql } = sqliteStore(':memory:', join(tempDir(t, 'factory-github-'), 'agents'))
   const clock = { ...systemClock, now: () => 1234 }
   const repo = githubRepo({ branch: 'factory/pr-7-x', clock, gh: stub, ledger, log: () => {}, pull: { owner: 'acme', repo: 'app', pr: 7 }, runId: 'pr-7-x', sql })
   // The stub gives no tarball, so the freeze fails after it records the scope.
@@ -363,15 +362,15 @@ test('the freeze of a GitHub repo gives its tree scope the time of the injected 
   assert.equal(ledger.get<string>('tree-scope'), 'tree:pr-7-x:1234')
 })
 
-test('a GitHub repo deletes its fix branch on GitHub, accepts an absent branch, and its release does nothing', async () => {
+test('a GitHub repo deletes its fix branch on GitHub, accepts an absent branch, and its release does nothing', async (t) => {
   const ref = 'DELETE /repos/acme/app/git/refs/heads/factory/pr-7-x'
   const deleted = stubbed(undefined)
-  await stubbedRepo(deleted.stub).deleteBranch()
+  await stubbedRepo(t, deleted.stub).deleteBranch()
   assert.deepEqual(deleted.calls.map((call) => `${call.method} ${call.path}`), [ref])
   const absent = stubbed(new GitHubError(422, 'Reference does not exist'), new GitHubError(404, 'Not Found'))
-  await stubbedRepo(absent.stub).deleteBranch()
+  await stubbedRepo(t, absent.stub).deleteBranch()
   assert.deepEqual(absent.calls.map((call) => `${call.method} ${call.path}`), [ref, 'GET /repos/acme/app/git/ref/heads/factory/pr-7-x'])
   const released = stubbed()
-  await stubbedRepo(released.stub).release()
+  await stubbedRepo(t, released.stub).release()
   assert.deepEqual(released.calls, [])
 })
