@@ -17,9 +17,17 @@ export type RunUsage = { tokens: Tokens; usd: number; unpriced: string[] }
 /** One row of the Usage section. A row with `usd` is precomputed, for example a review pass of a development run. */
 export type UsageRow = { step: string; model: string; tokens: Tokens; usd?: number; unpriced?: string[] }
 
-/** The usage of one agent in the ledger. `seen` keeps the highest counted event sequence of each SDK run. */
+/** The usage of one agent, under its own key. `seen` keeps the highest counted event sequence of each SDK run. */
 type AgentUsage = { model: string; tokens: Tokens; seen: Record<string, number> }
-type UsageRecord = { agents: Record<string, AgentUsage>; total: Tokens }
+/** The usage of all agents under one key, as runs from before S2.6 put it. A resumed run reads it and does not change it. */
+type LegacyRecord = { agents: Record<string, AgentUsage>; total: Tokens }
+/**
+ * The sums of the run. `models` has the billed tokens of each model that an agent uses now, in the order of first use,
+ * so that spendOf does not read the rows of the agents. Its size does not grow with the count of agents.
+ */
+type UsageSums = { total: Tokens; models: { model: string; tokens: Tokens }[] }
+/** The count of agents that use each model now. Only a new agent or a new model of an agent changes it. */
+type ModelAgents = { model: string; agents: number }[]
 
 type BudgetState = { limit?: number; given?: number; round: number }
 
@@ -34,7 +42,12 @@ export type ComputeRow = { step: string; instance: InstanceSpec | null; seconds:
 
 type ComputeRecord = { entries: Record<string, ComputeEntry> }
 
-const usageKey = 'usage'
+const legacyKey = 'usage'
+const agentKey = (agentId: string) => `usage:${agentId}`
+/** The IDs of the agents that are not in the legacy record, in the order of their first usage. */
+const agentsKey = 'usage.agents'
+const sumsKey = 'usage.sums'
+const modelAgentsKey = 'usage.model-agents'
 const computeKey = 'compute'
 const budgetKey = 'budget'
 const priceFields = ['input', 'cached_input', 'cache_write', 'output'] as const
@@ -129,9 +142,9 @@ export function costOf(tokens: Tokens, price: ModelPrice): number {
  * Events of subagents arrive here too, and count for the parent agent.
  */
 export function recordUsage(ledger: Ledger, agentId: string, model: string, events: Contracts.LoggedEvent[]): void {
-  const record = usageRecord(ledger)
-  const agent: AgentUsage = { ...(record.agents[agentId] ?? { model, tokens: zeroTokens(), seen: {} }), model }
-  let total = record.total
+  const before = ledger.get<AgentUsage>(agentKey(agentId)) ?? legacyAgent(ledger.get<LegacyRecord>(legacyKey), agentId)
+  const agent: AgentUsage = { ...(before ?? { model, tokens: zeroTokens(), seen: {} }), model }
+  let added = zeroTokens()
   let changed = false
   for (const logged of events) {
     const call = modelCall((logged.event as { event?: unknown } | null)?.event, logged)
@@ -142,10 +155,30 @@ export function recordUsage(ledger: Ledger, agentId: string, model: string, even
     changed = true
     if (call.replayed) continue
     agent.tokens = addTokens(agent.tokens, call.tokens)
-    total = addTokens(total, call.tokens)
+    added = addTokens(added, call.tokens)
   }
   if (!changed) return
-  ledger.put(usageKey, { agents: { ...record.agents, [agentId]: agent }, total } satisfies UsageRecord)
+  // A model call of a known agent puts only its own row and the sums, so that its cost does not grow with the agents (S2.6).
+  let left = false
+  if (!before) {
+    const agents = ledger.get<string[]>(agentsKey) ?? []
+    if (!agents.includes(agentId)) ledger.put(agentsKey, [...agents, agentId])
+  }
+  if (before?.model !== model) {
+    let counts = addCount(modelAgents(ledger), model, 1)
+    if (before) {
+      counts = addCount(counts, before.model, -1)
+      left = !counts.some((entry) => entry.model === before.model)
+    }
+    ledger.put(modelAgentsKey, counts satisfies ModelAgents)
+  }
+  ledger.put(agentKey(agentId), agent satisfies AgentUsage)
+  // Old spendOf priced all tokens of an agent at its last model, so the earlier tokens of the agent move to the new model.
+  const sums = usageSums(ledger)
+  let models = before ? addModel(sums.models, before.model, negate(billed(before.tokens))) : sums.models
+  if (left) models = models.filter((entry) => entry.model !== before?.model)
+  models = addModel(models, model, billed(agent.tokens))
+  ledger.put(sumsKey, { total: addTokens(sums.total, added), models } satisfies UsageSums)
 }
 
 /** One completed model call. `run` and `seq` identify it, so that a republished event counts one time. */
@@ -182,28 +215,30 @@ type InnerEvent = {
 
 /** The token sums of the run, and one row of the Usage section for each agent. */
 export function usageOf(ledger: Ledger): { agents: UsageRow[]; total: Tokens } {
-  const record = usageRecord(ledger)
-  return { agents: Object.entries(record.agents).map(([step, agent]) => ({ step, model: agent.model, tokens: agent.tokens })), total: record.total }
+  const legacy = ledger.get<LegacyRecord>(legacyKey)
+  const ids = [...Object.keys(legacy?.agents ?? {}), ...(ledger.get<string[]>(agentsKey) ?? [])]
+  const agents = ids.flatMap((id) => {
+    const row = agentRow(ledger, id, legacy)
+    return row ? [row] : []
+  })
+  return { agents, total: usageSums(ledger).total }
 }
 
 /** The usage row of one agent, with its subagents. Undefined when the agent has no usage. */
 export function agentUsage(ledger: Ledger, agentId: string): UsageRow | undefined {
-  const { agents } = usageRecord(ledger)
-  if (!Object.hasOwn(agents, agentId)) return undefined
-  const agent = agents[agentId]!
-  return { step: agentId, model: agent.model, tokens: agent.tokens }
+  return agentRow(ledger, agentId, ledger.get<LegacyRecord>(legacyKey))
 }
 
 /** The estimated USD of the priced agents, and the models without a price. */
 export function spendOf(ledger: Ledger, prices: Prices): { usd: number; unpriced: string[] } {
   let usd = 0
-  const unpriced = new Set<string>()
-  for (const agent of usageOf(ledger).agents) {
-    const price = priceOf(prices, agent.model)
-    if (price) usd += costOf(agent.tokens, price)
-    else unpriced.add(agent.model)
+  const unpriced: string[] = []
+  for (const { model, tokens } of usageSums(ledger).models) {
+    const price = priceOf(prices, model)
+    if (price) usd += costOf(tokens, price)
+    else unpriced.push(model)
   }
-  return { usd, unpriced: [...unpriced] }
+  return { usd, unpriced }
 }
 
 export const formatUsd = (usd: number) => `$${usd.toFixed(usd < 1 ? 4 : 2)}`
@@ -423,9 +458,53 @@ export function budgetGate(options: {
   }
 }
 
-function usageRecord(ledger: Ledger): UsageRecord {
-  return ledger.get<UsageRecord>(usageKey) ?? { agents: {}, total: zeroTokens() }
+function legacyAgent(legacy: LegacyRecord | undefined, agentId: string): AgentUsage | undefined {
+  return legacy && Object.hasOwn(legacy.agents, agentId) ? legacy.agents[agentId] : undefined
 }
+
+function agentRow(ledger: Ledger, agentId: string, legacy: LegacyRecord | undefined): UsageRow | undefined {
+  const agent = ledger.get<AgentUsage>(agentKey(agentId)) ?? legacyAgent(legacy, agentId)
+  return agent && { step: agentId, model: agent.model, tokens: agent.tokens }
+}
+
+/** The sums of the run. Before the first model call after S2.6, the legacy record gives them. */
+function usageSums(ledger: Ledger): UsageSums {
+  const sums = ledger.get<UsageSums>(sumsKey)
+  if (sums) return sums
+  const legacy = ledger.get<LegacyRecord>(legacyKey)
+  let models: UsageSums['models'] = []
+  for (const agent of Object.values(legacy?.agents ?? {})) models = addModel(models, agent.model, billed(agent.tokens))
+  return { total: legacy?.total ?? zeroTokens(), models }
+}
+
+function modelAgents(ledger: Ledger): ModelAgents {
+  const counts = ledger.get<ModelAgents>(modelAgentsKey)
+  if (counts) return counts
+  let legacy: ModelAgents = []
+  for (const agent of Object.values(ledger.get<LegacyRecord>(legacyKey)?.agents ?? {})) legacy = addCount(legacy, agent.model, 1)
+  return legacy
+}
+
+/** Adds to the count of a model, and removes a model without agents. */
+function addCount(counts: ModelAgents, model: string, delta: number): ModelAgents {
+  const known = counts.some((entry) => entry.model === model)
+  const next = known ? counts.map((entry) => (entry.model === model ? { model, agents: entry.agents + delta } : entry)) : [...counts, { model, agents: delta }]
+  return next.filter((entry) => entry.agents > 0)
+}
+
+function addModel(models: UsageSums['models'], model: string, tokens: Tokens): UsageSums['models'] {
+  if (!models.some((entry) => entry.model === model)) return [...models, { model, tokens }]
+  return models.map((entry) => (entry.model === model ? { model, tokens: addTokens(entry.tokens, tokens) } : entry))
+}
+
+/**
+ * The tokens of one agent as costOf bills them. costOf bills no plain input when the input is less than the cached and
+ * the cache-write tokens, so the sum of a model keeps the input of each agent at that minimum. Then costOf of the sum
+ * gives the sum of costOf of the agents.
+ */
+const billed = (tokens: Tokens): Tokens => ({ ...tokens, input: Math.max(tokens.input, tokens.cached + tokens.cache_write) })
+
+const negate = (tokens: Tokens): Tokens => ({ input: -tokens.input, cached: -tokens.cached, cache_write: -tokens.cache_write, output: -tokens.output })
 
 function computeRecord(ledger: Ledger): ComputeRecord {
   return ledger.get<ComputeRecord>(computeKey) ?? { entries: {} }
