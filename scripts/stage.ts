@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { errorMessage } from '../src/core/errors.ts'
 
-const usage = `Usage: npm run stage -- <pr> [--skip <test file>]... [--all] [--jobs <n>]
+const usage = `Usage: npm run stage -- <pr> [--skip <test file>]... [--all] [--jobs <n>] [--subject <text>]
 
 Merges a PR into staging after the checks of CI pass on this machine, on the merge of the PR into origin/staging:
 npm run check, then each test file that the PR can change, each in a process of its own. The PR must target
@@ -15,7 +15,8 @@ staging. CI runs the full suite on staging, and npm run promote takes staging to
 Options:
   --skip <file>  Do not run this test file, for example one that this machine cannot run. The summary names it.
   --all          Run each test file, not only the ones that the PR can change.
-  --jobs <n>     Test files that run at the same time (default 4).`
+  --jobs <n>     Test files that run at the same time (default 4).
+  --subject <s>  The subject of the squash commit, in place of the title of the PR. The PR number follows it.`
 
 /** The files whose change can change the result of any test: the toolchain and the config of the tests. */
 const global = /^(package\.json|package-lock\.json|tsconfig[^/]*\.json|\.agent-factory\.json|wrangler\.jsonc|containers\/|agents\/)/
@@ -89,7 +90,7 @@ function testFile(dir: string, file: string): Promise<{ passed: boolean; output:
 }
 
 async function main(): Promise<number> {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { all: { type: 'boolean' }, help: { short: 'h', type: 'boolean' }, jobs: { type: 'string' }, skip: { multiple: true, type: 'string' } } })
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: { all: { type: 'boolean' }, help: { short: 'h', type: 'boolean' }, jobs: { type: 'string' }, skip: { multiple: true, type: 'string' }, subject: { type: 'string' } } })
   const pr = positionals[0]
   if (values.help || !pr || !/^\d+$/.test(pr)) {
     console.log(usage)
@@ -142,7 +143,7 @@ async function main(): Promise<number> {
       return 1
     }
     if (view.isDraft) run('gh', ['pr', 'ready', pr], repo)
-    run('gh', ['pr', 'merge', pr, '--squash', '--match-head-commit', view.headRefOid, '--subject', `${view.title} (#${pr})`], repo)
+    run('gh', ['pr', 'merge', pr, '--squash', '--match-head-commit', view.headRefOid, '--subject', `${values.subject ?? view.title} (#${pr})`], repo)
     console.log(`MERGED into staging: PR #${pr}, after npm run check and ${tests.length} test files`)
     return 0
   } finally {
