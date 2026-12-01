@@ -306,7 +306,10 @@ export function unitTree(context: SwarmContext) {
     if (!record) throw new Error(`no unit ${id}`)
     return record
   }
-  const put = (record: UnitRecord) => ledger.put(`unit:${record.unit.id}`, record)
+  const put = (record: UnitRecord) => {
+    ledger.put(`unit:${record.unit.id}`, record)
+    track(record)
+  }
   const update = (id: string, change: (record: UnitRecord) => UnitRecord) => put(change(get(id)))
   const live = (record: UnitRecord) => record.children.map(get).filter((child) => child.state !== 'ended')
 
@@ -407,19 +410,152 @@ export function unitTree(context: SwarmContext) {
     return { union: overlay, problems }
   }
 
+  // The view of the scheduler (section 13): each put of a unit record updates it, so that no step walks the tree.
+
+  /**
+   * What the scheduler keeps in memory for one unit. `pending` counts the reports of its live children that its turns did
+   * not get. `active` counts the units of its subtree that can still send a report, through units that did not end, and
+   * `below` is the same count without the unit itself. `shown` is its state in the summary.
+   */
+  type UnitNode = {
+    parent: string | null
+    children: string[]
+    state: UnitRecord['state']
+    ended?: string
+    manager: boolean
+    inbox: number
+    reports: number
+    last?: UnitReport['status']
+    delivered: Record<string, number>
+    at: number
+    pending: number
+    below: number
+    active: number
+    shown: string
+  }
+  const nodes = new Map<string, UnitNode>()
+  /** The units to visit in the next pass of the scheduler. */
+  const marked = new Set<string>()
+  /** The units whose last report changed, for syncQuestions. */
+  const reported = new Set<string>()
+  /** When each idle manager gets its next turn for the reports that wait. */
+  const wakes = new Map<string, number>()
+  /** The units of each summary state, in the order of treeOf. */
+  const shown = new Map<string, string[]>()
+  /** The units that wait for the answer of a user question, and the count of open user questions. */
+  let askers = new Set<string>()
+  let openQuestions = 0
+
+  /** The order of treeOf: a child ID is the ID of its manager and its index in the list of the manager. */
+  const treeOrder = (a: string, b: string) => {
+    const left = a.split('.')
+    const right = b.split('.')
+    for (let index = 1; index < Math.min(left.length, right.length); index++) {
+      const difference = Number(left[index]) - Number(right[index])
+      if (difference !== 0) return difference
+    }
+    return left.length - right.length
+  }
+  const place = (ids: string[], id: string) => {
+    let low = 0
+    let high = ids.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (treeOrder(ids[middle]!, id) < 0) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+  const unreadOf = (parent: UnitNode, id: string, child: UnitNode | undefined) => (child && child.state !== 'ended' ? Math.max(0, child.reports - (parent.delivered[id] ?? 0)) : 0)
+
+  /** Computes the state of one unit from its node, and gives a change of its active count to its manager. */
+  function refresh(id: string) {
+    const node = nodes.get(id)
+    if (!node) return
+    const self = node.state === 'running' || node.inbox > 0 || node.pending > 0 || askers.has(id)
+    const active = node.state === 'ended' ? 0 : (self ? 1 : 0) + node.below
+    const state = node.state === 'ended' ? (node.ended ?? 'ended') : node.state === 'running' ? 'running' : node.manager && node.below > 0 ? 'waiting' : (node.last ?? 'waiting')
+    if (state !== node.shown) {
+      const old = shown.get(node.shown)
+      if (old) old.splice(place(old, id), 1)
+      const ids = shown.get(state) ?? []
+      ids.splice(place(ids, id), 0, id)
+      shown.set(state, ids)
+      node.shown = state
+    }
+    if (node.state === 'idle' && node.pending > 0) wakes.set(id, node.at + context.wakeMs)
+    else wakes.delete(id)
+    const change = active - node.active
+    node.active = active
+    const parent = node.parent === null ? undefined : nodes.get(node.parent)
+    if (change !== 0 && parent && node.parent !== null) {
+      parent.below += change
+      refresh(node.parent)
+    }
+  }
+
+  /** Updates the view for a record that the ledger got. It marks the unit, and its manager when the unit adds a report. */
+  function track(record: UnitRecord) {
+    const id = record.unit.id
+    const old = nodes.get(id)
+    const node: UnitNode = {
+      parent: record.parent,
+      children: record.children,
+      state: record.state,
+      ...(record.ended ? { ended: record.ended } : {}),
+      manager: isManager(record),
+      inbox: record.inbox.length,
+      reports: record.reports.length,
+      ...(record.reports.length > 0 ? { last: record.reports.at(-1)!.status } : {}),
+      delivered: record.delivered,
+      at: record.turns.at(-1)?.at ?? 0,
+      pending: 0,
+      below: old?.below ?? 0,
+      active: old?.active ?? 0,
+      shown: old?.shown ?? '',
+    }
+    for (const child of record.children) node.pending += unreadOf(node, child, nodes.get(child))
+    nodes.set(id, node)
+    marked.add(id)
+    if (node.reports !== (old?.reports ?? 0)) reported.add(id)
+    const parent = record.parent === null ? undefined : nodes.get(record.parent)
+    if (parent && record.parent !== null && parent.children.includes(id)) {
+      parent.pending += unreadOf(parent, id, node) - unreadOf(parent, id, old)
+      if (node.reports > (old?.reports ?? 0)) marked.add(record.parent)
+    }
+    refresh(id)
+    if (record.parent !== null) refresh(record.parent)
+  }
+
+  /** True when a child of the unit that did not end can send a report: it runs, has a turn to start, waits for the user, or has a child that can. */
+  const waits = (id: string) => {
+    const node = nodes.get(id)
+    return node !== undefined && node.state !== 'ended' && node.below > 0
+  }
+
   // Questions
 
   const userQuestions = () => ledger.get<UserQuestion[]>('user-questions') ?? []
-  const waitsForUser = (id: string) => userQuestions().some((entry) => entry.answer === null && entry.askers.some((asker) => asker.unit === id))
-  /** A child that can still send a report: it runs, has a turn to start, waits for the user, or has a child that can. */
-  const active = (record: UnitRecord): boolean =>
-    record.state === 'running' || record.inbox.length > 0 || pending(record).length > 0 || waitsForUser(record.unit.id) || live(record).some(active)
+  /** Each write of the user questions goes here, so that the view knows the units that wait for the user. */
+  function putQuestions(queue: UserQuestion[]) {
+    ledger.put('user-questions', queue)
+    showQuestions(queue)
+  }
+  function showQuestions(queue: UserQuestion[]) {
+    const open = queue.filter((entry) => entry.answer === null)
+    const before = askers
+    askers = new Set(open.flatMap((entry) => entry.askers.map((asker) => asker.unit)))
+    openQuestions = open.length
+    for (const id of new Set([...before, ...askers])) if (before.has(id) !== askers.has(id)) refresh(id)
+  }
 
   /** Puts the user questions of the last reports in the queue, one time each, and gives each answer to each unit that asked. */
   function syncQuestions() {
     const queue = userQuestions().map((entry) => ({ ...entry, askers: [...entry.askers] }))
     let dirty = false
-    for (const record of treeOf(ledger)) {
+    const ids = [...reported]
+    reported.clear()
+    for (const record of ids.map(get)) {
       const index = record.reports.length - 1
       const last = record.reports[index]
       if (record.state === 'ended' || last?.status !== 'blocked') continue
@@ -444,7 +580,7 @@ export function unitTree(context: SwarmContext) {
         return { ...asker, delivered: true }
       })
     }
-    if (dirty) ledger.put('user-questions', queue)
+    if (dirty) putQuestions(queue)
   }
 
   let asking: Promise<void> | null = null
@@ -463,13 +599,13 @@ export function unitTree(context: SwarmContext) {
       if (open.some((entry) => entry.batch === null)) {
         const batch = `swarm-${new Set(queue.map((entry) => entry.batch).filter(Boolean)).size + 1}`
         let count = 0
-        ledger.put('user-questions', queue.map((entry) => (entry.batch === null ? { ...entry, batch, id: `Q${++count}` } : entry)))
+        putQuestions(queue.map((entry) => (entry.batch === null ? { ...entry, batch, id: `Q${++count}` } : entry)))
         const posted = userQuestions().filter((entry) => entry.batch === batch)
         await context.questions.post(batch, posted.map((entry) => ({ ...entry.question, id: entry.id! })))
       }
       for (const batch of [...new Set(userQuestions().filter((entry) => entry.answer === null).map((entry) => entry.batch!))]) {
         const answers = await context.questions.wait(batch)
-        ledger.put('user-questions', userQuestions().map((entry) => (entry.batch === batch ? { ...entry, answer: answers.find((answer) => answer.id === entry.id)?.answer ?? entry.question.recommendation } : entry)))
+        putQuestions(userQuestions().map((entry) => (entry.batch === batch ? { ...entry, answer: answers.find((answer) => answer.id === entry.id)?.answer ?? entry.question.recommendation } : entry)))
       }
       paused = null
     })()
@@ -578,21 +714,14 @@ export function unitTree(context: SwarmContext) {
       put({ ...record, state: 'running', turns: [turn] })
       return turn
     }
-    const reports = pending(record)
-    const due = reports.length > 0 && now >= last.at + context.wakeMs
+    const due = (nodes.get(id)?.pending ?? 0) > 0 && now >= last.at + context.wakeMs
     if (record.inbox.length === 0 && !due) return null
+    const reports = pending(record)
     const delivered = { ...record.delivered }
     for (const { child } of reports) delivered[child.unit.id] = child.reports.length
     const turn = { request: `turn-${record.turns.length + 1}`, prompt: nextPrompt(record, reports), at: now, done: false }
     put({ ...record, state: 'running', inbox: [], delivered, turns: [...record.turns, turn] })
     return turn
-  }
-
-  /** When an idle manager gets its next turn for the reports that wait, or Infinity. */
-  function wakeAt(id: string): number {
-    const record = get(id)
-    if (record.state !== 'idle' || pending(record).length === 0) return Infinity
-    return (record.turns.at(-1)?.at ?? 0) + context.wakeMs
   }
 
   /** Records the end of a turn. The root takes the recommendation of each of its run questions at once (D11). */
@@ -909,7 +1038,7 @@ export function unitTree(context: SwarmContext) {
       }),
       ...tool(answerTool, answer),
       ...tool(waitTool, (current) => {
-        if (!live(current).some(active)) throw new Error('none of your units runs or waits for an answer, so no report will come. Start, message or replace a unit, or call report')
+        if (!waits(current.unit.id)) throw new Error('none of your units runs or waits for an answer, so no report will come. Start, message or replace a unit, or call report')
         return endTurn(current, { wait: true })
       }),
       ...tool(reportTool, report),
@@ -972,9 +1101,9 @@ export function unitTree(context: SwarmContext) {
     try {
       const record = get(id)
       // The nudge of runTurn names the tool that ends the turn.
-      const tool = isManager(record) && live(record).some(active) ? 'wait_reports' : 'report'
+      const tool = isManager(record) && waits(id) ? 'wait_reports' : 'report'
       const spec = await specOf(record)
-      const end = await context.slots(() => runTurn<TurnEnd>(context.host, spec, turn.prompt, tool, { request: turn.request, key: endKey(id, turn.request), signal: controller.signal }))
+      const end = await context.slots(() => (deps.turn ?? runTurn)<TurnEnd>(context.host, spec, turn.prompt, tool, { request: turn.request, key: endKey(id, turn.request), signal: controller.signal }))
       finishTurn(id, turn.request, end)
     } catch (error) {
       if (error instanceof BudgetStop || error instanceof PausedError || stopping) throw error
@@ -998,23 +1127,21 @@ export function unitTree(context: SwarmContext) {
 
   /** The units by state, an idle unit by its last report, and the open user questions: the summary of section 6. */
   function summaryLine(): string {
-    const records = treeOf(ledger)
-    const counts = new Map<string, number>()
-    for (const record of records) {
-      const waits = isManager(record) && live(record).some(active)
-      const state = record.state === 'ended' ? (record.ended ?? 'ended') : record.state === 'running' ? 'running' : waits ? 'waiting' : (record.reports.at(-1)?.status ?? 'waiting')
-      counts.set(state, (counts.get(state) ?? 0) + 1)
-    }
-    const open = userQuestions().filter((entry) => entry.answer === null).length
-    return `summary: ${records.length} units: ${[...counts].map(([state, count]) => `${count} ${state}`).join(', ')}${open > 0 ? `; ${open} open user questions` : ''}`
+    // The states in the order of their first unit in treeOf.
+    const counts = [...shown].filter(([, ids]) => ids.length > 0).sort(([, left], [, right]) => treeOrder(left[0]!, right[0]!))
+    return `summary: ${nodes.size} units: ${counts.map(([state, ids]) => `${ids.length} ${state}`).join(', ')}${openQuestions > 0 ? `; ${openQuestions} open user questions` : ''}`
   }
 
-  /** Runs the tree until the root ends. A resumed run starts again from the records in the ledger. */
+  /**
+   * Runs the tree until the root ends. A resumed run starts again from the records in the ledger, and marks each unit
+   * one time. A pass visits only the marked units and the managers whose wake-up time came.
+   */
   async function run(): Promise<UnitReport> {
+    showQuestions(userQuestions())
     if (!unitRecord(ledger, rootId)) {
       const unit: Unit = { id: rootId, kind: 'plan', task: input.ask, scope: [''], oracle: { commands: [], files: [], base: 'fails' }, model: input.models.root.model }
       put(newRecord(unit, null, 0, {}))
-    }
+    } else for (const record of treeOf(ledger)) track(record)
     const running = new Map<string, Promise<void>>()
     let summary = { line: '', at: -Infinity }
     for (;;) {
@@ -1022,9 +1149,9 @@ export function unitTree(context: SwarmContext) {
       if (failure || rootEnd()) break
       syncQuestions()
       const now = clock.now()
-      let wake = Infinity
-      for (const record of treeOf(ledger)) {
-        const id = record.unit.id
+      const visits = [...marked, ...[...wakes].filter(([, at]) => at <= now).map(([id]) => id)]
+      marked.clear()
+      for (const id of new Set(visits)) {
         if (running.has(id)) continue
         const turn = nextTurn(id, now)
         if (turn)
@@ -1036,11 +1163,13 @@ export function unitTree(context: SwarmContext) {
               })
               .finally(() => {
                 running.delete(id)
+                marked.add(id)
                 kick()
               }),
           )
-        else wake = Math.min(wake, wakeAt(id))
       }
+      let wake = Infinity
+      for (const [id, at] of wakes) if (!running.has(id)) wake = Math.min(wake, at)
       const line = summaryLine()
       if (line !== summary.line && clock.now() >= summary.at + summaryMs) {
         context.host.log(line)
