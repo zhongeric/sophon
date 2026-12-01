@@ -9,6 +9,13 @@ own PRs, and its rules reviewer reads this file first.
 - `npm test`: the unit tests, both workflows against scripted models, and the Worker under wrangler dev.
 - Run both before you push. CI runs both.
 
+## Staging
+
+- PRs target `staging`. `npm run stage -- <pr>` merges a PR into `staging` after `npm run check` and each test file
+  that the PR can change pass on this machine. Work goes on from `staging`, with no wait for CI.
+- CI runs the full suite on each push to `staging`. `npm run promote -- --merge` merges `staging` into `main` with a
+  merge commit when that CI passes. A deploy is a step of its own, from `main`.
+
 ## Layout
 
 - `src/core/` is platform-neutral. It must typecheck without Node types (`tsconfig.core.json`). Put Node code in

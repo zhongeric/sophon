@@ -14,7 +14,9 @@
     "swarm": "node --disable-warning=ExperimentalWarning src/node/swarm.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.cloudflare.json",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
-    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.ts"
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.ts",
+    "stage": "node --disable-warning=ExperimentalWarning scripts/stage.ts",
+    "promote": "node --disable-warning=ExperimentalWarning scripts/promote.ts"
   },
   "dependencies": {
     "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-3e224bc/nanocode-ts-3e224bc.tgz"
