@@ -1,10 +1,11 @@
 name: CI
 
-# Runs on PRs, on main, and on the factory/** branches where agent-factory publishes its fixes.
+# Runs on PRs, on main, on staging (npm run stage merges PRs there first), and on the factory/** branches where
+# agent-factory publishes its fixes.
 on:
   pull_request:
   push:
-    branches: [main, 'factory/**']
+    branches: [main, staging, 'factory/**']
 
 jobs:
   check:
