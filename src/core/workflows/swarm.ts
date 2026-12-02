@@ -1,21 +1,23 @@
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
 import type { runTurn } from '../agent.ts'
-import { isProtected, type RepoConfig } from '../checks.ts'
-import type { Clock } from '../clock.ts'
-import { countJobs, jobCounts } from '../job-keys.ts'
+import type { RepoConfig } from '../checks.ts'
+import { systemClock, type Clock } from '../clock.ts'
+import { jobCounts } from '../job-keys.ts'
 import { step, type Ledger } from '../ledger.ts'
 import type { JobPool, Overlay } from '../overlay.ts'
 import type { AgentStore, DataStore, Files, Guides } from '../platform.ts'
-import { isStrictPath, presentProfiles } from '../profiles.ts'
 import type { Credentials } from '../providers.ts'
-import { asker, type Channel } from '../questions.ts'
+import { PausedError, type Channel } from '../questions.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
 import { subagentKey, type SubagentRecord } from '../subagents.ts'
-import { BudgetStop, budgetGate, checkPriced, costOf, formatUsd, priceOf, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
+import type { HostObjects, UnitObjects } from '../unit-objects.ts'
+import { agentUsage, BudgetStop, checkPriced, costOf, formatUsd, priceOf, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
-import { limiter, overlayState, programRun, rootId, summaryText, treeOf, unionOf, unitRecord, unitTree, type SwarmContext, type UnitRecord, type UnitReport, type UnitSummary } from './swarm-units.ts'
+import { prompts } from './swarm/prompts.ts'
+import { swarmFactory, swarmServices } from './swarm/services.ts'
+import { isActive, keys, rootId, runKeys, runObject, type ChildEntry, type ProgramRun, type UnitRecord, type UnitReport, type UnitSummary } from './swarm/types.ts'
 
 /** The model of the root session. Each other unit names its own model. */
 export type SwarmModels = { root: ModelChoice }
@@ -73,13 +75,14 @@ export type SwarmDeps = {
   /** The rows of the ledger log and the bytes of the run state and the blobs, for the control cost of section 13. */
   storage?(): { rows: number; bytes: number }
   log(line: string): void
+  /** The host of the unit objects of the run (S2.5). */
+  objects: HostObjects
 }
 
 export type SwarmStatus = 'ready' | 'failed' | 'stopped'
 export type SwarmResult = { status: SwarmStatus; pr: { number: number; url: string } | null; report: string }
 
 const defaultParallel = 4
-const defaultWakeMs = 60_000
 
 /**
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
@@ -87,48 +90,38 @@ const defaultWakeMs = 60_000
  */
 export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<SwarmResult> {
   const { ledger } = platform
-  // All code of the run gets the counted pool, so the ledger holds the job counts of the report, also after a resume.
-  const deps: SwarmDeps = { ...platform, jobs: countJobs(platform.jobs, ledger) }
   const allowed = input.allowedModels ?? defaultAllowedModels
   const rootModel = input.models.root
   if (!allowed.includes(rootModel.model)) throw new StopError(`the root model ${rootModel.model} is outside the allowed list (${allowed.join(', ')})`)
-  if (!deps.credentials[rootModel.provider]) throw new StopError(`no credential for ${rootModel.provider}`)
-  const prices = deps.prices ?? {}
-  const budget = resolveBudget(ledger, input.budget, input.budgetOverride)
+  if (!platform.credentials[rootModel.provider]) throw new StopError(`no credential for ${rootModel.provider}`)
+  const prices = platform.prices ?? {}
+  // All objects of the run get the counted pool, so the ledger holds the job counts of the report, also after a resume.
+  const { services, gate, budget } = await swarmServices(input, platform, ledger)
   if (budget !== undefined) checkPriced([rootModel.model], prices)
   const { budgetOverride: _override, ...recorded } = input
   ledger.put('input', recorded)
-  const recommend = input.config.questions === 'recommended'
-  const gate = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, recommend, runId: input.runId })
-  const active = await presentProfiles(async (path) => (await deps.base.stat(`/${path}`)) !== null)
-  const context: SwarmContext = {
-    input,
-    deps,
-    host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock },
-    profiles: active,
-    stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
-    rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: isStrictPath },
-    slots: limiter(input.parallel ?? defaultParallel),
-    priced(models) {
-      if (budget !== undefined) checkPriced(models, prices)
-    },
-    questions: asker(ledger, deps.channel, input.runId, deps.log, { recommend }),
-    wakeMs: deps.wakeMs ?? defaultWakeMs,
-  }
-  const tree = unitTree(context)
+  const clock = platform.clock ?? systemClock
+  const objects = platform.objects({ factory: swarmFactory(), services, clock, parallel: input.parallel ?? defaultParallel })
   let pr: { number: number; url: string } | null = null
   const finish = (status: SwarmStatus, note: string): SwarmResult => {
     const limit = gate.limit()
-    const text = renderReport(input, ledger, { status, note, pr }, { prices, summaryOf: tree.summaryOf }, limit === undefined ? undefined : { limit, spent: gate.spent() }, deps.storage?.())
-    deps.files.write('report.md', text)
+    const text = renderReport(input, ledger, { status, note, pr }, readTree(objects, ledger, prices), limit === undefined ? undefined : { limit, spent: gate.spent() }, platform.storage?.())
+    platform.files.write('report.md', text)
     return { status, pr, report: text }
   }
   try {
-    const end = await tree.run()
+    await objects.run()
+    const run = objects.ledger(runObject)
+    const end = run.get<UnitReport>(runKeys.end)
+    if (!end) {
+      const paused = run.get<string>(runKeys.paused)
+      if (paused !== undefined) throw new PausedError(paused)
+      throw new Error('the run is stuck: no unit runs, no report waits, and no question is open')
+    }
     if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
     const title = end.title ?? input.runId
-    const union = ledger.get<Overlay>(`union:${rootId}`) ?? {}
-    pr = await step(ledger, 'pr', () => deps.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, ledger, end) }))
+    const union = objects.ledger(rootId).get<Overlay>(keys.union) ?? {}
+    pr = await step(ledger, 'pr', () => platform.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, readTree(objects, ledger, prices), end) }))
     return finish('ready', 'The PR is a draft. CI and the review are next.')
   } catch (error) {
     if (error instanceof BudgetStop) return finish('stopped', `The run ${error.message}. Reason: cost budget.`)
@@ -136,30 +129,98 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
   }
 }
 
-/** The result of a unit: its last report, or why it ended. */
+/**
+ * What the report reads of one unit object: its record, the table of its children, the files of its changes for its
+ * manager, the count of the files in its own overlay, and its program run.
+ */
+type UnitView = { record: UnitRecord; children: ChildEntry[]; files: string[]; overlay: number; run: ProgramRun | undefined }
+
+/**
+ * The units of the run, the root first, each manager before its children, and the summary of each subtree. The report
+ * reads each object one time, at the end of the run.
+ */
+type TreeView = { units: UnitView[]; questions: number; prices: Prices; summaryOf(id: string): UnitSummary | undefined }
+
+function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeView {
+  const units: UnitView[] = []
+  const walk = (id: string) => {
+    const own = objects.ledger(id)
+    const record = own.get<UnitRecord>(keys.record)
+    if (!record) return
+    const children = (own.get<string[]>(keys.children) ?? []).flatMap((child) => own.get<ChildEntry>(keys.child(child)) ?? [])
+    const overlay = own.get<Overlay>(keys.overlay) ?? {}
+    const changes = record.unit.kind === 'build' ? overlay : (own.get<Overlay>(keys.union) ?? {})
+    units.push({ record, children, files: Object.keys(changes), overlay: Object.keys(overlay).length, run: own.get<ProgramRun>(keys.programRun) })
+    for (const child of children) walk(child.unit.id)
+  }
+  walk(rootId)
+  const byId = new Map(units.map((view) => [view.record.unit.id, view]))
+  const summaries = new Map<string, UnitSummary>()
+  // The state of a unit in a summary. The root shows its last report, also after runObject ended it.
+  const shown = ({ record, children }: UnitView) => {
+    if (record.state === 'ended' && record.parent !== null) return record.ended ?? 'ended'
+    if (record.state === 'running') return 'running'
+    return record.unit.kind !== 'build' && children.some(isActive) ? 'waiting' : (record.reports.at(-1)?.status ?? 'waiting')
+  }
+  const summaryOf = (id: string): UnitSummary | undefined => {
+    const known = summaries.get(id)
+    if (known) return known
+    const view = byId.get(id)
+    if (!view) return undefined
+    const states = new Map<string, number>()
+    const add = (name: string, count: number) => states.set(name, (states.get(name) ?? 0) + count)
+    add(shown(view), 1)
+    // The spend of the agent of the unit. A model without a price gives no spend.
+    const row = agentUsage(ledger, id)
+    const price = row && priceOf(prices, row.model)
+    let usd: number | undefined = !row ? 0 : price ? costOf(row.tokens, price) : undefined
+    let units = 1
+    let questions = view.record.state === 'ended' ? 0 : view.record.asked.length
+    for (const child of view.children) {
+      const summary = summaryOf(child.unit.id)
+      if (!summary) continue
+      units += summary.units
+      usd = usd === undefined || summary.usd === undefined ? undefined : usd + summary.usd
+      // An ended child shows its whole subtree with its ended reason.
+      if (child.state === 'ended') {
+        add(child.ended ?? 'ended', summary.units)
+        continue
+      }
+      for (const [name, count] of summary.states) add(name, count)
+      questions += summary.questions
+    }
+    const summary = { units, states: [...states], usd, questions }
+    summaries.set(id, summary)
+    return summary
+  }
+  const questions = objects.ledger(runObject).get<unknown[]>(runKeys.questions)?.length ?? 0
+  return { units, questions, prices, summaryOf }
+}
+
+/** The result of a unit: its last report, or why it ended. The root shows its last report, also after runObject ended it. */
 function resultOf(record: UnitRecord): string {
-  if (record.state === 'ended') return record.ended ?? 'ended'
+  if (record.state === 'ended' && record.parent !== null) return record.ended ?? 'ended'
   const last = record.reports.at(-1)
   return last ? `${last.status}: ${last.summary}` : 'running'
 }
 
 /** A row for each unit, each manager before its children. */
-function unitRows(ledger: Ledger, units: UnitRecord[]): string[] {
+function unitRows(units: UnitView[]): string[] {
   return [
     '| Unit | Kind | Model | Scope | Result | Turns | Files |',
     '| --- | --- | --- | --- | --- | ---: | ---: |',
-    ...units.map((record) => {
+    ...units.map(({ record, files }) => {
       const { unit } = record
       const scope = unit.scope.includes('') ? 'all' : unit.scope.join(', ')
       const result = resultOf(record).replace(/\|/g, '/').replace(/\n/g, ' ').slice(0, 160)
-      return `| ${unit.id} | ${unit.kind} | ${unit.model} | ${scope} | ${result} | ${record.turns.length} | ${Object.keys(unionOf(ledger, record)).length} |`
+      return `| ${unit.id} | ${unit.kind} | ${unit.model} | ${scope} | ${result} | ${record.turns.length} | ${files.length} |`
     }),
   ]
 }
 
 /** The script runs of each program unit: the counts of its last run, and its build units. */
-function programRows(ledger: Ledger, units: UnitRecord[]): string[] {
-  const programs = units.filter((record) => record.unit.kind === 'program')
+function programRows(units: UnitView[]): string[] {
+  const programs = units.filter(({ record }) => record.unit.kind === 'program')
   if (programs.length === 0) return []
   return [
     '',
@@ -167,10 +228,9 @@ function programRows(ledger: Ledger, units: UnitRecord[]): string[] {
     '',
     '| Program | Runs | Shards | Failed shards | Build units |',
     '| --- | ---: | ---: | ---: | ---: |',
-    ...programs.map((record) => {
-      const run = programRun(ledger, record.unit.id)
+    ...programs.map(({ record, run, children }) => {
       const failed = run?.shards.filter((shard) => shard.status === 'failed').length ?? 0
-      return `| ${record.unit.id} | ${run?.number ?? 0} | ${run?.shards.length ?? 0} | ${failed} | ${record.children.length} |`
+      return `| ${record.unit.id} | ${run?.number ?? 0} | ${run?.shards.length ?? 0} | ${failed} | ${children.length} |`
     }),
   ]
 }
@@ -179,9 +239,8 @@ function programRows(ledger: Ledger, units: UnitRecord[]): string[] {
 const oracleText = (oracle: UnitRecord['unit']['oracle']) => `${oracle.commands.join(', ') || 'none'}${oracle.files.length > 0 ? ` on ${oracle.files.join(', ')}` : ''}`
 
 /** The summary of the root first, and the run, its oracle and its units in a collapsed block. */
-function prBody(input: SwarmInput, ledger: Ledger, end: UnitReport): string {
-  const units = treeOf(ledger)
-  const root = units[0]!
+function prBody(input: SwarmInput, tree: TreeView, end: UnitReport): string {
+  const root = tree.units[0]!.record
   return [
     end.summary,
     '',
@@ -189,7 +248,7 @@ function prBody(input: SwarmInput, ledger: Ledger, end: UnitReport): string {
     '',
     `agent-factory swarm run \`${input.runId}\` (${input.source}) opened this draft PR. The root oracle passed on the union of the units: ${oracleText(root.unit.oracle)}. Each other unit passed its own oracle, which it could not change.`,
     '',
-    ...unitRows(ledger, units),
+    ...unitRows(tree.units),
     '',
     '</details>',
   ].join('\n')
@@ -202,15 +261,14 @@ function median(values: number[]): number | undefined {
   return sorted.length === 0 ? undefined : sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1]! + sorted[middle]!) / 2
 }
 
-/** What the report reads about spend: the prices of the run, and the summary of each unit from the view of the scheduler. */
-type Spend = { prices: Prices; summaryOf(id: string): UnitSummary | undefined }
-
 /**
  * The measurements of section 13 that a run on Node can give, and a line for each that waits for a later phase. The
  * spend of a unit is the spend of its agent, with its subagents. The summary of a subtree gives its spend. A spend
  * that includes a model without a price is not known.
  */
-function measurements(ledger: Ledger, units: UnitRecord[], { prices, summaryOf }: Spend, storage: { rows: number; bytes: number } | undefined): string[] {
+function measurements(ledger: Ledger, tree: TreeView, storage: { rows: number; bytes: number } | undefined): string[] {
+  const { prices, summaryOf } = tree
+  const units = tree.units.map((view) => view.record)
   const spend = new Map<string, number>()
   const unpriced = new Set<string>()
   for (const row of usageOf(ledger).agents) {
@@ -223,24 +281,22 @@ function measurements(ledger: Ledger, units: UnitRecord[], { prices, summaryOf }
   const usd = (value: number | undefined) => (value === undefined ? 'no price' : formatUsd(value))
   const perThousand = (count: number) => Math.round((count / units.length) * 1000)
   const builds = units.filter((record) => record.unit.kind === 'build')
-  const managers = units.filter((record) => record.unit.kind !== 'build')
+  const managers = tree.units.filter(({ record }) => record.unit.kind !== 'build')
   const models = [...new Set(builds.map((record) => record.unit.model))].sort()
   const first = models.map((model) => {
     const own = builds.filter((record) => record.unit.model === model)
     return `${model}: ${own.filter((record) => record.reports[0]?.status === 'done').length} of ${own.length}`
   })
-  const programs = units.filter((record) => record.unit.kind === 'program')
-  const shards = programs.map((record) => {
-    const run = programRun(ledger, record.unit.id)
-    return `${record.unit.id}: ${run?.shards.filter((shard) => shard.status === 'failed').length ?? 0} of ${run?.shards.length ?? 0}`
-  })
-  const directed = managers.map((record) => {
-    const replaced = record.children.filter((child) => unitRecord(ledger, child)?.ended === 'replaced').length
+  const shards = tree.units
+    .filter(({ record }) => record.unit.kind === 'program')
+    .map(({ record, run }) => `${record.unit.id}: ${run?.shards.filter((shard) => shard.status === 'failed').length ?? 0} of ${run?.shards.length ?? 0}`)
+  const directed = managers.map(({ record, children }) => {
+    const replaced = children.filter((child) => child.ended === 'replaced').length
     return `${record.unit.id}: ${record.refused}, ${record.starts}, ${replaced}, ${record.turns.length}`
   })
-  const root = units[0]!
-  const reports = Object.values(root.delivered).reduce((sum, count) => sum + count, 0)
-  const questions = ledger.get<unknown[]>('user-questions')?.length ?? 0
+  const root = tree.units[0]!
+  // A report reached a turn of the root when it is no longer pending.
+  const reports = root.children.reduce((sum, child) => sum + child.reports - child.pending.length, 0)
   const subagents = (record: UnitRecord) =>
     Object.values(ledger.get<SubagentRecord>(subagentKey(record.unit.id))?.turns ?? {}).reduce((sum, counts) => sum + counts.started.length, 0)
   const kb = (bytes: number) => `${Math.round(bytes / 1024)} KB`
@@ -259,8 +315,8 @@ function measurements(ledger: Ledger, units: UnitRecord[], { prices, summaryOf }
     `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
     `| Refused done reports, starts, replaced units and turns of each manager | ${directed.join('; ')} |`,
     `| Reports to the root agent, for each 1,000 units | ${perThousand(reports)} |`,
-    `| User questions, for each 1,000 units | ${perThousand(questions)} |`,
-    `| Subagents of each manager | ${managers.map((record) => `${record.unit.id}: ${subagents(record)}`).join('; ')} |`,
+    `| User questions, for each 1,000 units | ${perThousand(tree.questions)} |`,
+    `| Subagents of each manager | ${managers.map(({ record }) => `${record.unit.id}: ${subagents(record)}`).join('; ')} |`,
     `| Jobs that the pool answers from its results | ${counts.kept} of ${counts.jobs} |`,
     `| Flaky commands | ${flaky.join(', ') || 'none'} |`,
     '| Findings in samples, for each 100 build units | Not measured: samples come in S3 |',
@@ -268,10 +324,10 @@ function measurements(ledger: Ledger, units: UnitRecord[], { prices, summaryOf }
     '',
     '| Subtree | Units | Spend |',
     '| --- | ---: | ---: |',
-    `| r (its own agent) | 1 | ${usd(spendOf([root]))} |`,
-    ...root.children.flatMap((id) => {
-      const summary = summaryOf(id)
-      return summary ? [`| ${id} | ${summary.units} | ${usd(summary.usd)} |`] : []
+    `| r (its own agent) | 1 | ${usd(spendOf([root.record]))} |`,
+    ...root.children.flatMap(({ unit }) => {
+      const summary = summaryOf(unit.id)
+      return summary ? [`| ${unit.id} | ${summary.units} | ${usd(summary.usd)} |`] : []
     }),
   ]
 }
@@ -280,35 +336,34 @@ function renderReport(
   input: SwarmInput,
   ledger: Ledger,
   result: { status: SwarmStatus; note: string; pr: { url: string } | null },
-  spend: Spend,
+  tree: TreeView,
   budget: { limit: number; spent: number } | undefined,
   storage: { rows: number; bytes: number } | undefined,
 ): string {
-  const units = treeOf(ledger)
-  const root = units[0]
+  const root = tree.units[0]?.record
   const end = root?.reports.at(-1)
-  const summary = spend.summaryOf(rootId)
+  const summary = tree.summaryOf(rootId)
   return [
     `# Swarm run: ${end?.title ?? input.runId}`,
     '',
     `- Result: ${result.status.toUpperCase()}. ${result.note}`,
-    ...(summary ? [`- Summary: ${summaryText(summary)}`] : []),
+    ...(summary ? [`- Summary: ${prompts.summaryText(summary)}`] : []),
     `- Source: ${input.source}, base ${input.baseRef} at ${input.base.slice(0, 12)}`,
     ...(result.pr ? [`- PR: ${result.pr.url}`] : []),
     ...(root
       ? [
           `- Root oracle: ${oracleText(root.unit.oracle)}`,
           `- Frozen files of the root: ${root.frozen?.join(', ') || 'none'}`,
-          `- Files of the root: ${Object.keys(overlayState(ledger, rootId).get()).length}`,
+          `- Files of the root: ${tree.units[0]!.overlay}`,
           '',
           '## Units',
           '',
-          ...unitRows(ledger, units),
-          ...programRows(ledger, units),
-          ...measurements(ledger, units, spend, storage),
+          ...unitRows(tree.units),
+          ...programRows(tree.units),
+          ...measurements(ledger, tree, storage),
         ]
       : []),
     '',
-    ...usageSection(usageOf(ledger).agents, spend.prices, budget),
+    ...usageSection(usageOf(ledger).agents, tree.prices, budget),
   ].join('\n')
 }

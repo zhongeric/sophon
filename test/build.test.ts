@@ -167,7 +167,7 @@ test('build: run_checks runs only the configured checks, and submit runs the tar
   assert.equal(result.blocked, '')
 })
 
-test('build: submit refuses the log when a targeted test fails, with the end of its output, and a second submit works', { timeout: 60_000 }, async (t) => {
+test('build: submit refuses the log when a targeted test fails, with the start and the end of its output, and a second submit works', { timeout: 60_000 }, async (t) => {
   let runs = 0
   const { machine } = fakeMachine((command) => {
     if (!command.includes('--test')) return pass
@@ -177,14 +177,13 @@ test('build: submit refuses the log when a targeted test fails, with the end of 
   const cell = [write, checkpoint, trySubmit, trySubmit].join('\n')
   const { calls, output, result } = await buildWith(t, { cell, machine })
 
-  assert.match(output, /submit refused: .*the targeted tests failed \(test\/add\.test\.ts\)\. Fix the cause, checkpoint and submit again.*--- tests \(exit code 1\) ---.*not ok 1 - add: expected 5/)
-  assert.doesNotMatch(output, /START OF OUTPUT/)
+  assert.match(output, /submit refused: .*the targeted tests failed \(test\/add\.test\.ts\)\. Fix the cause, checkpoint and submit again.*--- tests \(exit code 1\) ---.*START OF OUTPUT x+.*\[\.\.\. \d+ characters cut \.\.\.\].*not ok 1 - add: expected 5/)
   assert.match(output, /LOG ACCEPTED/)
   assert.deepEqual(calls.tests, [['test/add.test.ts'], ['test/add.test.ts']])
   assert.equal(result.blocked, '')
 })
 
-test('build: submit runs ci after the targeted tests, and refuses the log while a ci command fails, with the end of its output', { timeout: 60_000 }, async (t) => {
+test('build: submit runs ci after the targeted tests, and refuses the log while a ci command fails, with the start and the end of its output', { timeout: 60_000 }, async (t) => {
   let runs = 0
   const { commands, machine } = fakeMachine((command) => {
     if (command !== 'npm run lint') return pass
@@ -200,8 +199,7 @@ test('build: submit runs ci after the targeted tests, and refuses the log while 
   const cell = [write, checkpoint, trySubmit, trySubmit].join('\n')
   const { calls, output, result } = await buildWith(t, { cell, machine, config })
 
-  assert.match(output, /submit refused: .*the ci commands failed \(ci lint\)\. Fix the cause, checkpoint and submit again.*--- ci lint \(exit code 1\) ---.*src\/math\.ts:2 operands swapped/)
-  assert.doesNotMatch(output, /START OF OUTPUT/)
+  assert.match(output, /submit refused: .*the ci commands failed \(ci lint\)\. Fix the cause, checkpoint and submit again.*--- ci lint \(exit code 1\) ---.*START OF OUTPUT x+.*\[\.\.\. \d+ characters cut \.\.\.\].*x+ src\/math\.ts:2 operands swapped/)
   assert.match(output, /LOG ACCEPTED/)
   assert.deepEqual(calls.tests, [['test/add.test.ts'], ['test/add.test.ts']])
   assert.deepEqual(calls.ci, [['src/math.ts'], ['src/math.ts']])

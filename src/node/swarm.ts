@@ -10,6 +10,7 @@ import { providerOf } from '../core/units.ts'
 import { parseBudget, parsePrices } from '../core/usage.ts'
 import { allowedModelsFrom } from '../core/workflows/code-review-loop.ts'
 import { defaultSwarmModels, swarm, type SwarmInput, type SwarmModels } from '../core/workflows/swarm.ts'
+import { rootId, unitRecord } from '../core/workflows/swarm/types.ts'
 import { fileChannel, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
@@ -117,8 +118,11 @@ function resumeInput(runsDir: string, runId: string): { input: SwarmInput; repo:
   const ledger = swarmLedger(dir)
   const input = ledger.get<SwarmInput>('input')
   const repo = ledger.get<string>('repo')
+  // The engine before S2.5 kept the record of the root under unit:r. The unit objects keep it in the ledger of the object r.
+  const engine = ledger.get(`unit:${rootId}`) !== undefined && unitRecord(ledger, rootId) === undefined
   ledger.close()
   if (!input || !repo) throw new StopError(`run ${runId} has no recorded input`)
+  if (engine) throw new StopError(`run ${runId} is from the swarm engine before the unit objects (S2.5), and this version cannot resume it. Start a new run.`)
   return { input, repo }
 }
 

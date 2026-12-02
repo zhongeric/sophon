@@ -4,9 +4,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { AgentRuntime, type Contracts } from 'nanocode-ts'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
-import { openAgent, runTurn, submitOnce, type AgentHost, type AgentSpec } from '../src/core/agent.ts'
+import { openAgent, runTurn, submitOnce, TransportError, type AgentHost, type AgentSpec } from '../src/core/agent.ts'
 import { systemClock } from '../src/core/clock.ts'
 import { runLock, type Egress } from '../src/core/egress.ts'
+import { callBudget } from '../src/core/planned-stop.ts'
 import { StopError } from '../src/core/stop.ts'
 import { BudgetStop, usageOf } from '../src/core/usage.ts'
 import { createWorkspace } from '../src/core/workspace.ts'
@@ -48,7 +49,7 @@ function resumeSetup(t: TempOwner) {
     }),
   })
   const changed = () => lines.filter((line) => /prompt of turn/.test(line))
-  return { host, spec, changed, submits: () => submits }
+  return { host, spec, changed, lines, submits: () => submits }
 }
 
 test('a turn that failed on a model error asks again under a new request ID when the run resumes', async (t) => {
@@ -74,6 +75,38 @@ test('a turn that failed on a model error asks again under a new request ID when
   assert.ok(turns.length > 0)
   assert.match(turns[0]!.request, /Your last turn stopped with an error/)
   assert.equal(second.ledger.get('retries:note:task'), 1)
+})
+
+test('a turn that failed on the network waits and asks again in the same call, and another failure throws at once', async (t) => {
+  const run = resumeSetup(t)
+  const turns: Turn[] = []
+  const scripted = scriptedDispatch((turn) => (turn.output === null ? { cell: "await tools.submit_note({ note: 'done' }); text('submitted')" } : { text: 'done' }), turns)
+  let down = true
+  const dispatch: Contracts.RuntimeOptions['dispatch'] = async (...args) => {
+    if (down) throw new TypeError('fetch failed')
+    return scripted(...args)
+  }
+  // The network comes back during the second wait.
+  const slept: number[] = []
+  const clock = { ...systemClock, sleep: async (ms: number) => void (down = slept.push(ms) < 2) }
+  const host = { ...run.host(dispatch), clock, transportWaits: [5, 7, 11] }
+  assert.deepEqual(await runTurn(host, await run.spec(host), 'Write a note.', 'submit_note'), { note: 'done' })
+  assert.deepEqual(slept, [5, 7])
+  assert.equal(host.ledger.get('retries:note:task'), 2)
+  assert.match(turns[0]!.request, /Your last turn stopped with an error/)
+  assert.equal(run.lines.filter((line) => /^note: turn failed: .*fetch failed.*; asks again in 0 s \(\d of 3\)$/.test(line)).length, 2)
+
+  // When the waits run out, the error goes to the caller.
+  const out = resumeSetup(t)
+  const never = { ...out.host(async () => Promise.reject(new TypeError('fetch failed'))), clock: { ...systemClock, sleep: async () => {} }, transportWaits: [1] }
+  await assert.rejects(runTurn(never, await out.spec(never), 'Write a note.', 'submit_note'), TransportError)
+
+  // A model error does not pass with time, so it throws without a wait.
+  const refused = resumeSetup(t)
+  const credit = async () => new Response(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low' } }), { headers: { 'content-type': 'application/json' }, status: 400 })
+  const broke = { ...refused.host(credit), clock: { ...systemClock, sleep: async () => assert.fail('no wait') }, transportWaits: [1] }
+  const error = await runTurn(broke, await refused.spec(broke), 'Write a note.', 'submit_note').catch((caught: unknown) => caught)
+  assert.ok(error instanceof Error && !(error instanceof TransportError), String(error))
 })
 
 test('a turn that ends without its submit, also after the nudge, asks again under a new request ID, and the second such turn stops the run', async (t) => {
@@ -278,7 +311,7 @@ test('the budget check also runs before the nudge turn, so a first turn that rea
   assert.equal(host.ledger.get('retries:note:task'), undefined)
 })
 
-test('a turn longer than the turn time of its spec logs a warning, and a short turn logs none', async (t) => {
+test('in a call with a time budget, a turn longer than the turn time of its spec logs a warning, and a short turn or a host without a budget logs none', async (t) => {
   const run = resumeSetup(t)
   const lines: string[] = []
   // Each model request moves the injected clock of the host 8 minutes forward.
@@ -289,10 +322,18 @@ test('a turn longer than the turn time of its spec logs a warning, and a short t
     offset += 8 * 60_000
     return scripted(...args)
   }
-  const host: AgentHost = { ...run.host(slow), clock, log: (line) => lines.push(line) }
+  const base = run.host(slow)
+  const host: AgentHost = { ...base, ledger: callBudget(base.ledger, { budgetMs: Infinity, startedAt: 0, now: clock.now }), clock, log: (line) => lines.push(line) }
   assert.deepEqual(await runTurn(host, { ...(await run.spec(host)), turnMs: 7 * 60_000 }, 'Write a note.', 'submit_note'), { note: 'done' })
   assert.equal(lines.filter((line) => /warning/.test(line)).length, 1)
   assert.match(lines.find((line) => /warning/.test(line))!, /^note: warning: turn task took \d+ s, more than the turn time of 420 s$/)
+
+  // A Node run has no call budget, so the same slow turn logs no warning.
+  const node = resumeSetup(t)
+  const nodeLines: string[] = []
+  const unbudgeted: AgentHost = { ...node.host(slow), clock, log: (line) => nodeLines.push(line) }
+  await runTurn(unbudgeted, { ...(await node.spec(unbudgeted)), turnMs: 7 * 60_000 }, 'Write a note.', 'submit_note')
+  assert.deepEqual(nodeLines.filter((line) => /warning/.test(line)), [])
 
   const quick = resumeSetup(t)
   const quickLines: string[] = []

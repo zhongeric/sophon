@@ -21,7 +21,7 @@ const wakeAtKey = 'host:wakeAt'
  * One unit object (section 6 of docs/specs/swarm-workflow.md): its ledger and its message log in its own SQL storage.
  * `deliver` accepts each message one time. The alarm sends the pending messages again until their receivers accept them.
  */
-export class UnitObject extends DurableObject<UnitObjectEnv> {
+export class UnitObject<Env extends UnitObjectEnv = UnitObjectEnv> extends DurableObject<Env> {
   /** The wait before the alarm sends the pending messages again. */
   protected retryMs = 1_000
   private stored: Ledger
@@ -31,7 +31,7 @@ export class UnitObject extends DurableObject<UnitObjectEnv> {
     put: (key, value) => this.stored.put(key, value),
   }
 
-  constructor(ctx: DurableObjectState, env: UnitObjectEnv) {
+  constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
     createTables(ctx.storage.sql)
     this.stored = sqlLedger(ctx.storage, run)
@@ -102,7 +102,7 @@ export class UnitObject extends DurableObject<UnitObjectEnv> {
  * A unit object that hosts a UnitLogic (S2.8 of docs/specs/swarm-workflow.md). A subclass gives the factory of the logic
  * and the services of the run. One alarm sends the pending messages again and calls `wake` at the time of `wakeAt`.
  */
-export abstract class UnitLogicObject<Services> extends UnitObject {
+export abstract class UnitLogicObject<Services, Env extends UnitObjectEnv = UnitObjectEnv> extends UnitObject<Env> {
   protected abstract readonly factory: UnitFactory<Services>
   protected abstract services(): Services
   // The steps that run now, so that only one call of `wake` runs at a time.
@@ -137,6 +137,21 @@ export abstract class UnitLogicObject<Services> extends UnitObject {
 
   override async alarm(): Promise<void> {
     await this.steps()
+  }
+
+  /**
+   * Makes this object the object `id` with no message, and lets the alarm call `wake`, for example for runObject, whose
+   * first wake starts the root. False for an object that has another ID. A second call does nothing.
+   */
+  protected async begin(id: string): Promise<boolean> {
+    const known = this.ledger.get<string>(idKey)
+    if (known !== undefined) return known === id
+    this.ctx.storage.transactionSync(() => {
+      this.ledger.put(idKey, id)
+      this.ledger.put(wakeDueKey, true)
+    })
+    await this.ctx.storage.setAlarm(Date.now())
+    return true
   }
 
   private wakeDue(): boolean {

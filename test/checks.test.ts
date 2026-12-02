@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { MemoryFileSystem } from 'nanocode-ts/bash'
-import { callRunTests, commandChecker, commandOptions, isProtected, protectedEntries, targetedTests, type Machine, type RepoConfig } from '../src/core/checks.ts'
+import { callRunTests, checkTails, commandChecker, commandOptions, cutOutput, failedChecks, failureText, isProtected, protectedEntries, targetedTests, type CheckResult, type Machine, type RepoConfig } from '../src/core/checks.ts'
 import { gitRepo } from '../src/node/git.ts'
 import { localMachine, runCommand } from '../src/node/machine.ts'
 import { loadRepoConfig } from '../src/node/platform.ts'
@@ -20,6 +20,34 @@ test('run_tests runs only committed test files', async () => {
   await assert.rejects(callRunTests(tree, config, run, { tests: ['src/math.ts'] }), /not committed test files: src\/math.ts/)
   const [result] = (await callRunTests(tree, config, run, { tests: ['/repo/test/add.test.ts'] })) as { status: string }[]
   assert.equal(result?.status, 'pass')
+})
+
+test('cutOutput keeps the start and the end of a long output, with one line that gives the count of the removed characters', () => {
+  const output = Array.from({ length: 2_000 }, (_, index) => `line ${index}`).join('\n')
+  const limit = 4_000
+  const head = Math.floor((limit * 3) / 8)
+  const tail = limit - head
+  const cut = cutOutput(output, limit)
+  assert.ok(cut.startsWith(`${output.slice(0, head)}\n`), cut.slice(0, 200))
+  assert.ok(cut.endsWith(`\n${output.slice(-tail)}`), cut.slice(-200))
+  const line = cut.slice(head + 1, cut.length - tail - 1)
+  assert.doesNotMatch(line, /\n/)
+  assert.match(line, new RegExp(`\\b${output.length - limit}\\b`))
+  assert.equal(cutOutput(output.slice(0, limit), limit), output.slice(0, limit))
+  assert.equal(cutOutput('short', limit), 'short')
+  assert.equal(cutOutput('', limit), '')
+})
+
+test('the check results and run_tests give agents the cut output with their limits', async () => {
+  const output = `START ${'filler '.repeat(3_000)}END`
+  const result: CheckResult = { name: 'typecheck', command: 'tsc', status: 'fail', exit_code: 2, output }
+  assert.deepEqual(checkTails([result]), [{ name: 'typecheck', status: 'fail', exit_code: 2, output: cutOutput(output, 4_000) }])
+  assert.deepEqual(failedChecks([result, { ...result, name: 'lint', status: 'pass' }]), [{ name: 'typecheck', command: 'tsc', output: cutOutput(output, 4_000) }])
+  assert.deepEqual(failureText([result]), [`--- typecheck (exit code 2) ---\n${cutOutput(output, 4_000)}`])
+  const config: RepoConfig = { stack: 'TypeScript', checks: {}, tests: { pattern: '\\.test\\.ts$', command: 'node --test {tests}' } }
+  const run = async () => [{ ...result, name: 'tests', command: 'node --test' }]
+  const tests = await callRunTests({ committedFiles: async () => ['test/a.test.ts'] }, config, run, { tests: ['test/a.test.ts'] })
+  assert.deepEqual(tests, [{ name: 'tests', status: 'fail', exit_code: 2, output: cutOutput(output, 8_000) }])
 })
 
 test('check commands get only the allowed environment', async () => {

@@ -291,7 +291,7 @@ test('a patch agent that changed no files runs no ci', async (t) => {
   assert.match(result.report, /Step 1 patch: no commit; applied: none; skipped: bugs-001 \(callers depend on the sum\); clean-001 \(inlining adds nothing\)$/m)
 })
 
-test('a ci command that fails in the final checks gives the failed check with the end of its output', async (t) => {
+test('a ci command that fails in the final checks gives the failed check with the start and the end of its output', async (t) => {
   const repo = fixtureRepo()
   const command = `node -e "console.log('START ' + 'filler '.repeat(1000)); console.log('the cause is at the end'); process.exit(1)"`
   const input = await ciInput(repo, 'ci-final-fail', { long: command })
@@ -301,9 +301,10 @@ test('a ci command that fails in the final checks gives the failed check with th
   assert.deepEqual(result.criteria.find((criterion) => criterion.name === 'Checks green')?.detail, 'failed: ci long')
   assert.deepEqual(result.failedChecks?.map(({ name, command }) => ({ name, command })), [{ name: 'ci long', command }])
   const output = result.failedChecks?.[0]?.output ?? ''
-  assert.equal(output.length, 4_000)
+  assert.ok(output.length < 4_100, String(output.length))
+  assert.match(output, /^START filler/)
   assert.match(output, /the cause is at the end\n$/)
-  assert.doesNotMatch(output, /START/)
+  assert.match(output, /\n[^\n]*\d+[^\n]*\n/)
   assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ failedChecks: unknown }>('result')?.failedChecks, result.failedChecks)
 })
 
