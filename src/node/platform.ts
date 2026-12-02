@@ -31,6 +31,7 @@ import { fileLedger, swarmLedger } from './ledger.ts'
 import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
 import { nodeSigning } from './signing.ts'
+import { localHost } from './unit-objects.ts'
 
 export const agentsDir = fileURLToPath(new URL('../../agents/', import.meta.url))
 
@@ -283,6 +284,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
   const blobs = dirDataStore(join(dir, 'blobs'))
   const machine = options.machine ?? { factory: localMachine, image: 'host' }
   const state = join(dir, 'state.sqlite')
+  const ledger = swarmLedger(dir, options.log)
   return {
     dir,
     module: options.module,
@@ -291,7 +293,8 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     prices: options.prices,
     log: options.log,
     channel: options.channel,
-    ledger: swarmLedger(dir, options.log),
+    ledger,
+    objects: localHost({ ledger }),
     files: dirFiles(dir),
     store: sqliteStore(join(dir, 'agents.sqlite'), join(dir, 'agents')),
     guides: await nodeGuides(input.config),
