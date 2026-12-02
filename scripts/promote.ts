@@ -11,6 +11,9 @@ history. It never deploys.`
 
 const branch = 'promote'
 
+/** GitHub starts the CI of a push some seconds after it. Until then the PR has no checks, and gh pr checks fails. */
+const checksStartMs = 10 * 60_000
+
 const run = (command: string, args: string[], cwd: string) => execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 async function main(): Promise<number> {
@@ -35,6 +38,14 @@ async function main(): Promise<number> {
   if (open[0]) run('gh', ['pr', 'edit', pr, '--title', title, '--body', body], repo)
   console.log(`PR #${pr}: ${title}`)
   if (!values.merge) return 0
+  const until = Date.now() + checksStartMs
+  while (run('gh', ['pr', 'view', pr, '--json', 'statusCheckRollup', '--jq', '.statusCheckRollup | length'], repo) === '0') {
+    if (Date.now() > until) {
+      console.log(`FAILED: PR #${pr} has no checks ${checksStartMs / 60_000} minutes after the push. Run npm run promote again.`)
+      return 1
+    }
+    await new Promise((done) => setTimeout(done, 10_000))
+  }
   try {
     execFileSync('gh', ['pr', 'checks', pr, '--watch', '--fail-fast', '--interval', '30'], { cwd: repo, stdio: 'inherit' })
   } catch {
