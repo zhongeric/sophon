@@ -117,7 +117,7 @@ export type Machine = {
 /** The environment of check commands: these variables, plus the config's `env` list, never the host's secrets. */
 const checkEnv = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'TZ']
 const defaultTimeoutMs = 30 * 60_000
-const toolOutputTailChars = 8_000
+const toolOutputChars = 8_000
 
 export const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
 
@@ -295,7 +295,7 @@ export const runTestsTool: Contracts.HostTool = {
   description:
     'Run specific test files of /repo with the project test command, on the real machine. Give only the test files for the changed code. ' +
     'The host refuses files that are not committed test files, so a new test file runs in the checks after the host commits it. ' +
-    'The host runs one test command at a time. Returns the exit code and the end of the output of each run.',
+    'The host runs one test command at a time. Returns the exit code and the start and the end of the output of each run.',
   parameters: {
     type: 'object',
     properties: { tests: { type: 'array', items: { type: 'string' }, description: 'Test file paths relative to /repo' } },
@@ -313,28 +313,38 @@ export async function callRunTests(repo: Pick<Repo, 'committedFiles'>, config: R
   const tests = requested.map((test) => String(test).replace(/^\/repo\//, ''))
   const refused = tests.filter((test) => !pattern.test(test) || !committed.has(test))
   if (tests.length === 0 || refused.length > 0) throw new Error(`not committed test files: ${refused.join(', ') || '(none given)'}`)
-  return (await run(tests)).map(({ name, status, exit_code, output }) => ({ name, status, exit_code, output: output.slice(-toolOutputTailChars) }))
+  return (await run(tests)).map(({ name, status, exit_code, output }) => ({ name, status, exit_code, output: cutOutput(output, toolOutputChars) }))
 }
 
-const checkOutputTailChars = 4_000
+const checkOutputChars = 4_000
+
+/**
+ * The output cut to `limit` characters: the first 3/8 and the last 5/8 of the limit, with one line between them that
+ * gives the count of the removed characters. A typecheck gives its first errors at the start, a test run its result at the end.
+ */
+export function cutOutput(output: string, limit: number): string {
+  if (output.length <= limit) return output
+  const head = Math.floor((limit * 3) / 8)
+  return `${output.slice(0, head)}\n[... ${output.length - limit} characters cut ...]\n${output.slice(output.length - (limit - head))}`
+}
 
 /** The run_checks tool of an editing agent. `files` names the files that it checks, and `more` ends the description. */
 export const runChecksTool = (files: string, more = ''): Contracts.HostTool => ({
   name: 'run_checks',
-  description: `Run the repository's configured checks (for example typecheck, lint, build) on ${files}, on the real machine. It runs no tests. Returns each status and the end of its output.${more}`,
+  description: `Run the repository's configured checks (for example typecheck, lint, build) on ${files}, on the real machine. It runs no tests. Returns each status and the start and the end of its output.${more}`,
   parameters: { type: 'object', properties: {}, additionalProperties: false },
 })
 
-/** The result of run_checks for an agent: each status and the end of its output. */
+/** The result of run_checks for an agent: each status and the start and the end of its output. */
 export const checkTails = (results: CheckResult[]) =>
-  results.map(({ name, status, exit_code, output }) => ({ name, status, exit_code, output: output.slice(-checkOutputTailChars) }))
+  results.map(({ name, status, exit_code, output }) => ({ name, status, exit_code, output: cutOutput(output, checkOutputChars) }))
 
-/** A failed check with the end of its output, cut as the refusal of a submit cuts it. */
+/** A failed check with the start and the end of its output, cut as the refusal of a submit cuts it. */
 export type FailedFinalCheck = { name: string; command: string; output: string }
 
 export const failedChecks = (results: CheckResult[]): FailedFinalCheck[] =>
-  results.filter((result) => result.status === 'fail').map(({ name, command, output }) => ({ name, command, output: output.slice(-checkOutputTailChars) }))
+  results.filter((result) => result.status === 'fail').map(({ name, command, output }) => ({ name, command, output: cutOutput(output, checkOutputChars) }))
 
-/** The failed checks or tests in the refusal of a submit: the name, the exit code and the end of the output of each. */
+/** The failed checks or tests in the refusal of a submit: the name, the exit code, and the start and the end of the output of each. */
 export const failureText = (failed: CheckResult[]): string[] =>
-  failed.map(({ name, exit_code, output }) => `--- ${name} (exit code ${exit_code ?? 'none'}) ---\n${output.slice(-checkOutputTailChars)}`)
+  failed.map(({ name, exit_code, output }) => `--- ${name} (exit code ${exit_code ?? 'none'}) ---\n${cutOutput(output, checkOutputChars)}`)

@@ -104,7 +104,7 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
   },
   run_oracle: {
     name: 'run_oracle',
-    description: 'Run the oracle of your unit on its start tree with your changes. It gives the name, the status and the end of the output of each command.',
+    description: 'Run the oracle of your unit on its start tree with your changes. It gives the name, the status, and the start and the end of the output of each command.',
     parameters: noInput,
   },
   run_program: {
