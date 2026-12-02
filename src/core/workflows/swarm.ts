@@ -1,43 +1,23 @@
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
 import type { runTurn } from '../agent.ts'
-import { isProtected, type RepoConfig } from '../checks.ts'
+import type { RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
-import { countJobs, jobCounts } from '../job-keys.ts'
+import { jobCounts } from '../job-keys.ts'
 import { step, type Ledger } from '../ledger.ts'
 import type { JobPool, Overlay } from '../overlay.ts'
 import type { AgentStore, DataStore, Files, Guides } from '../platform.ts'
-import { isStrictPath, presentProfiles } from '../profiles.ts'
 import type { Credentials } from '../providers.ts'
-import { asker, PausedError, type Channel } from '../questions.ts'
+import { PausedError, type Channel } from '../questions.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
 import { subagentKey, type SubagentRecord } from '../subagents.ts'
-import type { UnitFactory } from '../unit-host.ts'
 import type { HostObjects, UnitObjects } from '../unit-objects.ts'
-import { agentUsage, BudgetStop, budgetGate, checkPriced, costOf, formatUsd, priceOf, resolveBudget, usageOf, usageSection, type Prices } from '../usage.ts'
+import { agentUsage, BudgetStop, checkPriced, costOf, formatUsd, priceOf, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
-import { checks } from './swarm/checks.ts'
-import { managerPart } from './swarm/manager.ts'
-import { programPart } from './swarm/program.ts'
 import { prompts } from './swarm/prompts.ts'
-import { runFactory } from './swarm/run.ts'
-import {
-  isActive,
-  keys,
-  rootId,
-  runKeys,
-  runObject,
-  sendMessage,
-  type ChildEntry,
-  type ProgramRun,
-  type SwarmParts,
-  type SwarmServices,
-  type UnitRecord,
-  type UnitReport,
-  type UnitSummary,
-} from './swarm/types.ts'
-import { unitFactory } from './swarm/unit.ts'
+import { swarmFactory, swarmServices } from './swarm/services.ts'
+import { isActive, keys, rootId, runKeys, runObject, type ChildEntry, type ProgramRun, type UnitRecord, type UnitReport, type UnitSummary } from './swarm/types.ts'
 
 /** The model of the root session. Each other unit names its own model. */
 export type SwarmModels = { root: ModelChoice }
@@ -103,9 +83,6 @@ export type SwarmStatus = 'ready' | 'failed' | 'stopped'
 export type SwarmResult = { status: SwarmStatus; pr: { number: number; url: string } | null; report: string }
 
 const defaultParallel = 4
-const defaultWakeMs = 60_000
-/** A turn that fails on the network asks again for about 40 minutes, so a run outlives a sleep of the machine. */
-const transportWaits = [30_000, 60_000, 120_000, 300_000, 600_000, 600_000, 600_000]
 
 /**
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
@@ -113,40 +90,23 @@ const transportWaits = [30_000, 60_000, 120_000, 300_000, 600_000, 600_000, 600_
  */
 export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<SwarmResult> {
   const { ledger } = platform
-  // All code of the run gets the counted pool, so the ledger holds the job counts of the report, also after a resume.
-  const deps: SwarmDeps = { ...platform, jobs: countJobs(platform.jobs, ledger) }
   const allowed = input.allowedModels ?? defaultAllowedModels
   const rootModel = input.models.root
   if (!allowed.includes(rootModel.model)) throw new StopError(`the root model ${rootModel.model} is outside the allowed list (${allowed.join(', ')})`)
-  if (!deps.credentials[rootModel.provider]) throw new StopError(`no credential for ${rootModel.provider}`)
-  const prices = deps.prices ?? {}
-  const budget = resolveBudget(ledger, input.budget, input.budgetOverride)
+  if (!platform.credentials[rootModel.provider]) throw new StopError(`no credential for ${rootModel.provider}`)
+  const prices = platform.prices ?? {}
+  // All objects of the run get the counted pool, so the ledger holds the job counts of the report, also after a resume.
+  const { services, gate, budget } = await swarmServices(input, platform, ledger)
   if (budget !== undefined) checkPriced([rootModel.model], prices)
   const { budgetOverride: _override, ...recorded } = input
   ledger.put('input', recorded)
-  const recommend = input.config.questions === 'recommended'
-  const gate = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, recommend, runId: input.runId })
-  const active = await presentProfiles(async (path) => (await deps.base.stat(`/${path}`)) !== null)
-  const clock = deps.clock ?? systemClock
-  const services: SwarmServices = {
-    input,
-    deps,
-    host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock, transportWaits },
-    profiles: active,
-    stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
-    rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: isStrictPath },
-    priced(models) {
-      if (budget !== undefined) checkPriced(models, prices)
-    },
-    questions: asker(ledger, deps.channel, input.runId, deps.log, { recommend }),
-    wakeMs: deps.wakeMs ?? defaultWakeMs,
-  }
-  const objects = deps.objects({ factory: swarmFactory(), services, clock, parallel: input.parallel ?? defaultParallel })
+  const clock = platform.clock ?? systemClock
+  const objects = platform.objects({ factory: swarmFactory(), services, clock, parallel: input.parallel ?? defaultParallel })
   let pr: { number: number; url: string } | null = null
   const finish = (status: SwarmStatus, note: string): SwarmResult => {
     const limit = gate.limit()
-    const text = renderReport(input, ledger, { status, note, pr }, readTree(objects, ledger, prices), limit === undefined ? undefined : { limit, spent: gate.spent() }, deps.storage?.())
-    deps.files.write('report.md', text)
+    const text = renderReport(input, ledger, { status, note, pr }, readTree(objects, ledger, prices), limit === undefined ? undefined : { limit, spent: gate.spent() }, platform.storage?.())
+    platform.files.write('report.md', text)
     return { status, pr, report: text }
   }
   try {
@@ -161,35 +121,11 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
     if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
     const title = end.title ?? input.runId
     const union = objects.ledger(rootId).get<Overlay>(keys.union) ?? {}
-    pr = await step(ledger, 'pr', () => deps.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, readTree(objects, ledger, prices), end) }))
+    pr = await step(ledger, 'pr', () => platform.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, readTree(objects, ledger, prices), end) }))
     return finish('ready', 'The PR is a draft. CI and the review are next.')
   } catch (error) {
     if (error instanceof BudgetStop) return finish('stopped', `The run ${error.message}. Reason: cost budget.`)
     throw error
-  }
-}
-
-/**
- * The logic of each object: runFactory for runObject, and unitFactory for each unit. When the root ends with a report
- * other than done, runObject ends the root, and the root ends the units that still run. They cannot change the result.
- */
-function swarmFactory(): UnitFactory<SwarmServices> {
-  const checkParts = { checks }
-  const parts: SwarmParts = { prompts, checks, program: programPart(checkParts), manager: managerPart(checkParts) }
-  const units = unitFactory(parts)
-  const run = runFactory({ prompts })
-  return (host) => {
-    if (host.id !== runObject) return units(host)
-    const logic = run(host)
-    return {
-      receive(envelope) {
-        const before = host.ledger.get(runKeys.end)
-        logic.receive(envelope)
-        const end = host.ledger.get<UnitReport>(runKeys.end)
-        if (before === undefined && end && end.status !== 'done') sendMessage(host, rootId, { type: 'end', reason: 'cancelled' })
-      },
-      wake: () => logic.wake(),
-    }
   }
 }
 

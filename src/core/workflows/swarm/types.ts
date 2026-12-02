@@ -23,7 +23,8 @@ import type { asker, Question } from '../../questions.ts'
 import { runObject, type UnitFactory, type UnitHost } from '../../unit-host.ts'
 import { objectLedger } from '../../unit-objects.ts'
 import type { Oracle, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
-import type { SwarmDeps, SwarmInput } from '../swarm.ts'
+import type { SwarmInput } from '../swarm.ts'
+import type { ServiceDeps } from './services.ts'
 
 export { runObject }
 
@@ -41,9 +42,10 @@ export const programDir = '.program'
 // The services of the run
 
 /**
- * What every object of one swarm run shares, as `services` of its UnitHost.
- * - host: the agent host of the turns. Its ledger is the ledger of the run: sessions, usage, and the end of each turn
- *   under endKey. Its beforeTurn is the budget gate.
+ * The services of each object of one swarm run, as `services` of its UnitHost. swarmServices (services.ts) builds them:
+ * one time for all objects on Node, and in each object on Cloudflare.
+ * - host: the agent host of the turns. Its ledger is the ledger of the run on Node, and the ledger of the object on
+ *   Cloudflare: sessions, usage, and the end of each turn under endKey. Its beforeTurn is the budget gate.
  * - deps: the platform, with the counted job pool in `jobs`.
  * - profiles: the profiles of the base tree, whose static rules each done report passes.
  * - priced: refuses a model without a price in a run with a budget.
@@ -52,7 +54,7 @@ export const programDir = '.program'
  */
 export type SwarmServices = {
   input: SwarmInput
-  deps: SwarmDeps
+  deps: ServiceDeps
   host: AgentHost
   profiles: Profile[]
   stackGuides: string[]
