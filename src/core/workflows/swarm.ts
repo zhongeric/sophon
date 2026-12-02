@@ -104,6 +104,8 @@ export type SwarmResult = { status: SwarmStatus; pr: { number: number; url: stri
 
 const defaultParallel = 4
 const defaultWakeMs = 60_000
+/** A turn that fails on the network asks again for about 40 minutes, so a run outlives a sleep of the machine. */
+const transportWaits = [30_000, 60_000, 120_000, 300_000, 600_000, 600_000, 600_000]
 
 /**
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
@@ -129,7 +131,7 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
   const services: SwarmServices = {
     input,
     deps,
-    host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock },
+    host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock, transportWaits },
     profiles: active,
     stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
     rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: isStrictPath },
