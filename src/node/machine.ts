@@ -245,18 +245,28 @@ const images = new Map<string, Promise<void>>()
 const containers = new Set<string>()
 let removesAtExit = false
 
-/** Removes the containers of this process when it exits, but not a container that runs a detached job. */
+/**
+ * Removes the containers of this process when it exits, or when SIGINT or SIGTERM ends it, but not a container that runs
+ * a detached job. Then the signal ends the process as before.
+ */
 function removeAtExit(name: string): void {
   if (!removesAtExit) {
     removesAtExit = true
-    process.once('exit', () => {
+    const remove = () => {
       for (const container of containers)
         try {
           execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' })
         } catch {
           // The container ends by itself after containerSeconds.
         }
-    })
+      containers.clear()
+    }
+    process.once('exit', remove)
+    for (const signal of ['SIGINT', 'SIGTERM'] as const)
+      process.once(signal, () => {
+        remove()
+        process.kill(process.pid, signal)
+      })
   }
   containers.add(name)
 }
