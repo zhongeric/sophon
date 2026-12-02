@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -79,6 +79,25 @@ test('a command over its time limit is killed, and the container runs the next c
   assert.equal(killed.exit_code, null)
   assert.match(killed.output, /killed after 1000 ms$/)
   assert.deepEqual(await machine.run('echo next', { env: [], timeoutMs: 60_000 }), { exit_code: 0, output: 'next\n' })
+})
+
+test('SIGTERM removes the containers of the host, and then ends the host', options, async (t) => {
+  const tree = runDir(t)
+  const code = [
+    `import { dockerMachine } from ${JSON.stringify(new URL('../src/node/machine.ts', import.meta.url).href)}`,
+    `await dockerMachine(process.env.TREE, { image: ${JSON.stringify(image)} }).run('true', { env: [], timeoutMs: 60000 })`,
+    "console.log('ready')",
+    'setInterval(() => {}, 1000)',
+  ].join('\n')
+  const host = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', code], { env: { ...process.env, TREE: tree }, stdio: ['ignore', 'pipe', 'inherit'] })
+  const exited = new Promise<NodeJS.Signals | null>((done) => host.once('exit', (_, signal) => done(signal)))
+  const ready = new Promise<void>((done) => host.stdout.on('data', (data) => String(data).includes('ready') && done()))
+  await Promise.race([ready, exited.then((signal) => assert.fail(`the host ended with ${signal} before its container ran`))])
+  const listed = () => execFileSync('docker', ['ps', '-a', '--filter', `label=agent-factory.tree=${tree}`, '--format', '{{.Names}}'], { encoding: 'utf8' }).trim()
+  assert.notEqual(listed(), '')
+  host.kill('SIGTERM')
+  assert.equal(await exited, 'SIGTERM')
+  assert.equal(listed(), '')
 })
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
