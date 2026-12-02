@@ -216,8 +216,7 @@ export async function treeRun(plans: number, builds: number): Promise<ScaleRun> 
     runId: `scale-${plans}x${builds}`,
     source: 'a scripted tree',
   }
-  // The deps give `objects`, as SwarmDeps does with the unit objects (S2.5).
-  const deps = {
+  const deps: SwarmDeps = {
     module,
     ledger: owned.store,
     files: { write() {}, append() {}, exists: () => false },
@@ -239,7 +238,7 @@ export async function treeRun(plans: number, builds: number): Promise<ScaleRun> 
     turn: scriptedTurns(treeScript(plans, builds)),
     log: () => {},
     objects,
-  } satisfies Omit<SwarmDeps, 'objects'> & { objects: HostObjects }
+  }
   const before = heapAfterGc()
   const started = performance.now()
   const result = await swarm(input, deps)
