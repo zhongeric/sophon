@@ -246,7 +246,8 @@ async function askTurn<T>(host: AgentHost, spec: AgentSpec, prompt: string, tool
       return await agent.ask(id, text, turn.signal)
     } finally {
       const used = clock.now() - started
-      if (spec.turnMs !== undefined && used > spec.turnMs)
+      // The turn time matters only in a call with a time budget (D12), so a host without safe points does not warn.
+      if (spec.turnMs !== undefined && host.ledger.safePoint && used > spec.turnMs)
         host.log(`${spec.id}: warning: turn ${id} took ${Math.round(used / 1000)} s, more than the turn time of ${Math.round(spec.turnMs / 1000)} s`)
     }
   }
