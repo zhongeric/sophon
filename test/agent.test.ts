@@ -7,6 +7,7 @@ import { MemoryFileSystem } from 'nanocode-ts/bash'
 import { openAgent, runTurn, submitOnce, TransportError, type AgentHost, type AgentSpec } from '../src/core/agent.ts'
 import { systemClock } from '../src/core/clock.ts'
 import { runLock, type Egress } from '../src/core/egress.ts'
+import { callBudget } from '../src/core/planned-stop.ts'
 import { StopError } from '../src/core/stop.ts'
 import { BudgetStop, usageOf } from '../src/core/usage.ts'
 import { createWorkspace } from '../src/core/workspace.ts'
@@ -310,7 +311,7 @@ test('the budget check also runs before the nudge turn, so a first turn that rea
   assert.equal(host.ledger.get('retries:note:task'), undefined)
 })
 
-test('a turn longer than the turn time of its spec logs a warning, and a short turn logs none', async (t) => {
+test('in a call with a time budget, a turn longer than the turn time of its spec logs a warning, and a short turn or a host without a budget logs none', async (t) => {
   const run = resumeSetup(t)
   const lines: string[] = []
   // Each model request moves the injected clock of the host 8 minutes forward.
@@ -321,10 +322,18 @@ test('a turn longer than the turn time of its spec logs a warning, and a short t
     offset += 8 * 60_000
     return scripted(...args)
   }
-  const host: AgentHost = { ...run.host(slow), clock, log: (line) => lines.push(line) }
+  const base = run.host(slow)
+  const host: AgentHost = { ...base, ledger: callBudget(base.ledger, { budgetMs: Infinity, startedAt: 0, now: clock.now }), clock, log: (line) => lines.push(line) }
   assert.deepEqual(await runTurn(host, { ...(await run.spec(host)), turnMs: 7 * 60_000 }, 'Write a note.', 'submit_note'), { note: 'done' })
   assert.equal(lines.filter((line) => /warning/.test(line)).length, 1)
   assert.match(lines.find((line) => /warning/.test(line))!, /^note: warning: turn task took \d+ s, more than the turn time of 420 s$/)
+
+  // A Node run has no call budget, so the same slow turn logs no warning.
+  const node = resumeSetup(t)
+  const nodeLines: string[] = []
+  const unbudgeted: AgentHost = { ...node.host(slow), clock, log: (line) => nodeLines.push(line) }
+  await runTurn(unbudgeted, { ...(await node.spec(unbudgeted)), turnMs: 7 * 60_000 }, 'Write a note.', 'submit_note')
+  assert.deepEqual(nodeLines.filter((line) => /warning/.test(line)), [])
 
   const quick = resumeSetup(t)
   const quickLines: string[] = []
