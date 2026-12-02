@@ -46,6 +46,11 @@ export type AgentHost = {
   egress?: EgressHost
   /** The time of the drive waits and of the turn timing. Default: systemClock. */
   clock?: Clock
+  /**
+   * The waits in ms before runTurn asks again after a turn that failed on the network or on a busy provider, one for each
+   * new request. Without them, such a turn throws at once, as each other failed turn does.
+   */
+  transportWaits?: readonly number[]
   log(line: string): void
 }
 
@@ -180,6 +185,17 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
   }
 }
 
+/** A turn that failed on the network or on a busy provider. The same turn can pass when the host asks again later. */
+export class TransportError extends Error {}
+
+/** The errors of a failed turn that pass with time: no network, a stalled stream, an nc login to refresh, a busy provider. */
+const transportFailure = /fetch failed|stalled|sent no data|login expired|overloaded|rate.?limit|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|WebSocket closed|timed out/i
+
+function turnError(id: string, report: Contracts.TurnReport): Error {
+  const message = `${id}: turn ${report.status}: ${JSON.stringify(report.error ?? null)}`
+  return report.status === 'failed' && transportFailure.test(JSON.stringify(report.error ?? null)) ? new TransportError(message) : new Error(message)
+}
+
 /**
  * Runs one agent turn to its submit tool. The submit handler writes the output to the ledger under `turn.key`,
  * so a resumed run returns it even when the SDK replays the tool call from its receipt. A follow-up turn in the
@@ -187,7 +203,8 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
  * the next call asks again under a new request ID. Thus a model error, such as an empty credit balance, does not
  * come back on every resume. A turn that ends without the submit, also after its nudge, asks again in the same way,
  * because a replay of its journal ends without the submit too. The second such turn stops the run. When `turn.signal`
- * aborts, the runtime cancels the turn, and runTurn throws.
+ * aborts, the runtime cancels the turn, and runTurn throws. After a TransportError, runTurn waits each of
+ * `host.transportWaits` in turn and asks again, so that a run outlives an outage of the network or of a provider.
  */
 export async function runTurn<T>(
   host: AgentHost,
@@ -196,6 +213,20 @@ export async function runTurn<T>(
   tool: string,
   turn: { request: string; key: string; signal?: AbortSignal } = { request: 'task', key: `output:${spec.id}` },
 ): Promise<T> {
+  const waits = host.transportWaits ?? []
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await askTurn<T>(host, spec, prompt, tool, turn)
+    } catch (error) {
+      const wait = waits[attempt]
+      if (!(error instanceof TransportError) || wait === undefined || turn.signal?.aborted) throw error
+      host.log(`${error.message}; asks again in ${Math.round(wait / 1000)} s (${attempt + 1} of ${waits.length})`)
+      await (host.clock ?? systemClock).sleep(wait)
+    }
+  }
+}
+
+async function askTurn<T>(host: AgentHost, spec: AgentSpec, prompt: string, tool: string, turn: { request: string; key: string; signal?: AbortSignal }): Promise<T> {
   const recorded = host.ledger.get<T>(turn.key)
   if (recorded !== undefined) return recorded
   if (turn.signal?.aborted) throw new Error(`${spec.id}: the host stopped the turn`)
@@ -225,7 +256,7 @@ export async function runTurn<T>(
     const report = await ask(request, retries === 0 ? prompt : `${note}\n\n${prompt}`)
     failed = report.status === 'failed'
     if (host.ledger.get(turn.key) === undefined) {
-      if (report.status !== 'completed') throw new Error(`${spec.id}: turn ${report.status}: ${JSON.stringify(report.error ?? null)}`)
+      if (report.status !== 'completed') throw turnError(spec.id, report)
       if (turn.signal?.aborted) throw new Error(`${spec.id}: the host stopped the turn`)
       // The first turn keeps the nudge request ID of earlier runs, so that their journals resume.
       const nudge = request === 'task' ? 'nudge' : `${request}-nudge`
@@ -234,6 +265,7 @@ export async function runTurn<T>(
       await host.beforeTurn?.()
       const nudged = await ask(nudge, `You ended the turn without calling ${tool}. Call tools.${tool} now.`)
       failed = nudged.status === 'failed'
+      if (failed && host.ledger.get(turn.key) === undefined) throw turnError(spec.id, nudged)
       unsubmitted = nudged.status === 'completed' && host.ledger.get(turn.key) === undefined
     }
   } finally {

@@ -155,6 +155,7 @@ The union is the gate of a `done` report.
 | Failure | Who answers | Answer |
 | --- | --- | --- |
 | A job: a lost machine or a timeout | The pool | It runs the job again on another machine, at most 3 times |
+| A turn: no network, a stalled stream or a busy provider | The host | It asks again in the same session, for about 40 minutes. Then the turn fails |
 | A unit fails | Its manager | A message, a replacement, a new plan or a cancel. When the manager cannot make its subtree pass, it reports `failed` |
 | The root fails | The host | The run fails, with its report |
 
