@@ -321,7 +321,7 @@ test('develop: a failed intent check gets a repair round and a second review pas
   assert.deepEqual(github.state.ready, [9])
 })
 
-test('develop: a ci command that fails in the final checks of a review pass gives the fixer the end of its output, and the run merges', { timeout: 240_000 }, async (t) => {
+test('develop: a ci command that fails in the final checks of a review pass gives the fixer the start and the end of its output, and the run merges', { timeout: 240_000 }, async (t) => {
   // The ci command fails while the flag exists and test/rounds.txt does not. The bugs reviewer creates the flag after the
   // builders submit, so only the final checks of pass 1 fail.
   const flag = join(tempDir(t, 'factory-flag-'), 'flag')
@@ -339,10 +339,10 @@ test('develop: a ci command that fails in the final checks of a review pass give
   const read = repairTexts(turns)[0] ?? ''
   assert.match(read, /# Review pass 1 failed on [0-9a-f]{12}.*- Checks green: failed: ci test.*The output of the failed checks: \/review\/check-failure\.txt/s)
   assert.ok(turns.some((turn) => turn.role === 'builder' && turn.request.includes('- The output of the failed checks: /review/check-failure.txt')))
-  // The fixer read the end of the output, cut as the submit gate cuts it, and not its start.
+  // The fixer read the start and the end of the output, cut as the submit gate cuts it.
   const checkFailure = turns.find((turn) => turn.role === 'builder' && turn.output?.includes('check-failure.txt: '))?.output ?? ''
   assert.match(checkFailure, /--- ci test: if \[ -e .*the cause: test\/rounds\.txt is missing/s)
-  assert.doesNotMatch(checkFailure, /the start of the output/)
+  assert.match(checkFailure, /the start of the output/)
   assert.match(result.report, /^- \[x\] Review loop PASS on the head, at least 1 pass: pass 1: FAIL, pass 2: PASS$/m)
   assert.match(result.report, /^- Round 1, review pass 1: failed: Checks green\. repair 1: mul\(2, 3\) is 6$/m)
 })
