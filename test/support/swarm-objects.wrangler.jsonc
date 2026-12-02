@@ -1,0 +1,13 @@
+{
+  // The Worker of the swarm test of test/swarm-cloudflare.test.ts only: one Durable Object for each unit of a swarm run
+  // with scripted turns, and a bucket for its blobs. wrangler.jsonc does not bind them, so this test has its own config.
+  "name": "agent-factory-swarm-objects",
+  "main": "swarm-objects-worker.js",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "class_name": "SwarmUnitObjects", "name": "UNIT_OBJECTS" }]
+  },
+  "migrations": [{ "new_sqlite_classes": ["SwarmUnitObjects"], "tag": "v1" }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "agent-factory-swarm-objects" }]
+}
