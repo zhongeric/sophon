@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { test } from 'node:test'
+import { readdirSync } from 'node:fs'
+import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { treeRun, type ScaleRun } from './support/swarm-scale.ts'
+import { tempDir } from './support/temp.ts'
 
 const perUnit = (run: ScaleRun) => run.reads / run.units
 const messagesPerUnit = (run: ScaleRun) => run.messages / run.units
@@ -58,23 +57,19 @@ type ScaleRow = { units: number; depth: number; status: string; ms: number; peak
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
 /** Runs scripts/scale.ts in a process of its own, with a new temporary directory of the system, which must be empty at the end. */
-async function scaleScript(units: number): Promise<ScaleRow> {
-  const tmp = mkdtempSync(join(tmpdir(), 'factory-scale-script-'))
-  try {
-    const args = ['--disable-warning=ExperimentalWarning', 'scripts/scale.ts', '--units', String(units), '--json']
-    const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }
-    const { stdout } = await promisify(execFile)(process.execPath, args, { cwd: repoRoot, env, maxBuffer: 64 * 1024 * 1024 })
-    assert.deepEqual(readdirSync(tmp), [], 'scripts/scale.ts deletes its temporary directory')
-    const line = stdout.trim().split('\n').at(-1) ?? ''
-    return JSON.parse(line) as ScaleRow
-  } finally {
-    rmSync(tmp, { force: true, recursive: true })
-  }
+async function scaleScript(t: TestContext, units: number): Promise<ScaleRow> {
+  const tmp = tempDir(t, 'factory-scale-script-')
+  const args = ['--disable-warning=ExperimentalWarning', 'scripts/scale.ts', '--units', String(units), '--json']
+  const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp }
+  const { stdout } = await promisify(execFile)(process.execPath, args, { cwd: repoRoot, env, maxBuffer: 64 * 1024 * 1024 })
+  assert.deepEqual(readdirSync(tmp), [], 'scripts/scale.ts deletes its temporary directory')
+  const line = stdout.trim().split('\n').at(-1) ?? ''
+  return JSON.parse(line) as ScaleRow
 }
 
-test('scripts/scale.ts runs a tree of depth 3 on the SQLite ledger, with the same time, ledger rows and messages for each unit at 10,000 units as at 1,000 units', async () => {
-  const small = await scaleScript(1_000)
-  const large = await scaleScript(10_000)
+test('scripts/scale.ts runs a tree of depth 3 on the SQLite ledger, with the same time, ledger rows and messages for each unit at 10,000 units as at 1,000 units', async (t) => {
+  const small = await scaleScript(t, 1_000)
+  const large = await scaleScript(t, 10_000)
   for (const [run, units] of [[small, 1_000], [large, 10_000]] as const) {
     assert.equal(run.status, 'ready', `the run of ${units} units ends with a done root`)
     assert.equal(run.depth, 3)
