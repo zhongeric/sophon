@@ -96,8 +96,6 @@ export function treeScript(plans: number, builds: number): (turn: ScriptedTurn) 
   }
 }
 
-
-
 /**
  * The script of a tree of any depth: the root r starts `fanouts[0]` plan units, a plan unit at depth d starts
  * `fanouts[d]` units, and the units at depth `fanouts.length` are build units. The scope of a plan unit r.i.j is
