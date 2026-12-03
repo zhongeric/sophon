@@ -85,8 +85,9 @@ export function fileLedger(path: string): Ledger {
 /**
  * The ledger of a swarm run as one SQLite file (SG12). The table puts keeps each put in order (SD5), and the table state
  * keeps the last value of each key. The memory holds at most `cache` values and one number for the size of the state,
- * so that it does not grow with the count of keys. While the state is under 1 MB, each put also writes the whole state
- * to `view`, as fileLedger does. Then the view stops, and `log` gets one line with the path of the store.
+ * so that it does not grow with the count of keys. While the state is under 1 MB, the whole state also goes to `view`
+ * at most one time in each second, and at close and at the exit of the process. A write at each put made the time of
+ * a run of 1,000 units 10 times longer. At 1 MB, the view stops, and `log` gets one line with the path of the store.
  */
 export function sqliteLedger(path: string, options: { view: string; cache?: number; log?(line: string): void }): Ledger & { close(): void } {
   const limit = options.cache ?? 1_000
@@ -117,12 +118,20 @@ export function sqliteLedger(path: string, options: { view: string; cache?: numb
     const [oldest] = cache.keys()
     if (oldest !== undefined) cache.delete(oldest)
   }
+  let written = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
   const writeView = (): void => {
+    clearTimeout(timer)
+    timer = undefined
+    pending.delete(writeView)
+    // A put after the start of the timer can make the state 1 MB or more.
+    if (size >= largeSize) return
     const state: Record<string, unknown> = {}
     for (const row of all.all()) state[String(row.key)] = JSON.parse(String(row.value))
     mkdirSync(dirname(options.view), { recursive: true })
     writeFileSync(`${options.view}.tmp`, JSON.stringify(state, null, 2))
     renameSync(`${options.view}.tmp`, options.view)
+    written = Date.now()
   }
   return {
     get<T>(key: string) {
@@ -152,12 +161,24 @@ export function sqliteLedger(path: string, options: { view: string; cache?: numb
       }
       if (text === undefined) cache.delete(key)
       else remember(key, text)
-      if (size < largeSize) return writeView()
+      if (size < largeSize) {
+        const wait = written + intervalMs - Date.now()
+        if (wait <= 0 && !timer) return writeView()
+        if (timer) return
+        hookExit()
+        pending.add(writeView)
+        timer = setTimeout(writeView, Math.max(wait, 0))
+        timer.unref()
+        return
+      }
       if (logged) return
       logged = true
       log(`the state is 1 MB or more, so ${options.view} stops at this put. The state is in ${path}`)
     },
-    close: () => db.close(),
+    close() {
+      if (timer) writeView()
+      db.close()
+    },
   }
 }
 
