@@ -143,24 +143,29 @@ test('the SQLite ledger keeps each put in the table puts, also after a resume, a
   db.close()
 })
 
-test('the SQLite ledger writes the view at each put while the state is under 1 MB, then stops and logs one line with the path of the store', (t) => {
+test('the SQLite ledger writes the view at most one time in each second while the state is under 1 MB, then stops and logs one line with the path of the store', async (t) => {
   const { path, view } = sqlitePaths(t)
   const lines: string[] = []
   const ledger = sqliteLedger(path, { view, log: (line) => lines.push(line) })
-  for (let count = 1; count <= 3; count += 1) {
-    ledger.put('count', count)
-    assert.deepEqual(JSON.parse(readFileSync(view, 'utf8')), { count })
-  }
-  assert.equal(lines.length, 0)
-  ledger.put('big', 'x'.repeat(1_100_000))
-  const stopped = readFileSync(view, 'utf8')
+  ledger.put('count', 1)
+  assert.deepEqual(JSON.parse(readFileSync(view, 'utf8')), { count: 1 })
+  ledger.put('count', 2)
+  ledger.put('count', 3)
+  assert.notEqual(JSON.parse(readFileSync(view, 'utf8')).count, 3)
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  assert.deepEqual(JSON.parse(readFileSync(view, 'utf8')), { count: 3 })
   ledger.put('count', 4)
-  ledger.put('count', 5)
-  assert.equal(readFileSync(view, 'utf8'), stopped)
-  assert.equal(ledger.get('count'), 5)
+  ledger.close()
+  assert.deepEqual(JSON.parse(readFileSync(view, 'utf8')), { count: 4 })
+
+  const resumed = sqliteLedger(path, { view, log: (line) => lines.push(line) })
+  assert.equal(lines.length, 0)
+  resumed.put('big', 'x'.repeat(1_100_000))
+  resumed.put('count', 5)
+  resumed.close()
+  assert.deepEqual(JSON.parse(readFileSync(view, 'utf8')), { count: 4 })
   assert.equal(lines.length, 1)
   assert.ok(lines[0]?.includes(path), lines[0])
-  ledger.close()
 })
 
 test('the SQLite ledger keeps at most a fixed count of values in memory, so its heap does not grow with the count of keys', (t) => {

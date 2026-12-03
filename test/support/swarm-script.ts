@@ -96,3 +96,41 @@ export function treeScript(plans: number, builds: number): (turn: ScriptedTurn) 
   }
 }
 
+/**
+ * The script of a tree of any depth: the root r starts `fanouts[0]` plan units, a plan unit at depth d starts
+ * `fanouts[d]` units, and the units at depth `fanouts.length` are build units. The scope of a plan unit r.i.j is
+ * src/di/dj. With `files`, a build unit writes one file in the scope of its manager. Without it, the build unit
+ * reports done with no change. A manager waits while one of its units can still report, and then reports done.
+ */
+export function fanoutScript(fanouts: number[], options: { files: boolean }): (turn: ScriptedTurn) => Promise<void> {
+  if (fanouts.length === 0 || fanouts.some((count) => !Number.isInteger(count) || count < 1)) throw new Error(`each fanout must be an integer of 1 or more: ${fanouts.join(', ')}`)
+  const model = 'claude-opus-5-5'
+  const oracle = { base: 'passes', commands: ['check:smoke'], files: [] }
+  const dirOf = (path: string[]) => ['src', ...path.map((index) => `d${index}`)].join('/')
+  return async (turn) => {
+    const path = turn.id.split('.').slice(1)
+    const root = path.length === 0
+    if (path.length === fanouts.length) {
+      const file = path.at(-1)
+      if (options.files) await turn.write(`${dirOf(path.slice(0, -1))}/f${file}.ts`, `export const f${file} = ${file}\n`)
+      await turn.call('report', { status: 'done', summary: options.files ? `wrote f${file}` : 'The unit is done.' })
+      return
+    }
+    if (turn.request === 'task') {
+      const leaves = path.length + 1 === fanouts.length
+      const units = range(fanouts[path.length] ?? 0).map((index) => {
+        if (!leaves) return { kind: 'plan', model, oracle, scope: [dirOf([...path, String(index)])], task: `Write the files of ${dirOf([...path, String(index)])}.` }
+        const file = `${dirOf(path)}/f${index}.ts`
+        return { kind: 'build', model, oracle, scope: [file], task: `Write ${file}.` }
+      })
+      await turn.call('start', { frozen: [], units, ...(root ? { oracle } : {}) })
+      await turn.call('wait_reports')
+      return
+    }
+    try {
+      await turn.call('wait_reports')
+    } catch {
+      await turn.call('report', { status: 'done', summary: 'Each unit is done.', ...(root ? { title: 'Write the files' } : {}) })
+    }
+  }
+}
