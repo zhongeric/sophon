@@ -81,14 +81,15 @@ test('scripts/scale.ts runs a tree of depth 3 on the SQLite ledger, with the sam
     assert.ok(run.units >= 0.8 * units && run.units <= 1.2 * units, `${run.units} units for --units ${units}`)
     assert.ok(run.rows > 0 && run.bytes > 0 && run.messages > 0 && run.peakHeap > 0 && run.ms > 0, JSON.stringify(run))
   }
-  const within = (measure: 'ms' | 'rows' | 'messages', label: string) => {
+  const within = (measure: 'ms' | 'rows' | 'messages', label: string, factor: number) => {
     const per = (run: ScaleRow) => run[measure] / run.units
     const message = `${per(large).toFixed(3)} ${label} for each unit at ${large.units} units, ${per(small).toFixed(3)} at ${small.units} units`
-    assert.ok(per(large) <= 1.2 * per(small), message)
+    assert.ok(per(large) <= factor * per(small), message)
   }
-  within('ms', 'ms')
-  within('rows', 'ledger rows')
-  within('messages', 'messages')
+  // Other test files run at the same time, so the wall time gets the bound of the test above. The counts are exact.
+  within('ms', 'ms', 1.5)
+  within('rows', 'ledger rows', 1.2)
+  within('messages', 'messages', 1.2)
   const heap = `a peak heap of ${(large.peakHeap / 2 ** 20).toFixed(1)} MB at ${large.units} units, ${(small.peakHeap / 2 ** 20).toFixed(1)} MB at ${small.units} units`
   assert.ok(large.peakHeap <= 2 * small.peakHeap, heap)
 })
