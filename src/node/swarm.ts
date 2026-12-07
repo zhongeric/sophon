@@ -16,7 +16,7 @@ import { fileChannel, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
-import { hostTerminal } from './host-terminal.ts'
+import { hostTerminal, type HostTerminal } from './host-terminal.ts'
 import { swarmLedger } from './ledger.ts'
 import { cliImageMachine } from './machine.ts'
 import { loadRepoConfig, nodeSwarm } from './platform.ts'
@@ -42,6 +42,7 @@ Options:
   --slots <n>            Checkouts that run oracles at the same time (default 2)
   --models <path>        JSON that overrides the model of the root: { "root": { "provider": ..., "model": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
+  --codex-plan           Sign Codex requests with the ChatGPT plan of the Codex CLI login instead of OPENAI_API_KEY
   --budget <usd>         Cost budget in USD, a guideline: a notice at the budget and at each doubling of it.
   --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
 
@@ -50,7 +51,7 @@ The units can use each allowed model of a provider that has a credential.
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD
 per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
 
-async function main(): Promise<number> {
+async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({
     options: {
       ask: { type: 'string' },
@@ -58,6 +59,7 @@ async function main(): Promise<number> {
       base: { type: 'string' },
       budget: { type: 'string' },
       'claude-plan': { type: 'boolean' },
+      'codex-plan': { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
       'host-machine': { type: 'boolean' },
       models: { type: 'string' },
@@ -72,17 +74,16 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
-  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
-  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'slots', 'claude-plan', 'host-machine'])
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'slots', 'claude-plan', 'codex-plan', 'host-machine'])
   shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   const credentials: Credentials = {}
   for (const provider of ['claude', 'codex'] as Provider[])
     try {
-      credentials[provider] = credential(provider, { claudePlan: values['claude-plan'] })
+      credentials[provider] = credential(provider, { claudePlan: values['claude-plan'], codexPlan: values['codex-plan'] })
     } catch (error) {
       if (!(error instanceof MissingCredentialError)) throw error
     }
@@ -112,10 +113,7 @@ async function main(): Promise<number> {
     console.log(`${result.status.toUpperCase()}: ${report}${result.pr ? `\n${result.pr.url}` : ''}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
-    if (!(error instanceof PausedError)) {
-      shown.end({ state: 'error', message: errorMessage(error) })
-      throw error
-    }
+    if (!(error instanceof PausedError)) throw error
     // A record of a waiting program ends with the program, so the pause is a done record that stays.
     shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
@@ -162,12 +160,16 @@ async function newInput(values: Record<string, string | boolean | undefined>): P
   return { input, repo }
 }
 
-if (fileURLToPath(import.meta.url) === process.argv[1])
-  main().then(
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  // First, so that no child process gets the resume token. An error that ends the host also ends the run on its tab.
+  const shown = hostTerminal()
+  main(shown).then(
     (code) => process.exit(code),
     (error: unknown) => {
+      shown.end({ state: 'error', message: errorMessage(error) })
       if (error instanceof StopError) console.error(`stop: ${error.message}`)
       else console.error(error)
       process.exit(2)
     },
   )
+}

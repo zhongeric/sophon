@@ -9,6 +9,8 @@ export type Credential = {
   endpoint: string
   subscription: boolean
   headers(): [string, string][]
+  /** Opens the model WebSockets of a session with this credential. Codex sessions on a ChatGPT plan use only these. */
+  socket?: NonNullable<Contracts.RuntimeOptions['socket']>
 }
 
 export type Credentials = Partial<Record<Provider, Credential>>
@@ -53,7 +55,8 @@ export function dispatcher(credentials: Credentials, fallback: Provider): Contra
   }
 }
 
-function mergeHeaders(base: [string, string][], added: [string, string][]): [string, string][] {
+/** The headers of a request with the headers of a credential. A credential header replaces the same header of the request. */
+export function mergeHeaders(base: [string, string][], added: [string, string][]): [string, string][] {
   const merged = base.map(([name, value]): [string, string] => [name, value])
   for (const [name, value] of added) {
     const existing = merged.find(([key]) => key.toLowerCase() === name)
