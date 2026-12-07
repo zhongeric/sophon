@@ -28,6 +28,8 @@ own PRs, and its rules reviewer reads this file first.
   The same rule applies to its IDs.
 - `docs/specs/swarm-workflow.md` is the design of the swarm workflow, with its decisions (SD1) and gaps (SG1). The
   same rule applies to its IDs.
+- `docs/specs/campaign-workflow.md` is the design of the campaign workflow, with its decisions (CD1) and gaps (CG1).
+  The same rule applies to its IDs. `docs/specs/autoresearch.md` is its vision.
 
 ## Design rules
 
