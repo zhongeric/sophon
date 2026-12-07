@@ -215,8 +215,8 @@ The host checks each rule. No rule is a prompt.
   and the summary. The host makes a lost or wrong view again from the log.
 - **Reports go to the manager, and summaries go up.** A unit sends its results, failures and questions only to its
   manager. It also sends a summary up the tree, at most one time in each 10 s. A summary has the counts by state, the
-  spend and the open `user` questions. The status comment, the inbox (D21) and the report show the root summary.
-  Thus the host gets counts from the deep levels, not reports.
+  spend and the open `user` questions. The status comment, the inbox (D21), the report and the terminal of a host
+  (D24) show the root summary. Thus the host gets counts from the deep levels, not reports.
 - **Messages** between objects are events too. The sender adds a message with a sequence number to its log, and sends
   it again until the receiver accepts it. The receiver records each pair of sender and sequence one time. Thus each
   message has one effect.
