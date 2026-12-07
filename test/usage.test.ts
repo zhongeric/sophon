@@ -13,7 +13,9 @@ import {
   computeOf,
   costOf,
   finishCompute,
+  machineCostOf,
   parseBudget,
+  parseMachinePrices,
   parsePrices,
   recordUsage,
   resolveBudget,
@@ -493,6 +495,39 @@ test('the Usage section shows the compute seconds with no USD, and only when the
   assert.match(compute, /\| known \| local \| 30 \|\n/)
   assert.match(compute, /\| \*\*Total\*\* \| {2}\| 130 \|\n\nBudget: \$5\.00\./)
   assert.doesNotMatch(compute, /USD|price|\$0/)
+})
+
+test('MACHINE_PRICES gives the USD of each hour of an instance type, and a bad value stops the run', () => {
+  assert.deepEqual(parseMachinePrices(undefined), {})
+  assert.deepEqual(parseMachinePrices(' '), {})
+  assert.deepEqual(parseMachinePrices('{"standard-4": 0.2, "vast-8x4090": 3.5}'), { 'standard-4': 0.2, 'vast-8x4090': 3.5 })
+  assert.throws(() => parseMachinePrices('{'), (error) => error instanceof StopError && /MACHINE_PRICES is not valid JSON/.test(error.message))
+  assert.throws(() => parseMachinePrices('[1]'), (error) => error instanceof StopError && /must be a JSON object of instance types/.test(error.message))
+  assert.throws(() => parseMachinePrices('{"standard-4": -1}'), (error) => error instanceof StopError && /standard-4 must be a non-negative number/.test(error.message))
+  assert.throws(() => parseMachinePrices('{"standard-4": "0.2"}'), (error) => error instanceof StopError && /standard-4 must be a non-negative number/.test(error.message))
+})
+
+test('the machine cost counts the hours of each priced instance, nothing for the local machine, and names the types without a price', () => {
+  const gpu = { type: 'vast-8x4090', vcpu: 128, gib: 512 }
+  const rows = [
+    { step: 'unit u1', instance: standard4, seconds: 1800 },
+    { step: 'unit u2', instance: standard4, seconds: 1800 },
+    { step: 'hunt', instance: gpu, seconds: 7200 },
+    { step: 'known', instance: null, seconds: 600 },
+  ]
+  assert.deepEqual(machineCostOf(rows, { 'standard-4': 0.2 }), { usd: 0.2, unpriced: ['vast-8x4090'] })
+  assert.deepEqual(machineCostOf(rows, { 'standard-4': 0.2, 'vast-8x4090': 3.5 }), { usd: 7.2, unpriced: [] })
+
+  const ledger = memoryLedger()
+  recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 1000, output_tokens: 100 })])
+  const priced = usageSection(usageOf(ledger).agents, { m1: price }, { limit: 5, spent: 1 }, rows, { 'standard-4': 0.2 }).join('\n')
+  assert.match(priced, /\| Step \| Instance \| Seconds \| USD \|\n/)
+  assert.match(priced, /^\| unit u1 \| standard-4 \| 1800 \| \$0\.1000 \|$/m)
+  assert.match(priced, /^\| hunt \| vast-8x4090 \| 7200 \| no price \|$/m)
+  assert.match(priced, /^\| known \| local \| 600 \| - \|$/m)
+  assert.match(priced, /^\| \*\*Total\*\* \| {2}\| 11400 \| \$0\.2000 \(no price: vast-8x4090\) \|$/m)
+  // The budget compares only the model cost.
+  assert.match(priced, /^Budget: \$5\.00\. Spent: \$1\.00\.$/m)
 })
 
 test('the gate counts only the model cost and the extra rows, also with compute rows on standard-4', async () => {

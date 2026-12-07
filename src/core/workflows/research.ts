@@ -86,6 +86,7 @@ import {
   usageOf,
   usageSection,
   type InstanceSpec,
+  type MachinePrices,
   type Prices,
   type RunUsage,
   type UsageRow,
@@ -164,6 +165,8 @@ export type ResearchDeps = {
   dispatch?: Contracts.RuntimeOptions['dispatch']
   /** USD per million tokens of each model, from MODEL_PRICES. Default: no prices. */
   prices?: Prices
+  /** USD for each hour of each instance type of the compute meter, from MACHINE_PRICES. Default: no prices. */
+  machinePrices?: MachinePrices
   channel: Channel
   /** The branches of the notebook. The run commits on a branch of its own, and pushes it only after the reproduction. */
   branches: Branches
@@ -419,7 +422,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   const finish: Finish = async (status, note) => {
     const limit = budget.limit()
     const spent = limit === undefined ? undefined : { limit, spent: budget.spent() }
-    const usage = usageSection([...usageOf(ledger).agents, ...state.reviews.map(reviewRow)], prices, spent, computeOf(ledger))
+    const usage = usageSection([...usageOf(ledger).agents, ...state.reviews.map(reviewRow)], prices, spent, computeOf(ledger), deps.machinePrices)
     const report = renderReport(state, status, note, decisions(ledger), usage)
     deps.files.write('report.md', report)
     // A resumed run can end with another result. The PR then gets the new report, but never the same report again.
