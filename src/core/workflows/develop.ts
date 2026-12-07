@@ -14,7 +14,7 @@ import { asker, commentLimit, decisionLists, decisions, PausedError, type Answer
 import type { ModelChoice } from '../roles.ts'
 import { signingLine, type SigningRecord } from '../signing.ts'
 import { StopError } from '../stop.ts'
-import { BudgetStop, belowBudget, budgetGate, checkPriced, resolveBudget, usageOf, usageSection, zeroTokens, type Prices, type RunUsage, type UsageRow } from '../usage.ts'
+import { budgetGate, checkPriced, resolveBudget, usageOf, usageSection, zeroTokens, type Prices, type RunUsage, type UsageRow } from '../usage.ts'
 import { checkAllowedModels, checkFamilySwap, decisionSections, defaultAllowedModels, loopModelIds, providersOf, type Criterion, type LoopModels, type LoopResult } from './code-review-loop.ts'
 
 /** The models of the development roles. The planner model runs both turns of the planner session, the intake and the plan (D19). */
@@ -61,11 +61,10 @@ export type DevelopInput = {
 }
 
 /**
- * `budget` is what remains up to twice the development budget, so that the review loop stops where the development gate
- * pauses. `branch` is the PR head branch. `base` is the current merge base of the change (D16). Default: the base of the input.
+ * `branch` is the PR head branch. `base` is the current merge base of the change (D16). Default: the base of the input.
  * `from` is the head after the last pass: the pass reviews only the changes after it (D22). Default: the whole change.
  */
-export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; budget?: number; base?: string; from?: string }
+export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; base?: string; from?: string }
 
 /** What the platform supplies. */
 export type DevelopDeps = {
@@ -159,6 +158,8 @@ export function checkDevelopModels(models: DevelopModels, allowed = defaultAllow
   if (refused.length > 0) throw new StopError(`models outside the allowed list (${allowed.join(', ')}): ${refused.join(', ')}`)
 }
 
+type Finish = (status: DevelopStatus, criteria: Criterion[], note: string, resumable?: boolean, merge?: DevelopResult['merge']) => Promise<DevelopResult>
+
 /**
  * The development workflow, steps 0 to 9, with its order and hard rules in code: the intake turn of the planner session
  * and the confirmation of the ask, a spec with the spec option, the plan turn of the same session (D19), builders for
@@ -166,23 +167,9 @@ export function checkDevelopModels(models: DevelopModels, allowed = defaultAllow
  * review loop, CI again, and a ready PR only when every criterion holds. A red CI or a failed review pass gets a repair
  * round inside one budget, and a new review pass reviews the fixes (D14). Before the ready step and the merge, the host
  * merges a base that moved (D16). Every step is in the ledger, so the same run ID resumes after a pause or a crash
- * without repeating finished steps. When the user stops the run at the cost budget, the run ends as stopped with its
- * report.
+ * without repeating finished steps. The cost budget is a guideline (D23): it gives notices, and never stops the run.
  */
 export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<DevelopResult> {
-  const stop: { finish?: Finish } = {}
-  try {
-    return await developSteps(input, deps, stop)
-  } catch (error) {
-    if (error instanceof BudgetStop && stop.finish) return stop.finish('stopped', [], `The run ${error.message}. Reason: cost budget. The PR stays draft.`)
-    throw error
-  }
-}
-
-type Finish = (status: DevelopStatus, criteria: Criterion[], note: string, resumable?: boolean, merge?: DevelopResult['merge']) => Promise<DevelopResult>
-
-/** The steps of develop(). It sets `stop.finish`, so that develop() can write the report of a run that stops at the budget. */
-async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { finish?: Finish }): Promise<DevelopResult> {
   checkAllowedModels(input.models.review, input.allowedModels)
   checkFamilySwap(input.models.review)
   checkDevelopModels(input.models.develop, input.allowedModels)
@@ -196,18 +183,16 @@ async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { fini
   const clock = deps.clock ?? systemClock
   const models = input.models.develop
   // What the report shows. Each stage fills its part.
-  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, built: [], repairs: [], cis: [], reviews: [], stoppedReview: null, baseMerges: [], mergeTries: [], reruns: [] }
-  const spentPasses = () => [...state.reviews, ...(state.stoppedReview ? [state.stoppedReview] : [])]
+  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, built: [], repairs: [], cis: [], reviews: [], baseMerges: [], mergeTries: [], reruns: [] }
   // A hotfix, or the standing answers of the repository, takes every recommendation (D11).
   const recommend = input.hotfix === true || input.config.questions === 'recommended'
   // The review passes keep their usage in their own ledgers, so their rows count here as extra spend.
   const budget = budgetGate({
     channel: deps.channel,
-    extraRows: () => spentPasses().map(reviewRow),
+    extraRows: () => state.reviews.map(reviewRow),
     ledger,
     log: deps.log,
     prices,
-    recommend,
     runId: input.runId,
   })
   // A resume without --budget must not apply the override again, so the recorded input does not keep it.
@@ -267,7 +252,7 @@ async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { fini
 
   const finish: Finish = async (status, criteria, note, resumable = false, merge = null) => {
     const limit = budget.limit()
-    const usage = usageSection([...usageOf(ledger).agents, ...spentPasses().map(reviewRow)], prices, limit === undefined ? undefined : { limit, spent: budget.spent() })
+    const usage = usageSection([...usageOf(ledger).agents, ...state.reviews.map(reviewRow)], prices, limit === undefined ? undefined : { limit, spent: budget.spent() })
     // A resumable run is not finished, so its branches and worktrees stay.
     const pruned = resumable ? null : await prune(merge !== null)
     const shown = resumable
@@ -288,7 +273,6 @@ async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { fini
     if (pruned?.deleted.some((branch) => branch.name === state.branch)) ledger.put('ended', result)
     return result
   }
-  stop.finish = finish
 
   // 0. Intake: the first turn of the planner session (D19). No plan and no code before the ask is confirmed. The route
   // questions are run questions (D11), so the run takes the recommendations of the intake turn. The run asks the user only
@@ -394,32 +378,16 @@ async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { fini
   const fixer = planned.tasks.length === 1 ? `build.${planned.tasks[0]!.id}` : 'ci-fix'
 
   // 4 and 5. Freeze and the review loop. The frozen package is the ask, the decisions and the plan.
-  // A pass gets the budget up to twice the run budget and stops there without a question. That stop is not a finished
-  // step: the budget gate of this run then asks with the run totals, or raises the budget in a hotfix run.
-  // After a raise, or on a resume with a higher budget, the same pass runs again with the new remaining budget.
+  // A pass has no budget of its own (D23). Its spend counts in the budget notices of this run after it ends.
   const reviewPass = async (pass: number, at: string, base: string, from: string | null): Promise<Review> => {
-    const stoppedKey = `review-stopped.${pass}`
     const review = await step(ledger, `review.${pass}`, async (): Promise<Review> => {
-      state.stoppedReview = ledger.get<Review>(stoppedKey) ?? null
-      for (;;) {
-        await budget.check()
-        // After the check, the spend is below twice the limit, so the remaining budget is positive. The ledger of the pass
-        // already counts the spend of its stopped attempt, so that spend is not taken from the remaining budget.
-        const limit = budget.limit()
-        const remaining = limit === undefined ? {} : { budget: 2 * limit - budget.spent() + (state.stoppedReview?.usage?.usd ?? 0) }
-        const scope = from === null ? {} : { from }
-        const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...scope, ...remaining })
-        const failed = loop.criteria.filter((criterion) => !criterion.ok)
-        const result: Review = { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage, failed, failedChecks: loop.failedChecks, ...scope }
-        if (!loop.stopped) return result
-        ledger.put(stoppedKey, result)
-        state.stoppedReview = result
-        // Below twice the run budget, the gate does not pause, so the pass cannot continue after a raise.
-        if (limit === undefined || belowBudget(budget.spent(), 2 * limit)) throw new BudgetStop(`stopped at the cost budget in review loop pass ${pass}`)
-      }
+      const scope = from === null ? {} : { from }
+      const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...scope })
+      const failed = loop.criteria.filter((criterion) => !criterion.ok)
+      return { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage, failed, failedChecks: loop.failedChecks, ...scope }
     })
-    state.stoppedReview = null
     state.reviews.push(review)
+    await budget.check()
     return review
   }
 
@@ -588,7 +556,7 @@ async function developSteps(input: DevelopInput, deps: DevelopDeps, stop: { fini
   const unmerged = (point: BasePoint, shown: Criterion[], reason: string) =>
     point === 'ready' ? finish('failed', shown, `${sentence(reason)}. The PR stays draft.`) : finish('ready', shown, `Not merged: ${reason}. The PR stays ready for your review. You merge.`)
   // Before the merge, an error of the base merge or of its push leaves the PR ready. A pause or a stop stays an error.
-  const thrown = (point: BasePoint, error: unknown) => point === 'ready' || error instanceof PausedError || error instanceof BudgetStop || error instanceof StopError
+  const thrown = (point: BasePoint, error: unknown) => point === 'ready' || error instanceof PausedError || error instanceof StopError
 
   // Runs until CI and the review passes hold on the head, or the budget is used. It returns the end of a blocked run.
   // `point` is the base check that runs the loop. Before ready, the PR is draft.
@@ -1084,8 +1052,6 @@ type ReportState = {
   repairs: Repair[]
   cis: Ci[]
   reviews: Review[]
-  /** The review pass that stopped at its budget. Its spend counts until the pass runs again and finishes. */
-  stoppedReview: Review | null
   baseMerges: BaseCheck[]
   mergeTries: RecordedMerge[]
   reruns: Rerun[]

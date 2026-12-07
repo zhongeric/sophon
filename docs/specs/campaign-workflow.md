@@ -297,7 +297,7 @@ ladder and to delivery (CD10).
 
 - At the deadline, the host posts a notice. When no step runs, the campaign ends.
 - At the budget, the host posts a notice. When no step runs, the host asks the user to raise the budget or to end the
-  campaign (D11, rule `spend`). The recommendation is a raise to two times the spend, as in G6.
+  campaign (D11, rule `spend`). The recommendation is a raise to two times the spend.
 - The value of the best step can stay low: `P × G × L` less than 10% of the margin, for 10 selections in a row. Then
   the host asks the user if the campaign continues. The recommendation is to stop (D11, rule `spend`, CG5).
 
@@ -441,7 +441,7 @@ Each measure of section 5.2 of the vision is a view of the log:
 | CD7 | Submission by the host, or by the user | Only a `/go` from an allowed login starts `submit`, also with standing answers (principle 4 of the development workflow). `"submit": "standing"` in the contract on the base branch is the standing permission, as `merge` is. |
 | CD8 | Cloudflare first, or Node on a server first | Node first, on a server that does not sleep, because tries on Cloudflare wait for the exit of S2. The campaign object is a `UnitLogic`, so Cloudflare hosts it later with no change to the logic. |
 | CD9 | A lower tier passes on a bound, or on an estimate | On an estimate. Only the acceptance tier uses a bound with a correction. A strict bound at a tier with a low cost loses real gains. |
-| CD10 | A budget that stops work, as G6 pauses a run, or a budget as a guideline | A guideline. Finished good work has more value than a budget that the host obeys exactly. A budget or a deadline stops only the start of new steps. No budget stops a step that runs, the ladder of its candidate, or a delivery. At `try_budget`, the root of the try gets a message. The scheduler uses the real spend in C, and the report gives the spend against each guideline. |
+| CD10 | A budget that stops work, or a budget as a guideline | A guideline, as D23 is for the other workflows. Finished good work has more value than a budget that the host obeys exactly. A budget or a deadline stops only the start of new steps. No budget stops a step that runs, the ladder of its candidate, or a delivery. At `try_budget`, the root of the try gets a message. The scheduler uses the real spend in C, and the report gives the spend against each guideline. |
 
 ## 16. Gaps
 

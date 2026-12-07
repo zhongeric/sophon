@@ -26,11 +26,10 @@ export { allowedUsers, type Env } from './runs.ts'
 
 /**
  * `ask` replaces the PR title and body as the original ask, for a review that the development workflow starts.
- * `budget` is the cost budget in USD. With `stopAtBudget`, the run stops at the budget without a question, because the
- * development run that started it asks with the run totals. With `from`, the run reviews only the changes after that
- * commit, the head of an earlier pass of the development run (D22).
+ * `budget` is the cost budget in USD, a guideline (D23). With `from`, the run reviews only the changes after that commit,
+ * the head of an earlier pass of the development run (D22).
  */
-export type StartRequest = PullRequest & { ship: boolean; by: string; full?: boolean; ask?: string; budget?: number; stopAtBudget?: boolean; from?: string }
+export type StartRequest = PullRequest & { ship: boolean; by: string; full?: boolean; ask?: string; budget?: number; from?: string }
 
 /** The review runs of one PR. */
 export class PullRequestRuns extends Runs<StartRequest> {
@@ -60,8 +59,8 @@ export class PullRequestRuns extends Runs<StartRequest> {
     if (row.state === 'error') return { error: row.note }
     if (row.state !== 'passed' && row.state !== 'failed') return { waiting: `review run ${run} is ${row.state}${row.note ? `: ${row.note}` : ''}` }
     const ledger = sqlLedger(this.ctx.storage, run)
-    // A run that finished before the usage records has no usage and no stop at the budget, and an older run has no failed checks.
-    const result = ledger.get<{ pass: boolean; criteria: LoopResult['criteria']; final: string; usage?: RunUsage; stopped?: boolean; failedChecks?: FailedFinalCheck[] }>('result')!
+    // A run that finished before the usage records has no usage, and an older run has no failed checks.
+    const result = ledger.get<{ pass: boolean; criteria: LoopResult['criteria']; final: string; usage?: RunUsage; failedChecks?: FailedFinalCheck[] }>('result')!
     const published = ledger.get<{ local: string; sha: string }>('published')
     const headSha = ledger.get<{ headSha: string }>('snapshot')!.headSha
     return {
@@ -71,7 +70,6 @@ export class PullRequestRuns extends Runs<StartRequest> {
       final: published?.local === result.final ? published.sha : headSha,
       pass: result.pass,
       report: sqlFiles(this.ctx.storage.sql, run).read('report.md') ?? '',
-      stopped: result.stopped ?? false,
       usage: result.usage ?? { tokens: zeroTokens(), unpriced: [], usd: 0 },
     }
   }
@@ -164,7 +162,6 @@ export class PullRequestRuns extends Runs<StartRequest> {
       ...(request.ship ? { ship: { headRef: view.head.ref, pr: request.pr } } : {}),
       ...(request.full ? { full: true } : {}),
       ...(request.budget !== undefined ? { budget: request.budget } : {}),
-      ...(request.stopAtBudget ? { stopAtBudget: true } : {}),
     }
   }
 }

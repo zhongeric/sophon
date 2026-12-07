@@ -100,8 +100,8 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
   as the final checks of a review run. On Cloudflare, they replace GitHub CI for a review run.
 - `merge` (`"squash"`, `"merge"` or `"rebase"`) is the standing permission for the host to merge a ready development
   PR with that method. Without it, the host does not merge.
-- `questions: "recommended"` is the standing answer to every question of a run: the host takes the recommendation, also
-  to raise the budget, and asks nobody. The report lists the answers. `--hotfix` does the same for one run.
+- `questions: "recommended"` is the standing answer to every question of a run: the host takes the recommendation and
+  asks nobody. The report lists the answers. `--hotfix` does the same for one run.
 
 The STE dictionary is optional: see [agents/guides/ste/README.md](agents/guides/ste/README.md).
 
@@ -120,10 +120,10 @@ npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: 
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes it at its end after `--ship` or a closed PR.
 - **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a run of each CLI.
-- **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
-  status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
-  times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). A budget counts only the model cost. A model without a price uses that of `claude-opus-5-5`.
+- **Budget:** `--budget <usd>` sets a guideline for the spend of a run: a notice at the budget and at each doubling of
+  it (on Cloudflare, in the status comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million
+  tokens of each model ID (`input`, `cached_input`, `cache_write`, `output`). A budget counts only the model cost. A
+  model without a price uses that of `claude-opus-5-5`.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.

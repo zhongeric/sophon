@@ -46,8 +46,8 @@ Options:
   --models <path>        JSON that overrides models: { "develop": { "builder": ... }, "review": { "step1": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
   --wait <minutes>       How long to wait for answers or CI before the run pauses (default 60)
-  --budget <usd>         Cost budget in USD for the run and its review loop. At the budget, the run asks you to
-                         raise it or to stop. With --run, it replaces the recorded budget.
+  --budget <usd>         Cost budget in USD for the run and its review loop, a guideline: a notice at the budget
+                         and at each doubling of it. With --run, it replaces the recorded budget.
   --host-machine         Run the checks and tests on this machine, not in a Docker container of containers/build
 
 Questions go to the terminal when it is interactive. Otherwise the intake and spec questions go to a file in
@@ -88,7 +88,7 @@ async function main(): Promise<number> {
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
-  // A new budget replaces the recorded one. Without it, the recorded budget or the last raise stays.
+  // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: DevelopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
   const credentials: Credentials = {}

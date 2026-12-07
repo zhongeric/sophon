@@ -72,7 +72,7 @@ test('on Cloudflare, a base-merge fixer that keeps the original tree still pushe
   }
 })
 
-test('on Cloudflare, development collects a stopped review before a budget raise starts its replacement', { timeout: 360_000 }, async () => {
+test('on Cloudflare, development far over its budget posts the notices into the status comment, asks nothing, and ends ready', { timeout: 360_000 }, async () => {
   const { repo } = developRepo()
   const issues = { 5: { body: 'Add sub and mul next to add, with tests.', title: 'Add sub and mul' } }
   const mock = await mockServices(repo, { botLogin: 'factory-bot', issues, name: 'app', owner: 'acme', script: developScript() })
@@ -86,44 +86,28 @@ test('on Cloudflare, development collects a stopped review before a budget raise
   const on = (issue: number) => mock.state.comments.filter((entry) => entry.issue === issue)
   const describe = () => `comments: ${JSON.stringify(mock.state.comments.map((c) => [c.issue, c.body.slice(0, 160)]))}\nworker:\n${worker.output().slice(-4000)}`
   const status = async (issue: number) => (await (await fetch(`${worker.url}/runs/acme/app/${issue}`, { headers })).json()) as { runs: { run: string; state: string }[] }
-  const answer = async (body: string) => {
-    mock.comment('maintainer', body, 5)
-    await sendWebhook(worker.url, secret, 'issue_comment', { action: 'created', comment: { body, user: { login: 'maintainer' } }, issue: { number: 5 }, repository })
-  }
   try {
     const started = await fetch(`${worker.url}/develop/acme/app/5`, { body: JSON.stringify({ budget: 1 }), headers, method: 'POST' })
     assert.equal(started.status, 202)
-    // The intake agent raised no user question, so the first question of the run is the budget question (D11).
-    const asked = await until(() => on(5).find((entry) => /batch=budget\./.test(entry.body)), 300_000, describe)
-    assert.ok(!on(5).some((entry) => entry.body.includes('Is this the ask?')), describe())
-    assert.match(asked.body, /Raise the budget or stop the run\?/)
-    assert.match(asked.body, /Raise the budget to \$\d+\.\d{2} \(recommended\)/)
-    // The stopped review spent more than twice the budget: the notice went into the status comment, not into a new comment (D21).
-    const noticed = on(5).filter((entry) => /of its budget of \$1\.00\. The run continues\./.test(entry.body))
+    const done = await until(() => on(5).find((entry) => entry.body.includes('# Development run: READY')), 300_000, describe)
+    // The budget is a guideline (D23): no budget question, and the notice is in the status comment, not in a new comment (D21).
+    assert.ok(!on(5).some((entry) => /batch=budget\./.test(entry.body)), describe())
+    const noticed = on(5).filter((entry) => /of its budget of \$1\.00\. The budget is a guideline, so the run continues to its end\./.test(entry.body))
     assert.deepEqual(noticed.map((entry) => entry.id), [on(5)[0]?.id], describe())
     assert.match(noticed[0]!.body, /^- State: [^]*\n\nagent-factory development run /)
+    assert.match(done.body, /^Budget: \$1\.00\. Spent: \$\d+\.\d{2}\.$/m)
+    // The review run of the pass has no budget of its own, so it runs to its end one time.
     const pull = [...mock.state.pulls.keys()][0]
     assert.ok(pull !== undefined, describe())
-    const first = await status(pull)
-    assert.equal(first.runs.length, 1, describe())
-    assert.equal(first.runs[0]?.state, 'failed')
-    await until(() => on(pull).find((entry) => entry.body.includes('Reason: cost budget.')), 30_000, describe)
-
-    await fetch(`${worker.url}/runs/acme/app/5/resume`, { headers, method: 'POST' })
-    await until(async () => (await status(5)).runs[0]?.state === 'paused' ? true : undefined, 30_000, describe)
-    assert.equal((await status(pull)).runs.length, 1, describe())
-    await answer('/answer\nQ1: 1000')
-    const done = await until(() => on(5).find((entry) => entry.body.includes('# Development run: READY')), 180_000, describe)
-    assert.equal((await status(pull)).runs.length, 2, describe())
-    const totals = on(pull).filter((entry) => entry.body.includes('### agent-factory:')).map((entry) => {
-      const total = /^\| \*\*Total\*\* \|.*\| \$([\d.]+) \|$/m.exec(entry.body)
-      assert.ok(total, entry.body)
-      return Number(total[1])
-    })
-    assert.equal(totals.length, 2, describe())
-    const cumulative = /^\| review\.1 \| review loop \|.*\| \$([\d.]+) \|$/m.exec(done.body)
-    assert.ok(cumulative, done.body)
-    assert.equal(Number(cumulative[1]), totals.reduce((a, b) => a + b, 0))
+    const reviews = await status(pull)
+    assert.equal(reviews.runs.length, 1, describe())
+    assert.equal(reviews.runs[0]?.state, 'passed')
+    const total = on(pull).flatMap((entry) => (entry.body.includes('### agent-factory:') ? [/^\| \*\*Total\*\* \|.*\| \$([\d.]+) \|$/m.exec(entry.body)?.[1]] : []))
+    assert.equal(total.length, 1, describe())
+    const row = /^\| review\.1 \| review loop \|.*\| \$([\d.]+) \|$/m.exec(done.body)
+    assert.ok(row, done.body)
+    assert.equal(Number(row[1]), Number(total[0]))
+    assert.ok(Number(row[1]) > 2, done.body)
   } finally {
     await worker.stop()
     await mock.close()
