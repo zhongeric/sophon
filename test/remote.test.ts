@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { InboxItem, InboxKind } from '../src/cloudflare/inbox.ts'
+import type { InboxItem, InboxKind } from '../src/core/inbox.ts'
 import type { StatusReport } from '../src/core/live-status.ts'
 import {
   inboxChanges,
