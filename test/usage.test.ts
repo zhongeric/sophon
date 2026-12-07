@@ -3,18 +3,19 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
 import type { Ledger } from '../src/core/ledger.ts'
-import { decisions, parseAnswers, PausedError, type Channel, type Question } from '../src/core/questions.ts'
+import type { Channel, Question } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
 import {
   budgetGate,
-  BudgetStop,
   checkPriced,
   clearBudget,
   agentUsage,
   computeOf,
   costOf,
   finishCompute,
+  machineCostOf,
   parseBudget,
+  parseMachinePrices,
   parsePrices,
   recordUsage,
   resolveBudget,
@@ -30,35 +31,26 @@ import { fileLedger } from '../src/node/ledger.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
-/**
- * A channel that answers each batch from `replies`. A batch without a reply has no answer yet. `events` keeps the order
- * of the notices and the posts. Without `notice`, the channel has no notice method.
- */
-function scriptedChannel(replies: Record<string, string> = {}, notice = true) {
+/** A channel that keeps its posts and its notices, and gives no answer. Without `notice`, the channel has no notice method. */
+function scriptedChannel(notice = true) {
   const posted: { batch: string; questions: Question[] }[] = []
   const notices: string[] = []
-  const events: string[] = []
   const channel: Channel = {
     async post(_runId, batch, questions) {
       posted.push({ batch, questions })
-      events.push(`post ${batch}`)
       return { batch, ref: `memory:${batch}`, at: new Date().toISOString() }
     },
-    async answers(where, questions) {
-      const reply = replies[where.batch]
-      return reply === undefined ? null : parseAnswers(reply, questions)
-    },
+    answers: async () => null,
     where: (where) => where.ref,
     ...(notice
       ? {
           async notice(_runId: string, text: string) {
             notices.push(text)
-            events.push('notice')
           },
         }
       : {}),
   }
-  return { channel, posted, replies, notices, events }
+  return { channel, posted, notices }
 }
 
 /** A model.call.completed event as the SDK publishes it: the usage sits in the payload of the inner event. */
@@ -289,16 +281,16 @@ function spentTen(options: { notice?: boolean } = {}) {
   const ledger = memoryLedger()
   recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 10 })])
   const prices: Prices = { m1: { input: 1e6, cached_input: 0, cache_write: 0, output: 0 } }
-  const { channel, posted, replies, notices, events } = scriptedChannel({}, options.notice ?? true)
+  const { channel, posted, notices } = scriptedChannel(options.notice ?? true)
   const logs: string[] = []
-  const gate = (more: { extraRows?: () => UsageRow[]; recommend?: boolean; stopAtBudget?: boolean } = {}, on: Ledger = ledger) =>
+  const gate = (more: { extraRows?: () => UsageRow[] } = {}, on: Ledger = ledger) =>
     budgetGate({ ledger: on, channel, runId: 'run-1', prices, log: (line) => void logs.push(line), ...more })
-  return { ledger, posted, replies, notices, events, logs, gate }
+  return { ledger, posted, notices, logs, gate }
 }
 
 const row = (step: string, usd: number | undefined): UsageRow => ({ step, model: 'review loop', tokens: zeroTokens(), ...(usd === undefined ? {} : { usd }) })
 
-test('without a budget or under it, the gate asks nothing', async () => {
+test('without a budget or under it, the gate posts nothing', async () => {
   const { ledger, posted, notices, gate } = spentTen()
   await gate().check()
   assert.equal(gate().limit(), undefined)
@@ -309,14 +301,11 @@ test('without a budget or under it, the gate asks nothing', async () => {
   assert.equal(notices.length, 0)
 })
 
-test('clearBudget removes the limit without removing usage or reusing budget answers', async () => {
-  const { ledger, posted, replies, gate } = spentTen()
-  clearBudget(ledger)
+test('clearBudget removes the limit without removing usage, and a later budget gets its own notices', async () => {
+  const { ledger, posted, notices, gate } = spentTen()
   assert.equal(resolveBudget(ledger, 5), 5)
-  await assert.rejects(gate().check(), PausedError)
-  const first = posted[0]
-  assert.ok(first)
-  replies[first.batch] = '/answer\nQ1: 12'
+  await gate().check()
+  assert.equal(notices.length, 1)
 
   clearBudget(ledger)
   clearBudget(ledger)
@@ -324,15 +313,15 @@ test('clearBudget removes the limit without removing usage or reusing budget ans
   assert.equal(gate().limit(), undefined)
   assert.equal(gate().spent(), 10)
   await gate().check()
-  assert.equal(posted.length, 1)
+  assert.equal(notices.length, 1)
 
   assert.equal(resolveBudget(ledger, 5), 5)
-  await assert.rejects(gate().check(), PausedError)
-  assert.equal(posted.length, 2)
-  assert.notEqual(posted[1]?.batch, first.batch)
+  await gate().check()
+  assert.equal(notices.length, 2)
+  assert.equal(posted.length, 0)
 })
 
-test('at the budget, concurrent checks post one notice for the round, and the run continues without a question', async (t) => {
+test('at the budget, concurrent checks post one notice for the round, and the run continues without a question', async () => {
   const { ledger, posted, notices, logs, gate } = spentTen()
   resolveBudget(ledger, 10)
   const one = gate()
@@ -342,163 +331,48 @@ test('at the budget, concurrent checks post one notice for the round, and the ru
   await gate().check()
   assert.equal(posted.length, 0)
   assert.deepEqual(notices, [
-    'The run spent about $10.00 of its budget of $10.00. The run continues. At $20.00, twice the budget, the host pauses and asks you to raise the budget or to stop the run. The most expensive steps: a $10.00.',
+    'The run spent about $10.00 of its budget of $10.00. The budget is a guideline, so the run continues to its end. The next notice comes at $20.00. The most expensive steps: a $10.00.',
   ])
   assert.deepEqual(logs, [`budget notice: ${notices[0]}`])
-
-  // A resumed run reads the notice of the round from the ledger, and does not post it again.
-  const round = ledger.get<{ round: number }>('budget')?.round
-  await gate({}, fileLedgerCopy(t, ledger, [...ledger.entries.keys()])).check()
-  assert.equal(notices.length, 1)
 
   // A new budget is a new round, with its own notice.
   resolveBudget(ledger, 9)
   await gate().check()
   assert.equal(notices.length, 2)
-  assert.match(notices[1] ?? '', /of its budget of \$9\.00\./)
+  assert.match(notices[1] ?? '', /of its budget of \$9\.00\. .* The next notice comes at \$18\.00\./)
   assert.equal(posted.length, 0)
-  assert.deepEqual(decisions(ledger), [])
 })
 
-test('at twice the budget, concurrent checks post the notice, then one question, and pause; a higher number raises the budget', async () => {
-  const { ledger, posted, replies, notices, events, logs, gate } = spentTen()
-  resolveBudget(ledger, 5)
-  const one = gate()
-  const checks = [one.check(), one.check(), one.check()]
-  assert.equal(checks[0], checks[1])
-  const results = await Promise.allSettled(checks)
-  assert.ok(results.every((result) => result.status === 'rejected' && result.reason instanceof PausedError))
-  assert.deepEqual(events, ['notice', 'post budget.1'])
-  assert.equal(notices.length, 1)
-  const [question] = posted[0]!.questions
-  assert.deepEqual(question?.options, ['Raise the budget to $20.00', 'Raise the budget (write the new USD number)', 'Stop the run'])
-  assert.equal(question?.recommendation, 'Raise the budget to $20.00')
-  assert.deepEqual([question?.level, question?.rule], ['user', 'spend'])
-  assert.match(question?.question ?? '', /\$10\.00 of its budget of \$5\.00\. Raise the budget or stop the run\?/)
-
-  // A resume asks nothing new while the question waits.
-  await assert.rejects(gate().check(), PausedError)
-  assert.deepEqual(events, ['notice', 'post budget.1'])
-
-  replies[posted[0]!.batch] = '/answer\nQ1: 12'
+test('the gate posts one notice at each doubling of the budget, also far over it, and a resume posts none again', async () => {
+  const { ledger, posted, notices, gate } = spentTen()
+  resolveBudget(ledger, 1)
+  // $10 is eight times the budget: one notice, which also stands for the notices at one, two and four times.
   await gate().check()
-  assert.equal(gate().limit(), 12)
-  assert.ok(logs.includes('budget raised to $12.00'))
   await gate().check()
-  assert.equal(posted.length, 1)
   assert.equal(notices.length, 1)
-  assert.deepEqual(decisions(ledger), [])
-})
-
-test('/answer recommended and its option letter raise the budget to twice the spend, rounded up to the cent', async () => {
-  for (const reply of ['/answer recommended', '/answer\nQ1: a']) {
-    const { ledger, posted, replies, gate } = spentTen()
-    const extraRows = () => [row('review.1', 0.123)]
-    resolveBudget(ledger, 5)
-    await assert.rejects(gate({ extraRows }).check(), PausedError)
-    assert.equal(posted[0]?.questions[0]?.recommendation, 'Raise the budget to $20.25')
-    replies[posted[0]!.batch] = reply
-    // A new gate reads the value from the recorded option, as a resumed run does.
-    await gate({ extraRows }).check()
-    assert.equal(gate().limit(), 20.25)
-    assert.equal(posted.length, 1)
-    assert.deepEqual(decisions(ledger), [])
-  }
-})
-
-test('an answer that is not a number above the spend asks again in a new batch, without a new notice', async () => {
-  const { ledger, posted, replies, notices, gate } = spentTen()
-  resolveBudget(ledger, 5)
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[0]!.batch] = '/answer\nQ1: 5'
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[1]!.batch] = '/answer\nQ1: 10'
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[2]!.batch] = '/answer\nQ1: b'
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[3]!.batch] = '/answer\nQ1: more please'
-  await assert.rejects(gate().check(), PausedError)
-  assert.equal(posted.length, 5)
-  assert.equal(new Set(posted.map((post) => post.batch)).size, 5)
-  assert.equal(notices.length, 1)
-  replies[posted[4]!.batch] = '/answer\nQ1: $15.5'
+  assert.match(notices[0] ?? '', /^The run spent about \$10\.00 of its budget of \$1\.00\. .* The next notice comes at \$16\.00\./)
+  recordUsage(ledger, 'b', 'm1', [call('r2', 1, { input_tokens: 6 })])
   await gate().check()
-  assert.equal(gate().limit(), 15.5)
-  assert.deepEqual(decisions(ledger), [])
-})
-
-test('round-off at the budget posts the notice, and round-off at twice the budget asks and requires a higher budget', async () => {
-  const ledger = memoryLedger()
-  const prices = { m1: { input: 100_000, cached_input: 0, cache_write: 0, output: 0 } }
-  recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 2 })])
-  const { channel, posted, replies, notices } = scriptedChannel()
-  const gate = budgetGate({ ledger, prices, channel, runId: 'round-off', extraRows: () => [row('review.1', 0.7)], log: () => {} })
-  assert.equal(gate.spent(), 0.2 + 0.7)
-  resolveBudget(ledger, 0.900001)
-  await gate.check()
-  assert.equal(notices.length, 0)
-
-  resolveBudget(ledger, 0.9)
-  await gate.check()
-  assert.equal(notices.length, 1)
-
-  resolveBudget(ledger, 0.4500001)
-  await gate.check()
+  assert.equal(notices.length, 2)
+  assert.match(notices[1] ?? '', /^The run spent about \$16\.00 of its budget of \$1\.00\. .* The next notice comes at \$32\.00\./)
+  // A new gate on the same ledger, as after a resume, posts no notice that the ledger records.
+  await gate({}, ledger).check()
   assert.equal(notices.length, 2)
   assert.equal(posted.length, 0)
-
-  resolveBudget(ledger, 0.45)
-  await assert.rejects(gate.check(), PausedError)
-  assert.equal(posted.length, 1)
-  const first = posted[0]
-  assert.ok(first)
-  assert.equal(first.questions[0]?.recommendation, 'Raise the budget to $1.80')
-  replies[first.batch] = '/answer\nQ1: 0.9'
-  await assert.rejects(gate.check(), PausedError)
-  assert.equal(posted.length, 2)
-  const second = posted[1]
-  assert.ok(second)
-  replies[second.batch] = '/answer\nQ1: 1.2'
-  await gate.check()
-  await gate.check()
-  assert.equal(gate.limit(), 1.2)
-  assert.equal(posted.length, 2)
 })
 
-test('stop, the letter of the stop option and the stop option stop the run at twice the budget', async () => {
-  for (const reply of ['/answer\nQ1: stop', '/answer\nQ1: c', '/answer\nQ1: Stop the run']) {
-    const { ledger, posted, replies, gate } = spentTen()
-    resolveBudget(ledger, 5)
-    await assert.rejects(gate().check(), PausedError)
-    replies[posted[0]!.batch] = reply
-    await assert.rejects(gate().check(), (error) => error instanceof BudgetStop && error.message === 'stopped at the cost budget: spent $10.00 of $5.00')
-    assert.deepEqual(decisions(ledger), [])
-  }
-})
-
-test('a hotfix run raises the budget to twice the spend at twice the budget, with a notice and without a question', async () => {
-  const { ledger, posted, notices, logs, gate } = spentTen()
-  resolveBudget(ledger, 5)
-  await gate({ recommend: true }).check()
-  assert.equal(gate().limit(), 20)
-  assert.equal(posted.length, 0)
-  assert.deepEqual(notices, [
-    'The run spent about $10.00 of its budget of $5.00. The run takes every recommendation, so the host raised the budget to $20.00, and the run continues. The most expensive steps: a $10.00.',
-  ])
-  assert.ok(logs.includes('budget raised to $20.00'))
-  assert.ok(logs.includes(`budget notice: ${notices[0]}`))
-  await gate({ recommend: true }).check()
+test('a ledger from before D23 with the notice at the budget posts only a notice at a higher multiple', async () => {
+  const { ledger, notices, gate } = spentTen()
+  // A run that got its notice at $8 and then a raise to $8 in round 2 of the old gate.
+  ledger.put('budget', { limit: 8, given: 5, round: 2 })
+  ledger.put('budget-notice.2', true)
+  assert.equal(resolveBudget(ledger, 5), 8)
+  await gate().check()
+  assert.equal(notices.length, 0)
+  recordUsage(ledger, 'b', 'm1', [call('r2', 1, { input_tokens: 6 })])
+  await gate().check()
   assert.equal(notices.length, 1)
-  assert.deepEqual(decisions(ledger), [])
-
-  // Below twice the budget, the notice of a hotfix run tells that the host raises the budget there.
-  resolveBudget(ledger, 10)
-  await gate({ recommend: true }).check()
-  assert.equal(
-    notices[1],
-    'The run spent about $10.00 of its budget of $10.00. The run continues. At $20.00, twice the budget, the host raises the budget to twice the spend, and the run continues. The most expensive steps: a $10.00.',
-  )
-  assert.equal(posted.length, 0)
+  assert.match(notices[0] ?? '', /^The run spent about \$16\.00 of its budget of \$8\.00\. .* The next notice comes at \$32\.00\./)
 })
 
 test('a channel without notice continues at the budget, and the notice goes only to the log', async () => {
@@ -529,16 +403,6 @@ test('a notice post that fails does not stop the run at the budget', async () =>
   assert.equal(logs.length, 2)
 })
 
-test('the stop-at-budget option stops at the budget without a notice or a question', async () => {
-  const { ledger, posted, notices, gate } = spentTen()
-  resolveBudget(ledger, 20)
-  await gate({ stopAtBudget: true }).check()
-  resolveBudget(ledger, 10)
-  await assert.rejects(gate({ stopAtBudget: true }).check(), (error) => error instanceof BudgetStop && error.message === 'stopped at the cost budget: spent $10.00 of $10.00')
-  assert.equal(posted.length, 0)
-  assert.equal(notices.length, 0)
-})
-
 test('the gate adds the extra rows to the spend, and the notice lists the three most expensive priced steps', async () => {
   const { ledger, posted, notices, gate } = spentTen()
   recordUsage(ledger, 'b', 'm2', [call('r2', 1, { input_tokens: 1000 })])
@@ -555,39 +419,33 @@ test('the gate adds the extra rows to the spend, and the notice lists the three 
   assert.match(notices[0] ?? '', /^The run spent about \$16\.50 of its budget of \$16\.00\..* The most expensive steps: a \$10\.00, review\.1 \$5\.00, review\.4 \$1\.00\.$/)
 })
 
-test('a new given budget replaces the recorded one; the same value keeps a raise', async (t) => {
-  const { ledger, posted, replies, gate } = spentTen()
+test('a new given budget replaces the recorded one; the same value keeps a raise of a run from before D23', async (t) => {
+  const { ledger, notices, gate } = spentTen()
   assert.equal(resolveBudget(ledger, undefined), undefined)
   assert.equal(resolveBudget(ledger, 5), 5)
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[0]!.batch] = '/answer\nQ1: 12'
   await gate().check()
+  assert.equal(notices.length, 1)
+  // A new budget above the spend posts no notice.
+  assert.equal(resolveBudget(ledger, 11), 11)
+  await gate().check()
+  assert.equal(notices.length, 1)
+  ledger.put('budget', { limit: 12, given: 5, round: 3 })
   assert.equal(resolveBudget(ledger, 5), 12)
   assert.equal(resolveBudget(ledger, undefined), 12)
   assert.equal(resolveBudget(ledger, 30), 30)
   assert.equal(resolveBudget(fileLedgerCopy(t, ledger), undefined), 30)
-
-  // A new budget above the spend lets a paused run go on without an answer.
-  const paused = spentTen()
-  resolveBudget(paused.ledger, 5)
-  await assert.rejects(paused.gate().check(), PausedError)
-  resolveBudget(paused.ledger, 11)
-  await paused.gate().check()
-  assert.equal(paused.posted.length, 1)
 })
 
 test('a budget of the current invocation applies also when it is the same as the first given value', async (t) => {
-  const { ledger, posted, replies, gate } = spentTen()
-  assert.equal(resolveBudget(ledger, 5), 5)
-  await assert.rejects(gate().check(), PausedError)
-  replies[posted[0]!.batch] = '/answer\nQ1: 12'
-  await gate().check()
+  const { ledger, notices, gate } = spentTen()
+  ledger.put('budget', { limit: 12, given: 5, round: 2 })
   assert.equal(resolveBudget(ledger, 5), 12)
   // A resume with --budget 5 lowers the budget again, and a later resume without --budget keeps it.
   assert.equal(resolveBudget(ledger, 5, 5), 5)
   assert.equal(resolveBudget(fileLedgerCopy(t, ledger), 5), 5)
-  await assert.rejects(gate().check(), PausedError)
-  assert.equal(posted.length, 2)
+  await gate().check()
+  assert.equal(notices.length, 1)
+  assert.match(notices[0] ?? '', /of its budget of \$5\.00\./)
 })
 
 /** The same state in a new ledger object, as a resumed run reads it. */
@@ -637,6 +495,39 @@ test('the Usage section shows the compute seconds with no USD, and only when the
   assert.match(compute, /\| known \| local \| 30 \|\n/)
   assert.match(compute, /\| \*\*Total\*\* \| {2}\| 130 \|\n\nBudget: \$5\.00\./)
   assert.doesNotMatch(compute, /USD|price|\$0/)
+})
+
+test('MACHINE_PRICES gives the USD of each hour of an instance type, and a bad value stops the run', () => {
+  assert.deepEqual(parseMachinePrices(undefined), {})
+  assert.deepEqual(parseMachinePrices(' '), {})
+  assert.deepEqual(parseMachinePrices('{"standard-4": 0.2, "vast-8x4090": 3.5}'), { 'standard-4': 0.2, 'vast-8x4090': 3.5 })
+  assert.throws(() => parseMachinePrices('{'), (error) => error instanceof StopError && /MACHINE_PRICES is not valid JSON/.test(error.message))
+  assert.throws(() => parseMachinePrices('[1]'), (error) => error instanceof StopError && /must be a JSON object of instance types/.test(error.message))
+  assert.throws(() => parseMachinePrices('{"standard-4": -1}'), (error) => error instanceof StopError && /standard-4 must be a non-negative number/.test(error.message))
+  assert.throws(() => parseMachinePrices('{"standard-4": "0.2"}'), (error) => error instanceof StopError && /standard-4 must be a non-negative number/.test(error.message))
+})
+
+test('the machine cost counts the hours of each priced instance, nothing for the local machine, and names the types without a price', () => {
+  const gpu = { type: 'vast-8x4090', vcpu: 128, gib: 512 }
+  const rows = [
+    { step: 'unit u1', instance: standard4, seconds: 1800 },
+    { step: 'unit u2', instance: standard4, seconds: 1800 },
+    { step: 'hunt', instance: gpu, seconds: 7200 },
+    { step: 'known', instance: null, seconds: 600 },
+  ]
+  assert.deepEqual(machineCostOf(rows, { 'standard-4': 0.2 }), { usd: 0.2, unpriced: ['vast-8x4090'] })
+  assert.deepEqual(machineCostOf(rows, { 'standard-4': 0.2, 'vast-8x4090': 3.5 }), { usd: 7.2, unpriced: [] })
+
+  const ledger = memoryLedger()
+  recordUsage(ledger, 'a', 'm1', [call('r1', 1, { input_tokens: 1000, output_tokens: 100 })])
+  const priced = usageSection(usageOf(ledger).agents, { m1: price }, { limit: 5, spent: 1 }, rows, { 'standard-4': 0.2 }).join('\n')
+  assert.match(priced, /\| Step \| Instance \| Seconds \| USD \|\n/)
+  assert.match(priced, /^\| unit u1 \| standard-4 \| 1800 \| \$0\.1000 \|$/m)
+  assert.match(priced, /^\| hunt \| vast-8x4090 \| 7200 \| no price \|$/m)
+  assert.match(priced, /^\| known \| local \| 600 \| - \|$/m)
+  assert.match(priced, /^\| \*\*Total\*\* \| {2}\| 11400 \| \$0\.2000 \(no price: vast-8x4090\) \|$/m)
+  // The budget compares only the model cost.
+  assert.match(priced, /^Budget: \$5\.00\. Spent: \$1\.00\.$/m)
 })
 
 test('the gate counts only the model cost and the extra rows, also with compute rows on standard-4', async () => {

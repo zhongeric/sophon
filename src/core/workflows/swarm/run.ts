@@ -55,6 +55,7 @@ export function runFactory(parts: { prompts: Pick<Prompts, 'summaryText'> }): Un
       const now = host.clock.now()
       if (line === ledger.get<string>(runKeys.summary) || now < (ledger.get<number>(runKeys.summaryAt) ?? -Infinity) + summaryMs) return
       host.services.host.log(line)
+      host.services.deps.status?.run({ state: 'working', message: parts.prompts.summaryText(summary) })
       ledger.put(runKeys.summary, line)
       ledger.put(runKeys.summaryAt, now)
     }

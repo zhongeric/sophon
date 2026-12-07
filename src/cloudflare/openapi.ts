@@ -84,7 +84,7 @@ export function openApi(origin: string) {
           type: 'number',
           exclusiveMinimum: 0,
           description:
-            'The cost budget of the run in USD. At the budget, the run puts a notice into its status comment. At two times the budget, it asks to raise the budget or to stop. Needs MODEL_PRICES on the Worker.',
+            'The cost budget of the run in USD, a guideline: at the budget and at each doubling of it, the run puts a notice into its status comment, and it continues to its end. Needs MODEL_PRICES on the Worker.',
         },
         InboxItem: {
           type: 'object',
@@ -163,7 +163,7 @@ export function openApi(origin: string) {
         parameters: target,
         post: start('startDevelopmentRun', 'Start a development run on an issue', 'The title and the body of the issue are the ask. The run ends in a PR that closes the issue.', {
           base,
-          hotfix: { type: 'boolean', description: 'Take the recommendation of every question of the run, also to raise the budget, and ask nobody' },
+          hotfix: { type: 'boolean', description: 'Take the recommendation of every question of the run, and ask nobody' },
           spec: { type: 'boolean', description: 'Write a spec before the plan' },
           full,
           parallel: { type: 'integer', minimum: 1, description: 'At most this many builders at the same time. Default: 3' },

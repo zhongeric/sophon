@@ -29,7 +29,7 @@ Terms:
 ## 1. The directive
 
 - The cost of each unit is the same in a run of 10 units and in a run of 10^6 units.
-- Fan-out and depth are settings. Only the run budget and the work limit the size of a run.
+- Fan-out and depth are settings. Only the work limits the size of a run. The run budget gives notices (D23).
 - Most model calls go to decisions about the work. Code does the work that repeats.
 
 ## 2. First principles
@@ -215,8 +215,8 @@ The host checks each rule. No rule is a prompt.
   and the summary. The host makes a lost or wrong view again from the log.
 - **Reports go to the manager, and summaries go up.** A unit sends its results, failures and questions only to its
   manager. It also sends a summary up the tree, at most one time in each 10 s. A summary has the counts by state, the
-  spend and the open `user` questions. The status comment, the inbox (D21) and the report show the root summary.
-  Thus the host gets counts from the deep levels, not reports.
+  spend and the open `user` questions. The status comment, the inbox (D21), the report and the terminal of a host
+  (D24) show the root summary. Thus the host gets counts from the deep levels, not reports.
 - **Messages** between objects are events too. The sender adds a message with a sequence number to its log, and sends
   it again until the receiver accepts it. The receiver records each pair of sender and sequence one time. Thus each
   message has one effect.
@@ -302,8 +302,8 @@ commands are the oracle and the tests, as jobs.
 ### 10.2 Budget
 
 - Each unit meters the cost of its model tokens (`MODEL_PRICES`). Each summary gives the spend of its subtree.
-- The run budget of G6 is the only limit: a notice at the budget, and a question at two times the budget. Units and
-  subtrees have no budget of their own, so a retry never stops at a limit of a unit (SG15).
+- The run budget of G6 is a guideline (D23): a notice at the budget and at each doubling of it. Units and subtrees
+  have no budget of their own, so a retry never stops at a limit of a unit (SG15).
 
 ### 10.3 Delivery
 
@@ -427,7 +427,7 @@ The directive is true only when the numbers show it. Each report gives these:
 | SG12 | A store for 10^6 logs on Node | SQLite for S1 and S2. Postgres when a scripted run of 10^6 units needs it. |
 | SG13 | Open-weight models, for example Qwen and Kimi, for very simple tasks | Not in the allowed list. The user adds them later. |
 | SG14 | Models that nanocode-ts does not list | S0 moved the pin to a build with Astra 6.2 and Sol 6.2. That build does not list Opus 5.6, and each turn on it fails, so Opus 5.6 stays off the allowed list until a build lists it. |
-| SG15 | Limits on spend and retries for each unit or subtree | None in the core. The run budget of G6 stops a run that spends too much. A later policy layer can add limits and smart retries. |
+| SG15 | Limits on spend and retries for each unit or subtree | None in the core. The run budget of G6 gives notices and stops nothing (D23). A later policy layer can add limits and smart retries. |
 
 ## 16. Build plan
 

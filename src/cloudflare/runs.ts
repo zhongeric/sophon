@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import { systemClock, type Clock } from '../core/clock.ts'
-import type { Ledger } from '../core/ledger.ts'
+import { stageLedger, type Ledger } from '../core/ledger.ts'
 import { callBudget, PlannedStop } from '../core/planned-stop.ts'
 import { failedChecksText } from '../core/preflight.ts'
 import { apiKeyCredential, type Credential, type Credentials, type Provider } from '../core/providers.ts'
@@ -22,7 +22,7 @@ import type { ResearchRuns } from './research.ts'
 import type { PullRequestRuns } from './run.ts'
 import type { ScanBoxes } from './scan.ts'
 import { createTables, sqlFiles, sqlLedger } from './storage.ts'
-import { postSummary, runStatus, stageLedger, type RunStatus } from './status.ts'
+import { postSummary, runStatus, type RunStatus } from './status.ts'
 import { sqlSyncs } from './syncs.ts'
 
 export type Env = {
@@ -54,6 +54,8 @@ export type Env = {
   MODELS?: string
   /** JSON with the USD per million tokens of each model ID, for the Usage section and the cost budget. See README.md. */
   MODEL_PRICES?: string
+  /** JSON with the USD for each hour of each instance type, for the compute rows of the Usage section. See README.md. */
+  MACHINE_PRICES?: string
   CI_TIMEOUT_MINUTES?: string
   PAUSE_POLL_SECONDS?: string
   /** The wall time in seconds that one alarm call plans for. A turn starts only when it fits, and its commands end by then. Default: 780. */

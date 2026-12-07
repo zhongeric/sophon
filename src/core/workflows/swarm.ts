@@ -5,6 +5,7 @@ import type { RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
 import { jobCounts } from '../job-keys.ts'
 import { step, type Ledger } from '../ledger.ts'
+import type { LiveStatus } from '../live-status.ts'
 import type { JobPool, Overlay } from '../overlay.ts'
 import type { AgentStore, DataStore, Files, Guides } from '../platform.ts'
 import type { Credentials } from '../providers.ts'
@@ -13,7 +14,7 @@ import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
 import { subagentKey, type SubagentRecord } from '../subagents.ts'
 import type { HostObjects, UnitObjects } from '../unit-objects.ts'
-import { agentUsage, BudgetStop, checkPriced, costOf, formatUsd, priceOf, usageOf, usageSection, type Prices } from '../usage.ts'
+import { agentUsage, checkPriced, costOf, formatUsd, priceOf, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
 import { prompts } from './swarm/prompts.ts'
 import { swarmFactory, swarmServices } from './swarm/services.ts'
@@ -58,7 +59,7 @@ export type SwarmDeps = {
   credentials: Credentials
   dispatch?: Contracts.RuntimeOptions['dispatch']
   prices?: Prices
-  /** Where the user answers the user questions of the units and the question of the cost budget. */
+  /** Where the user answers the user questions of the units, and where the budget notices go. */
   channel: Channel
   /** The base commit, as a file system that agents read. */
   base: FileSystem.FileSystem
@@ -75,11 +76,13 @@ export type SwarmDeps = {
   /** The rows of the ledger log and the bytes of the run state and the blobs, for the control cost of section 13. */
   storage?(): { rows: number; bytes: number }
   log(line: string): void
+  /** The live status of the run and of the turn of each unit, for the terminal of a host on Node. */
+  status?: LiveStatus
   /** The host of the unit objects of the run (S2.5). */
   objects: HostObjects
 }
 
-export type SwarmStatus = 'ready' | 'failed' | 'stopped'
+export type SwarmStatus = 'ready' | 'failed'
 export type SwarmResult = { status: SwarmStatus; pr: { number: number; url: string } | null; report: string }
 
 const defaultParallel = 4
@@ -109,24 +112,19 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
     platform.files.write('report.md', text)
     return { status, pr, report: text }
   }
-  try {
-    await objects.run()
-    const run = objects.ledger(runObject)
-    const end = run.get<UnitReport>(runKeys.end)
-    if (!end) {
-      const paused = run.get<string>(runKeys.paused)
-      if (paused !== undefined) throw new PausedError(paused)
-      throw new Error('the run is stuck: no unit runs, no report waits, and no question is open')
-    }
-    if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
-    const title = end.title ?? input.runId
-    const union = objects.ledger(rootId).get<Overlay>(keys.union) ?? {}
-    pr = await step(ledger, 'pr', () => platform.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, readTree(objects, ledger, prices), end) }))
-    return finish('ready', 'The PR is a draft. CI and the review are next.')
-  } catch (error) {
-    if (error instanceof BudgetStop) return finish('stopped', `The run ${error.message}. Reason: cost budget.`)
-    throw error
+  await objects.run()
+  const run = objects.ledger(runObject)
+  const end = run.get<UnitReport>(runKeys.end)
+  if (!end) {
+    const paused = run.get<string>(runKeys.paused)
+    if (paused !== undefined) throw new PausedError(paused)
+    throw new Error('the run is stuck: no unit runs, no report waits, and no question is open')
   }
+  if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
+  const title = end.title ?? input.runId
+  const union = objects.ledger(rootId).get<Overlay>(keys.union) ?? {}
+  pr = await step(ledger, 'pr', () => platform.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, readTree(objects, ledger, prices), end) }))
+  return finish('ready', 'The PR is a draft. CI and the review are next.')
 }
 
 /**

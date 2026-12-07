@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { inboxOutcome, parseRepo, parseTarget, pruneOutcome, remoteRequest, resumeOutcome } from '../src/node/remote.ts'
+import type { InboxItem, InboxKind } from '../src/core/inbox.ts'
+import type { StatusReport } from '../src/core/live-status.ts'
+import {
+  inboxChanges,
+  inboxOutcome,
+  inboxParts,
+  inboxSummary,
+  parseEvery,
+  parseRepo,
+  parseTarget,
+  pruneOutcome,
+  remoteRequest,
+  resumeOutcome,
+  watchInbox,
+  type WatchIo,
+} from '../src/node/remote.ts'
 
 test('a PR or an issue is owner/repo#number or its GitHub URL', () => {
   assert.deepEqual(parseTarget('acme/app#7'), { owner: 'acme', pr: 7, repo: 'app' })
@@ -149,6 +164,140 @@ test('inbox exits 1 and prints the raw text when the route fails or the body is 
     '{"items":[{"kind":"error","repository":"acme/app","number":"5","cause":"x","link":""}],"skipped":[]}',
     '{"items":[{"kind":"error","repository":"acme/app","number":5,"cause":"x"}],"skipped":[]}',
     '{"items":[],"skipped":[{"what":"installation 1"}]}',
-  ])
+  ]) {
     assert.deepEqual(inboxOutcome({ ok: true, text: body }), { code: 1, text: body })
+    assert.deepEqual(inboxOutcome({ ok: true, text: body }, { json: true }), { code: 1, text: body })
+  }
+  assert.deepEqual(inboxOutcome({ ok: false, text }, { json: true }), { code: 1, text })
+})
+
+const item = (kind: InboxKind, number: number, cause = `cause ${String(number)}`, repository = 'acme/app'): InboxItem => ({ cause, kind, link: `https://github.com/${repository}/issues/${String(number)}`, number, repository })
+
+test('inbox --json prints the inbox as one JSON line with only the fields of each entry, and exits 0', () => {
+  const body = JSON.stringify({ extra: 1, items: [{ ...item('ready', 9), state: 'x' }], skipped: [{ reason: 'HTTP 500', what: 'installation 1', more: true }] })
+  const outcome = inboxOutcome({ ok: true, text: body }, { json: true })
+  assert.equal(outcome.code, 0)
+  assert.ok(!outcome.text.includes('\n'))
+  assert.deepEqual(JSON.parse(outcome.text), { items: [item('ready', 9)], skipped: [{ what: 'installation 1', reason: 'HTTP 500' }] })
+  assert.deepEqual(inboxOutcome({ ok: true, text: '{"items":[],"skipped":[]}' }, { json: true }), { code: 0, text: '{"items":[],"skipped":[]}' })
+})
+
+test('only inbox takes --json, and only watch takes --every of 10 seconds or more', () => {
+  assert.throws(() => remoteRequest('status', 'acme/app#7', { json: true }), { message: 'only inbox takes --json', name: 'StopError' })
+  assert.throws(() => remoteRequest('inbox', undefined, { every: '30' }), { message: 'only watch takes --every', name: 'StopError' })
+  assert.deepEqual(remoteRequest('watch', undefined, { every: '30' }), { method: 'GET', path: '/inbox' })
+  assert.throws(() => remoteRequest('watch', 'acme/app#7', {}), { message: /watch takes no target/, name: 'StopError' })
+  for (const every of ['9', 'soon', '1.5']) assert.throws(() => remoteRequest('watch', undefined, { every }), /--every must be an integer of 10 or more seconds/)
+  assert.equal(parseEvery(undefined), 60)
+  assert.equal(parseEvery('10'), 10)
+})
+
+test('the watch counts the items of each kind in the run report', () => {
+  const inbox = { items: [item('ready', 1), item('question', 2), item('ready', 3), item('error', 4), item('error', 5)], skipped: [] }
+  assert.deepEqual(inboxSummary(inbox), { message: '5 items wait for you: 1 question, 2 errors, 2 ready', state: 'working' })
+  assert.deepEqual(inboxSummary({ items: [item('failed', 1)], skipped: [{ reason: 'HTTP 500', what: 'installation 1' }] }), {
+    message: '1 item waits for you: 1 failed (1 skipped)',
+    state: 'working',
+  })
+  assert.deepEqual(inboxSummary({ items: [], skipped: [] }), { message: 'nothing waits for you', state: 'working' })
+})
+
+test('the watch shows each issue or PR as a part with the state of its kind', () => {
+  const inbox = { items: [item('question', 1), item('blocked', 2), item('failed', 3), item('error', 4), item('ready', 5, 'PR #6 is ready', 'big-org/a#repo')], skipped: [] }
+  const reports = [...inboxParts(inbox)].map(([id, part]) => [id, part.report])
+  assert.deepEqual(reports, [
+    ['acme-app-1', { kind: 'question', message: 'question: cause 1', state: 'blocked', title: 'acme/app#1' }],
+    ['acme-app-3', { message: 'failed: cause 3', state: 'error', title: 'acme/app#3' }],
+    ['acme-app-2', { message: 'blocked: cause 2', state: 'blocked', title: 'acme/app#2' }],
+    ['acme-app-4', { message: 'error: cause 4', state: 'error', title: 'acme/app#4' }],
+    ['big-org-a-repo-5', { message: 'ready: PR #6 is ready', state: 'done', title: 'big-org/a#repo#5' }],
+  ])
+})
+
+test('an issue or PR with more than one item shows its most urgent item and the count of the others', () => {
+  const inbox = { items: [item('ready', 1, 'PR #2 is ready'), item('question', 1, 'batch a'), item('question', 1, 'batch b')], skipped: [] }
+  assert.deepEqual([...inboxParts(inbox).values()].map((part) => part.report), [
+    { kind: 'question', message: 'question: batch a (and 2 more)', state: 'blocked', title: 'acme/app#1' },
+  ])
+})
+
+test('the diff of two inboxes gives the new, changed and removed parts with a line for each', () => {
+  const before = { items: [item('question', 1), item('ready', 2), item('error', 3)], skipped: [] }
+  const after = { items: [item('ready', 2), item('error', 3, 'a new cause'), item('failed', 4)], skipped: [] }
+  assert.deepEqual(inboxChanges(before, after), [
+    { id: 'acme-app-4', line: 'new acme/app#4: failed: cause 4 https://github.com/acme/app/issues/4', report: { message: 'failed: cause 4', state: 'error', title: 'acme/app#4' } },
+    { id: 'acme-app-3', line: 'changed acme/app#3: error: a new cause https://github.com/acme/app/issues/3', report: { message: 'error: a new cause', state: 'error', title: 'acme/app#3' } },
+    { id: 'acme-app-1', line: 'removed acme/app#1: question: cause 1 https://github.com/acme/app/issues/1', report: null },
+  ])
+  assert.deepEqual(inboxChanges(after, after), [])
+})
+
+test('the watch polls until the signal aborts, shows each change, and keeps the records when a poll fails', async () => {
+  const controller = new AbortController()
+  const body = (...items: object[]) => ({ ok: true, text: JSON.stringify({ items, skipped: [] }) })
+  const responses: (() => { ok: boolean; text: string })[] = [
+    () => body(item('question', 1), item('ready', 2)),
+    () => {
+      throw new TypeError('fetch failed')
+    },
+    () => ({ ok: false, text: 'HTTP 502\n<html>bad gateway</html>' }),
+    () => body(item('ready', 2), item('error', 3)),
+  ]
+  const calls: [string, string | null, StatusReport | null][] = []
+  const [printed, waits]: [string[], number[]] = [[], []]
+  let polls = 0
+  const io: WatchIo = {
+    get: async () => responses[polls++]!(),
+    now: () => new Date(Date.UTC(2026, 11, 7, 9, 0, polls)),
+    print: (line) => printed.push(line),
+    status: {
+      end: (report) => calls.push(['end', null, report]),
+      part: (id, report) => calls.push(['part', id, report]),
+      run: (report) => calls.push(['run', null, report]),
+    },
+    wait: async (ms) => {
+      waits.push(ms)
+      if (waits.length === responses.length) controller.abort()
+    },
+  }
+  await watchInbox(io, 30, controller.signal)
+  assert.equal(polls, 4)
+  assert.deepEqual(waits, [30_000, 30_000, 30_000, 30_000])
+  assert.deepEqual(printed, [
+    '2026-12-07T09:00:00.000Z the watch polls the inbox every 30 seconds',
+    '2026-12-07T09:00:01.000Z new acme/app#1: question: cause 1 https://github.com/acme/app/issues/1',
+    '2026-12-07T09:00:01.000Z new acme/app#2: ready: cause 2 https://github.com/acme/app/issues/2',
+    '2026-12-07T09:00:02.000Z the poll failed: fetch failed',
+    '2026-12-07T09:00:03.000Z the inbox failed: HTTP 502 <html>bad gateway</html>',
+    '2026-12-07T09:00:04.000Z new acme/app#3: error: cause 3 https://github.com/acme/app/issues/3',
+    '2026-12-07T09:00:04.000Z removed acme/app#1: question: cause 1 https://github.com/acme/app/issues/1',
+  ])
+  assert.deepEqual(calls, [
+    ['part', 'acme-app-1', { kind: 'question', message: 'question: cause 1', state: 'blocked', title: 'acme/app#1' }],
+    ['part', 'acme-app-2', { message: 'ready: cause 2', state: 'done', title: 'acme/app#2' }],
+    ['run', null, { message: '2 items wait for you: 1 question, 1 ready', state: 'working' }],
+    ['part', 'acme-app-3', { message: 'error: cause 3', state: 'error', title: 'acme/app#3' }],
+    ['part', 'acme-app-1', null],
+    ['run', null, { message: '2 items wait for you: 1 error, 1 ready', state: 'working' }],
+    ['end', null, { message: 'the watch stopped', state: 'idle' }],
+  ])
+})
+
+test('the watch stops without a line when the signal aborts during a poll', async () => {
+  const controller = new AbortController()
+  const printed: string[] = []
+  const calls: string[] = []
+  const io: WatchIo = {
+    get: async () => {
+      controller.abort()
+      throw new Error('aborted')
+    },
+    now: () => new Date(0),
+    print: (line) => printed.push(line),
+    status: { end: () => calls.push('end'), part: () => calls.push('part'), run: () => calls.push('run') },
+    wait: async () => assert.fail('no wait after the abort'),
+  }
+  await watchInbox(io, 60, controller.signal)
+  assert.equal(printed.length, 1)
+  assert.deepEqual(calls, ['end'])
 })

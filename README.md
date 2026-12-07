@@ -89,7 +89,8 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
 - `{files}` is the changed files that match `files`. `{tests}` runs the targeted tests in one command, and `{test}`
   runs one command for each test file.
 - `protect` lists paths that agents cannot write. A `*` matches inside one path segment.
-- `env` lists extra environment variables for the checks. `guides` mounts reference material at `/guides/<name>`.
+- `env` lists extra environment variables for the checks. `guides` mounts reference material at `/guides/<name>`. The
+  STE dictionary is optional: see [agents/guides/ste/README.md](agents/guides/ste/README.md).
 - `answerers` limits who can answer questions. `research` configures a research notebook. Its commands print a JSON
   last line, `research.timeouts` gives their timeouts in ms, `plan`, `fetch`, `unit` and `merge` fan out stage 6 in a
   pool of `--parallel` units (default 32), and `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11).
@@ -100,10 +101,8 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
   as the final checks of a review run. On Cloudflare, they replace GitHub CI for a review run.
 - `merge` (`"squash"`, `"merge"` or `"rebase"`) is the standing permission for the host to merge a ready development
   PR with that method. Without it, the host does not merge.
-- `questions: "recommended"` is the standing answer to every question of a run: the host takes the recommendation, also
-  to raise the budget, and asks nobody. The report lists the answers. `--hotfix` does the same for one run.
-
-The STE dictionary is optional: see [agents/guides/ste/README.md](agents/guides/ste/README.md).
+- `questions: "recommended"` is the standing answer to every question of a run: the host takes the recommendation and
+  asks nobody. The report lists the answers. `--hotfix` does the same for one run.
 
 ## Run locally
 
@@ -113,6 +112,7 @@ npm run review -- --repo ~/src/app --base main --ask-file ask.md
 npm run develop -- --repo ~/src/app --ask "Add a fee switch, off by default"
 node --disable-warning=ExperimentalWarning src/node/research.ts --repo ~/src/notebook --program-file program.md  # ends in a dossier PR, needs gh auth login
 npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: docs/specs/swarm-workflow.md
+npm run swarm-watch -- --run <id>                     # a live view of a swarm run, or of one unit with --unit <id>
 ```
 
 - **Questions** that need you (D11) go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with `/answer` and one
@@ -120,13 +120,15 @@ npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: 
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes it at its end after `--ship` or a closed PR.
 - **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a run of each CLI.
-- **Budget:** `--budget <usd>` sets a soft limit on the spend of a run: a notice at the budget (on Cloudflare, in the
-  status comment), and at two times the budget a question to raise it or stop. `/answer recommended` raises it to two
-  times the spend. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). A budget counts only the model cost. A model without a price uses that of `claude-opus-5-5`.
+- **Budget:** `--budget <usd>` sets a guideline for the spend of a run: a notice at the budget and at each doubling of
+  it (on Cloudflare, in the status comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million
+  tokens of each model ID (`input`, `cached_input`, `cache_write`, `output`), and `MACHINE_PRICES` the USD for each
+  hour of each container type. A budget counts only the model cost. A model without a price costs as `claude-opus-5-5`.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
+- **Rex:** in [Rex](https://www.superlogical.com/rex/docs/what-is-rex), the tab of a run shows its stage or unit turns,
+  questions and result. Rex asks the questions and resumes the run after a restart: see `scripts/rex/agent-factory.lua`.
 
 ## Cloudflare
 
@@ -160,6 +162,7 @@ npm run remote -- resume acme/app#45     # wake a paused run, or start a run tha
 npm run remote -- status acme/app#45     # or report
 npm run remote -- prune acme/app         # delete the merged, applied and stranded factory/* branches
 npm run remote -- inbox                  # the questions, stops, failures and PRs to merge that wait for you (needs the App)
+npm run remote -- watch                  # the inbox in a terminal tab, one record for each item (inbox --json for scripts)
 npm run metrics                          # CPU, memory and network of each build container
 ```
 
@@ -172,12 +175,9 @@ replaces the webhook of each repository: point it at `https://<worker>/github/we
 `GITHUB_WEBHOOK_SECRET`. Use the events Issue comments, Issues, Pull requests, Workflow runs and Statuses. The Worker
 ignores the comment, issue and PR events of its own bot.
 
-A Durable Object holds the ledger, the repository tree and the agent sessions of each run. Alarms drive the run and
-resume it after a crash. Development and research runs run their commands, and review runs with tests run their
-tests, in a Cloudflare Container that has no secrets. Commits and pushes go through the GitHub API.
-The object keeps the sync state of each container directory in SQL, so after a restart the next sync sends only the
-changed files and does not run the setup again.
-A development PR says `Closes #<issue>`. A run edits one status comment. It posts a new comment only when you must act.
+A Cloudflare Container with no secrets runs the commands of development, research and review runs. Commits go
+through the GitHub API. A development PR says `Closes #<issue>`. A run edits one status comment, and posts a new
+comment only when you must act.
 
 ## Layout
 

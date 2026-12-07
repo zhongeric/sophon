@@ -36,3 +36,20 @@ export async function step<T>(ledger: Ledger, name: string, run: () => Promise<T
   ledger.put(key, { result })
   return result
 }
+
+/** The stage of a step key: the step name before its first '.' or ':'. */
+const stageOf = (key: string) => key.slice('step:'.length).split(/[.:]/)[0] ?? ''
+
+/**
+ * The ledger with a call of `onStage` after each put of a step key. The status comment of a run on Cloudflare (D21)
+ * and the terminal of a host on Node show the stage.
+ */
+export function stageLedger(ledger: Ledger, onStage: (stage: string) => void): Ledger {
+  return {
+    get: <T>(key: string) => ledger.get<T>(key),
+    put(key, value) {
+      ledger.put(key, value)
+      if (key.startsWith('step:')) onStage(stageOf(key))
+    },
+  }
+}

@@ -9,7 +9,7 @@ import { systemClock } from '../src/core/clock.ts'
 import { runLock, type Egress } from '../src/core/egress.ts'
 import { callBudget } from '../src/core/planned-stop.ts'
 import { StopError } from '../src/core/stop.ts'
-import { BudgetStop, usageOf } from '../src/core/usage.ts'
+import { usageOf } from '../src/core/usage.ts'
 import { createWorkspace } from '../src/core/workspace.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { sqliteStore } from '../src/node/platform.ts'
@@ -242,6 +242,9 @@ test('a resumed ask with a changed prompt still fails when the journal has no tu
   assert.deepEqual(run.changed(), [])
 })
 
+/** A rejection of beforeTurn. */
+class Refused extends Error {}
+
 test('a rejected beforeTurn opens no agent, and a completed turn leaves the usage of the agent in the ledger', async (t) => {
   const dir = tempDir(t, 'factory-agent-')
   const turns: Turn[] = []
@@ -253,7 +256,7 @@ test('a rejected beforeTurn opens no agent, and a completed turn leaves the usag
     credentials,
     dispatch,
     beforeTurn: async () => {
-      throw new BudgetStop('over the budget')
+      throw new Refused('no turn now')
     },
     log: () => {},
   }
@@ -266,7 +269,7 @@ test('a rejected beforeTurn opens no agent, and a completed turn leaves the usag
     tools: submitOnce(host, 'output:note', submitNote, async (input) => input),
   }
 
-  await assert.rejects(runTurn(host, spec, 'Write a note.', 'submit_note'), BudgetStop)
+  await assert.rejects(runTurn(host, spec, 'Write a note.', 'submit_note'), Refused)
   assert.equal(turns.length, 0)
   assert.equal(host.ledger.get('session:note'), undefined)
 
@@ -278,7 +281,7 @@ test('a rejected beforeTurn opens no agent, and a completed turn leaves the usag
   assert.deepEqual(usageOf(fileLedger(join(dir, 'state.json'))).total, tokens)
 })
 
-test('the budget check also runs before the nudge turn, so a first turn that reaches the budget opens no nudge', async (t) => {
+test('beforeTurn also runs before the nudge turn, so a rejection after the first turn opens no nudge', async (t) => {
   const dir = tempDir(t, 'factory-agent-')
   const turns: Turn[] = []
   // The model ends each turn with a text and never calls the submit tool.
@@ -291,7 +294,7 @@ test('the budget check also runs before the nudge turn, so a first turn that rea
     credentials,
     dispatch,
     beforeTurn: async () => {
-      if (++checks > 1) throw new BudgetStop('over the budget')
+      if (++checks > 1) throw new Refused('no turn now')
     },
     log: () => {},
   }
@@ -304,7 +307,7 @@ test('the budget check also runs before the nudge turn, so a first turn that rea
     tools: submitOnce(host, 'output:note', submitNote, async (input) => input),
   }
 
-  await assert.rejects(runTurn(host, spec, 'Write a note.', 'submit_note'), BudgetStop)
+  await assert.rejects(runTurn(host, spec, 'Write a note.', 'submit_note'), Refused)
   assert.equal(checks, 2)
   assert.equal(turns.length, 1)
   assert.ok(!turns.some((turn) => /You ended the turn without calling/.test(turn.request)))

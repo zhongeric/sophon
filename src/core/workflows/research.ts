@@ -75,8 +75,6 @@ import { fansOut, type ResearchDomain } from '../research.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
 import {
-  BudgetStop,
-  belowBudget,
   budgetGate,
   checkPriced,
   clearBudget,
@@ -88,6 +86,7 @@ import {
   usageOf,
   usageSection,
   type InstanceSpec,
+  type MachinePrices,
   type Prices,
   type RunUsage,
   type UsageRow,
@@ -166,6 +165,8 @@ export type ResearchDeps = {
   dispatch?: Contracts.RuntimeOptions['dispatch']
   /** USD per million tokens of each model, from MODEL_PRICES. Default: no prices. */
   prices?: Prices
+  /** USD for each hour of each instance type of the compute meter, from MACHINE_PRICES. Default: no prices. */
+  machinePrices?: MachinePrices
   channel: Channel
   /** The branches of the notebook. The run commits on a branch of its own, and pushes it only after the reproduction. */
   branches: Branches
@@ -252,22 +253,6 @@ function checkResearchModels(models: ResearchModels, allowed = defaultAllowedMod
   checkFamilySwap(models.review)
 }
 
-/**
- * The host freezes and commits a prereg only after the user approves it. Then each frozen prereg goes through the
- * analysis, the calibration and the vet by itself (stages 5 to 9). Stage 11 writes the dossiers, reproduces the outputs
- * on a clean checkout, and only then pushes the branch and opens the dossier PR with one review loop pass. Every step is
- * in the ledger, so the same run ID resumes without repeating finished steps.
- */
-export async function research(input: ResearchInput, deps: ResearchDeps): Promise<ResearchResult> {
-  const stop: { finish?: Finish } = {}
-  try {
-    return await researchSteps(input, deps, stop)
-  } catch (error) {
-    if (error instanceof BudgetStop && stop.finish) return stop.finish('stopped', `The run ${error.message}. Reason: cost budget. A PR of the run stays draft.`)
-    throw error
-  }
-}
-
 type Finish = (status: ResearchStatus, note: string) => Promise<ResearchResult>
 
 type ReportState = {
@@ -285,8 +270,6 @@ type ReportState = {
   pushed: string | null
   pr: { number: number; url: string } | null
   reviews: Review[]
-  /** The review pass that stopped at its budget. Its spend counts until the pass runs again and finishes. */
-  stoppedReview: Review | null
 }
 
 /**
@@ -346,7 +329,13 @@ type Review = { pass: boolean; head: string; final: string; branch: string; repo
 
 type Pending = { hypothesis: NumberedHypothesis; revision?: { round: number; reason: string } }
 
-async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { finish?: Finish }): Promise<ResearchResult> {
+/**
+ * The host freezes and commits a prereg only after the user approves it. Then each frozen prereg goes through the
+ * analysis, the calibration and the vet by itself (stages 5 to 9). Stage 11 writes the dossiers, reproduces the outputs
+ * on a clean checkout, and only then pushes the branch and opens the dossier PR with one review loop pass. Every step is
+ * in the ledger, so the same run ID resumes without repeating finished steps.
+ */
+export async function research(input: ResearchInput, deps: ResearchDeps): Promise<ResearchResult> {
   const { ledger, domain } = deps
   const { models } = input
   checkResearchModels(models, input.allowedModels)
@@ -364,7 +353,7 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
     throw new StopError('the research config has research.sweep, but the scan boxes of this platform give no egress to the sweep fetches')
   if (sweeps && !deps.data) throw new StopError('the research config has research.sweep, but this platform gives no data store for the sweep files (SWEEP_DATA)')
   const prices = deps.prices ?? {}
-  // After the intake, the recorded budget is the cap, so that a resume keeps the cap or a later raise.
+  // After the intake, the recorded budget is the cap, so that a resume keeps the cap.
   const capped = ledger.get<Cap>(capKey)
   const recordedBudget = capped ? (capped.usd ?? undefined) : input.budget
   const checkPrices = () => checkPriced(researchModelIds(models), prices)
@@ -382,19 +371,16 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
     pushed: null,
     pr: null,
     reviews: [],
-    stoppedReview: null,
   }
-  const spentPasses = () => [...state.reviews, ...(state.stoppedReview ? [state.stoppedReview] : [])]
   // The standing answers of the notebook take every recommendation (D11).
   const recommend = deps.config.questions === 'recommended'
   // The review pass keeps its usage in its own ledger, so its rows count here as extra rows.
   const budget = budgetGate({
     channel: deps.channel,
-    extraRows: () => spentPasses().map(reviewRow),
+    extraRows: () => state.reviews.map(reviewRow),
     ledger,
     log: deps.log,
     prices,
-    recommend,
     runId: input.runId,
   })
   // A resume without --budget must not apply the override again, so the recorded input does not keep it.
@@ -436,7 +422,7 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   const finish: Finish = async (status, note) => {
     const limit = budget.limit()
     const spent = limit === undefined ? undefined : { limit, spent: budget.spent() }
-    const usage = usageSection([...usageOf(ledger).agents, ...spentPasses().map(reviewRow)], prices, spent, computeOf(ledger))
+    const usage = usageSection([...usageOf(ledger).agents, ...state.reviews.map(reviewRow)], prices, spent, computeOf(ledger), deps.machinePrices)
     const report = renderReport(state, status, note, decisions(ledger), usage)
     deps.files.write('report.md', report)
     // A resumed run can end with another result. The PR then gets the new report, but never the same report again.
@@ -447,7 +433,6 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
     ledger.put('result', { status, branch: state.branch, frozen: state.frozen, pr: state.pr })
     return { status, branch: state.branch, frozen: state.frozen, pr: state.pr, report }
   }
-  stop.finish = finish
 
   const branchName = `factory/research-${input.runId}`
   const openBranch = () => {
@@ -573,28 +558,13 @@ async function researchSteps(input: ResearchInput, deps: ResearchDeps, stop: { f
   const at = await publish()
   state.pr = await step(ledger, 'pr', () => deps.pulls.open({ head: branchName, title: intook.title, body: prBody(input, state.analyses, decisions(ledger)) }))
   const pr = state.pr.number
-  // A pass that stops at its budget is not a finished step: the budget gate of this run asks with the run totals.
-  // After a raise, or on a resume with a higher budget, the same pass runs again with the new remaining budget.
-  const stoppedKey = 'review-stopped.1'
+  // The pass has no budget of its own (D23). Its spend counts in the budget notices of this run after it ends.
   const review = await step(ledger, 'review.1', async (): Promise<Review> => {
-    state.stoppedReview = ledger.get<Review>(stoppedKey) ?? null
-    for (;;) {
-      await budget.check()
-      // After the check, the spend is below twice the limit, where the gate pauses (#60), so the remaining budget is
-      // positive. The ledger of the pass already counts the spend of its stopped attempt, so that spend is not taken from it.
-      const limit = budget.limit()
-      const remaining = limit === undefined ? {} : { budget: 2 * limit - budget.spent() + (state.stoppedReview?.usage.usd ?? 0) }
-      const loop = await deps.review({ runId: `${input.runId}-review-1`, ask: reviewAsk(input, state.analyses), head: at, branch: branchName, full: false, pr, ...remaining })
-      const result: Review = { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage }
-      if (!loop.stopped) return result
-      ledger.put(stoppedKey, result)
-      state.stoppedReview = result
-      // Below the run budget, no raise can let the pass go on, for example when the user stopped the pass itself.
-      if (limit === undefined || belowBudget(budget.spent(), limit)) throw new BudgetStop('stopped at the cost budget in the review loop pass')
-    }
+    const loop = await deps.review({ runId: `${input.runId}-review-1`, ask: reviewAsk(input, state.analyses), head: at, branch: branchName, full: false, pr })
+    return { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage }
   })
-  state.stoppedReview = null
   state.reviews.push(review)
+  await budget.check()
   if (review.final !== review.head) {
     // The review can fix only the analysis code. prereg/ and dossier/ are host files, and the notebook outside analysis/ is the user's.
     const outside = (await branch.changedFiles(review.head, review.final)).filter((path) => !path.startsWith('analysis/'))
@@ -958,7 +928,7 @@ async function calibrate(stages: Stages, analysis: Analysis): Promise<Calibratio
 function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepResult> {
   const { deps, input, context } = stages
   const { hypothesis, path, sha256 } = analysis.freeze
-  // researchSteps stops at the start when a sweep config has no scan boxes with egress or no data store.
+  // research() stops at the start when a sweep config has no scan boxes with egress or no data store.
   const boxes = deps.scanBoxes!
   let commitFiles: Promise<InputFile[]> | undefined
   return runSweep({
@@ -999,7 +969,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   const { ledger } = deps
   const { key, round, head, threshold } = at
   const { hypothesis, path, sha256 } = analysis.freeze
-  // researchSteps stops at the start when a fan-out config has no scan boxes.
+  // research() stops at the start when a fan-out config has no scan boxes.
   const boxes = deps.scanBoxes!
   const planned = await step(ledger, `${key}.plan`, async (): Promise<Planned> => {
     const box = await deps.cleanBox(head, `${key}.plan`)
@@ -1171,7 +1141,7 @@ function hostQuestions(intake: ResearchIntake, cap: number | undefined, notes: s
       id: capId(intake),
       question: 'What is the cost cap of this run?',
       why: [
-        'At the cap, the host posts a notice, and the run continues. At twice the cap, the host asks you to raise the cap or to stop the run. Write a USD number for another cap.',
+        'The cap is a guideline (D23): at the cap and at each doubling of it, the host posts a notice, and the run continues to its end. Write a USD number for another cap.',
         ...notes,
       ].join(' '),
       options: cap === undefined ? [noCap] : [recommended, noCap],

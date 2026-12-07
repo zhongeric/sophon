@@ -235,14 +235,12 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
     },
     pulls: options.pulls,
     checker: (branch) => commandChecker(branch, input.config, machine(worktreePath(branchesDir, branch.name))),
-    async review({ runId, ask, head, branch, full, pr, budget, base, from }) {
+    async review({ runId, ask, head, branch, full, pr, base, from }) {
       // A base merge moves the merge base of the change, so the review gets the current one (D16).
       const source = { repo: options.repo, base: base ?? input.base, head, ...(from === undefined ? {} : { from }) }
       const run = await nodeRun({ config: input.config, machine, runId, runsDir: options.runsDir, source })
       run.ledger.put('git', source)
-      const loopInput = { allowedModels: input.allowedModels, ask, config: input.config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}), ...(budget !== undefined ? { budgetOverride: budget } : {}), stopAtBudget: true }
-      // The pass runs again after a raise with a new remaining budget, so the budget is an override, not the recorded value.
-      // At the budget, the pass stops without a question, and the development run asks with the run totals.
+      const loopInput = { allowedModels: input.allowedModels, ask, config: input.config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}) }
       const passSigning: Signing = { apply: run.signing.apply, check: async (branches) => recorded ?? run.signing.check(branches) }
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr), signing: passSigning })
     },
@@ -255,7 +253,7 @@ export type NodeSwarmOptions = {
   /** The repository on this machine. Its origin is on GitHub. */
   repo: string
   input: SwarmInput
-  /** Where the user answers the question of the cost budget. */
+  /** Where the user answers the user questions of the units, and where the budget notices go. */
   channel: Channel
   pulls: PullRequests
   credentials: Credentials
@@ -424,7 +422,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
       writeInputs(tree, files)
       return { ...machineOf(tree), id: crypto.randomUUID(), read: diskFileSystem(tree).read }
     },
-    async review({ runId, ask, head, full, pr, budget }) {
+    async review({ runId, ask, head, full, pr }) {
       const reviewSource = { repo: options.repo, base: input.base, head }
       const reviewConfig = analysisConfig(config)
       const run = await nodeRun({ config: reviewConfig, machine: machineOf, runId, runsDir: options.runsDir, source: reviewSource })
@@ -438,10 +436,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
         runId,
         source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`,
         ...(full ? { full } : {}),
-        ...(budget !== undefined ? { budgetOverride: budget } : {}),
-        stopAtBudget: true,
       }
-      // As in nodeDevelop: at the budget, the pass stops without a question, and the research run asks with the run totals.
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr) })
     },
     domain,

@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { repoConfigFile } from '../core/checks.ts'
+import { errorMessage } from '../core/errors.ts'
+import { stageLedger } from '../core/ledger.ts'
 import { parseIssue, parseParallel } from '../core/plan.ts'
 import type { Credentials } from '../core/providers.ts'
 import { commentChannel, PausedError } from '../core/questions.ts'
@@ -14,9 +16,11 @@ import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
+import { hostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeDevelop } from './platform.ts'
+import { resumeOptions, titleOf } from './terminal.ts'
 
 const defaultWaitMinutes = 60
 const pollMs = 30_000
@@ -46,8 +50,8 @@ Options:
   --models <path>        JSON that overrides models: { "develop": { "builder": ... }, "review": { "step1": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
   --wait <minutes>       How long to wait for answers or CI before the run pauses (default 60)
-  --budget <usd>         Cost budget in USD for the run and its review loop. At the budget, the run asks you to
-                         raise it or to stop. With --run, it replaces the recorded budget.
+  --budget <usd>         Cost budget in USD for the run and its review loop, a guideline: a notice at the budget
+                         and at each doubling of it. With --run, it replaces the recorded budget.
   --host-machine         Run the checks and tests on this machine, not in a Docker container of containers/build
 
 Questions go to the terminal when it is interactive. Otherwise the intake and spec questions go to a file in
@@ -83,12 +87,15 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
+  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const prices = parsePrices(process.env.MODEL_PRICES)
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
-  // A new budget replaces the recorded one. Without it, the recorded budget or the last raise stays.
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'host-machine'])
+  shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
+  // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: DevelopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
   const credentials: Credentials = {}
@@ -99,7 +106,7 @@ async function main(): Promise<number> {
   const run = gh(repo)
   const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeDevelop({
-    channel: interactive ? terminal : fileChannel(resolve(runsDir, input.runId)),
+    channel: shown.channel(interactive ? terminal : fileChannel(resolve(runsDir, input.runId))),
     ci: { pollMs, startMs: ciStartMs, waitMs },
     credentials,
     input,
@@ -110,20 +117,27 @@ async function main(): Promise<number> {
     pulls: ghPullRequests(repo, input.baseRef),
     repo,
     async reviewChannel(pr) {
-      if (interactive) return terminal
+      if (interactive) return shown.channel(terminal)
       const answerers = input.config.answerers ?? [(await run(['api', 'user', '--jq', '.login'])).trim()]
-      return commentChannel({ answerers, comments: ghComments(run, pr), pollMs, waitMs })
+      return shown.channel(commentChannel({ answerers, comments: ghComments(run, pr), pollMs, waitMs }))
     },
     runsDir,
   })
   deps.ledger.put('repo', repo)
   try {
-    const result = await develop(input, deps)
-    console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.pr ? `\n${result.pr.url}` : ''}`)
+    const result = await develop(input, { ...deps, ledger: stageLedger(deps.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` })) })
+    const report = join(deps.dir, 'report.md')
+    shown.end({ state: result.status === 'ready' ? 'done' : 'error', message: `${result.status.toUpperCase()}: ${result.pr?.url ?? report}` })
+    console.log(`${result.status.toUpperCase()}: ${report}${result.pr ? `\n${result.pr.url}` : ''}`)
     if (result.merge) console.log(`merged (${result.merge.method}): ${result.merge.sha}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
-    if (!(error instanceof PausedError)) throw error
+    if (!(error instanceof PausedError)) {
+      shown.end({ state: 'error', message: errorMessage(error) })
+      throw error
+    }
+    // A record of a waiting program ends with the program, so the pause is a done record that stays.
+    shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
     console.log(`Resume with: npm run develop -- --run ${input.runId}`)
     return pausedExitCode

@@ -16,7 +16,6 @@ import { checkQuestions, PausedError } from '../../questions.ts'
 import { instructions, swarmRoles, type ModelChoice } from '../../roles.ts'
 import type { UnitFactory } from '../../unit-host.ts'
 import { providerOf } from '../../units.ts'
-import { BudgetStop } from '../../usage.ts'
 import { allowFiles, createWorkspace, guard } from '../../workspace.ts'
 import {
   blockedLimit,
@@ -273,13 +272,17 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
       sendReport(next)
     }
 
-    /** Runs one turn. A turn that ends with an error is a failed report, except for the root, a budget stop and a pause. */
+    /** The live status of the turn of the unit, for example in the terminal of a host on Node. */
+    const show = (record: UnitRecord, message: string) => services.deps.status?.part(host.id, { state: 'working', title: `${host.id} ${record.unit.kind}`, message })
+
+    /** Runs one turn. A turn that ends with an error is a failed report, except for the root and a pause. */
     async function runOne(turn: TurnRecord) {
       let end: TurnEnd
       const controller = new AbortController()
       aborts.set(host.id, controller)
       try {
         const record = state.record()
+        show(record, `turn ${record.turns.length}`)
         // The nudge of runTurn names the tool that ends the turn.
         const tool = isManager(record) && manager.waits(host) ? 'wait_reports' : 'report'
         const spec = await specOf(record)
@@ -289,7 +292,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
           signal: controller.signal,
         })
       } catch (error) {
-        if (error instanceof BudgetStop || error instanceof PausedError) throw error
+        if (error instanceof PausedError) throw error
         if (state.record().state === 'ended') end = { wait: true }
         else if (host.id === rootId) throw error
         else {
@@ -298,6 +301,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
         }
       } finally {
         aborts.delete(host.id)
+        services.deps.status?.part(host.id, null)
       }
       finishTurn(turn.request, end)
     }
@@ -319,10 +323,14 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
           if (tool.direction && info.subagent) throw new Error('only the agent of the unit calls this tool, not its subagents (SD14)')
           const current = state.record()
           if (current.state === 'ended') throw new Error(`the manager of ${host.id} ${current.ended === 'replaced' ? 'replaced' : 'cancelled'} it. Stop your work`)
+          show(current, tool.name)
           const result = await tool.call(host, current, input)
           if (host.id === rootId && changeTools.has(tool.name) && (state.record().blocked ?? 0) > 0) state.update((now) => ({ ...now, blocked: 0 }))
           const line = prompts.callLine(tool.name, input, result)
-          if (line) services.host.log(`${host.id}: ${line}`)
+          if (line) {
+            services.host.log(`${host.id}: ${line}`)
+            show(current, line)
+          }
           return result
         } catch (error) {
           services.host.log(`${host.id}: the host refused ${tool.name}: ${firstLine(error)}`)
