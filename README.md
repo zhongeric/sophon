@@ -63,7 +63,7 @@ the worktree mounted (`--host-machine`: on this machine). On Cloudflare, code un
 
 ```bash
 npm install                                       # local runs also need Docker
-export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...   # or pass --claude-plan to use your nc Claude login
+export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...   # or --claude-plan (nc Claude login), --codex-plan (Codex CLI login)
 ```
 
 A repository needs no config when a profile knows its stack:

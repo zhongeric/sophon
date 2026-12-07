@@ -106,7 +106,7 @@ function M.setup(options)
   local host_flags = {
     ["--disable-warning"] = value,
     ["--runs-dir"] = kept, ["--slots"] = kept, ["--wait"] = kept, ["--unit"] = kept,
-    ["--host-machine"] = "keep", ["--claude-plan"] = "keep",
+    ["--host-machine"] = "keep", ["--claude-plan"] = "keep", ["--codex-plan"] = "keep",
     ["--repo"] = value, ["--ask"] = value, ["--ask-file"] = value, ["--base"] = value, ["--budget"] = value,
     ["--models"] = value, ["--parallel"] = value, ["--issue"] = value, ["--program"] = value,
     ["--program-file"] = value, ["--pr"] = value, ["--head"] = value, ["--config"] = value, ["--stack"] = value,
@@ -202,7 +202,7 @@ function M.setup(options)
       items = {}
       local ticked = {}
       for _, flag in ipairs(flags) do ticked[flag] = true end
-      local offered = { "--host-machine", "--claude-plan" }
+      local offered = { "--host-machine", "--claude-plan", "--codex-plan" }
       if workflow.id == "develop" then offered[#offered + 1] = "--spec"; offered[#offered + 1] = "--full" end
       for i, flag in ipairs(offered) do items[i] = { id = flag, selected = ticked[flag] or false } end
       local chosen = rex.ui.pick{ title = "Options", items = items, multiple = true, confirm = "Start" }

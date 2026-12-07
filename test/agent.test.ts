@@ -242,6 +242,34 @@ test('a resumed ask with a changed prompt still fails when the journal has no tu
   assert.deepEqual(run.changed(), [])
 })
 
+test('openAgent gives the runtime the model sockets of the credential, and none without them', async (t) => {
+  const dir = tempDir(t, 'factory-agent-')
+  const socket: NonNullable<Contracts.RuntimeOptions['socket']> = { open: async () => ({ status: 502, headers: [], text: async () => 'unused' }), admit: async () => {} }
+  const seen: unknown[] = []
+  for (const sockets of [true, false]) {
+    const host: AgentHost = {
+      module,
+      store: sqliteStore(join(dir, `agents-${sockets}.sqlite`), join(dir, `agents-${sockets}`)),
+      ledger: fileLedger(join(dir, `state-${sockets}.json`)),
+      credentials: { claude: { ...credentials.claude!, ...(sockets ? { socket } : {}) } },
+      log: () => {},
+      async instantiate(...args) {
+        const runtime = await AgentRuntime.instantiate(...args)
+        const open = runtime.open.bind(runtime)
+        t.mock.method(runtime, 'open', (config: Contracts.AgentConfiguration, options: Contracts.RuntimeOptions) => {
+          seen.push(options.socket)
+          return open(config, options)
+        })
+        return runtime
+      },
+    }
+    const workspace = await createWorkspace({ repo: MemoryFileSystem.create(), review: {} })
+    const agent = await openAgent({ id: 'note', provider: 'claude', model: 'claude-opus-5-5', instructions: 'Agent role: note', workspace, tools: {} }, host)
+    await agent.close()
+  }
+  assert.deepEqual(seen, [socket, undefined])
+})
+
 /** A rejection of beforeTurn. */
 class Refused extends Error {}
 
