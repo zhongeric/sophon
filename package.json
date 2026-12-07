@@ -12,6 +12,7 @@
     "metrics": "node --disable-warning=ExperimentalWarning src/node/metrics.ts",
     "develop": "node --disable-warning=ExperimentalWarning src/node/develop.ts",
     "swarm": "node --disable-warning=ExperimentalWarning src/node/swarm.ts",
+    "swarm-watch": "node --disable-warning=ExperimentalWarning src/node/swarm-watch.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.cloudflare.json",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
     "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.ts",
