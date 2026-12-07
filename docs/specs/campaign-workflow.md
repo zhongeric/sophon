@@ -1,6 +1,7 @@
 # Spec: the campaign workflow
 
-Status: a design. Nothing is built. Section 17 is the build plan.
+Status: C0 is built: the machine prices, the bounds and the pass rules of the ladder, and the `campaign` config. The
+rest is a design. Section 17 is the build plan.
 
 This spec defines the campaign workflow: the layer above runs that [the autoresearch vision](autoresearch.md) asks
 for. The vision gives the case, the lessons and the criteria. This spec gives the design. The design rules of

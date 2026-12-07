@@ -121,6 +121,33 @@ test('research fan-out: a budget runs past intake and counts only the model cost
   assert.ok(!notices.some((text) => /container.prices?|compute cost/i.test(text)), notices.join('\n'))
 })
 
+test('research fan-out: with MACHINE_PRICES, the report gives the USD of each metered command on a run box (C0.1)', { timeout: 300_000 }, async (t) => {
+  const { repo, base } = notebook({ config })
+  const input = researchInput(base, 'f4')
+  const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const deps = await nodeResearch({
+    channel,
+    credentials,
+    dispatch: scriptedDispatch(researchScript(), []),
+    env: { ARCHIVE_TOKEN: 'token-1' },
+    fetch: archive().fetch,
+    input,
+    log: () => {},
+    module,
+    prices,
+    pulls: fakePulls().pulls,
+    repo,
+    reviewChannel: async () => memoryChannel().channel,
+    runsDir: runsDir(t),
+  })
+  const standard4 = { type: 'standard-4', vcpu: 4, gib: 12 }
+  const result = await research(input, { ...deps, compute: { runBox: standard4 }, machinePrices: { 'standard-4': 0.36 } })
+  assert.equal(result.status, 'ready', result.report)
+  assert.match(result.report, /^\| Step \| Instance \| Seconds \| USD \|$/m)
+  assert.match(result.report, /^\| calibrate\.hyp-001\.1\.plan \| standard-4 \| \d+ \| \$\d+\.\d{2,4} \|$/m)
+  assert.match(result.report, /^\| \*\*Total\*\* \| {2}\| \d+ \| \$\d+\.\d{2,4} \|$/m)
+})
+
 test('research fan-out: a plan that runs again on a new copy adds its seconds to the compute meter', { timeout: 300_000 }, async (t) => {
   const { repo, base } = notebook({ config })
   const runs = runsDir(t)

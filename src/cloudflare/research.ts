@@ -7,7 +7,7 @@ import type { Branch } from '../core/platform.ts'
 import { commentChannel, type Comments } from '../core/questions.ts'
 import type { ResearchDomain } from '../core/research.ts'
 import { StopError } from '../core/stop.ts'
-import { parsePrices } from '../core/usage.ts'
+import { parseMachinePrices, parsePrices } from '../core/usage.ts'
 import { allowedModelsFrom, mergeModels, type LoopModels } from '../core/workflows/code-review-loop.ts'
 import { cutReport } from '../core/workflows/develop.ts'
 import { defaultResearchModels, research, researchProviders, type ResearchInput, type ResearchModels } from '../core/workflows/research.ts'
@@ -109,6 +109,7 @@ export class ResearchRuns extends Runs<ResearchRequest> {
       guides: await bundledGuides(),
       ledger,
       log,
+      machinePrices: parseMachinePrices(this.env.MACHINE_PRICES),
       // The 128 MB Worker holds the inputs, their tar and the stdin of the box at the same time.
       mergeLimit: 32 * 1024 * 1024,
       module,

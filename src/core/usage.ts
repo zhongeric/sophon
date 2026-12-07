@@ -82,6 +82,40 @@ export function parsePrices(setting: string | undefined): Prices {
   return prices
 }
 
+/** USD for each hour of each instance type, from MACHINE_PRICES (CD5 of docs/specs/campaign-workflow.md). */
+export type MachinePrices = Record<string, number>
+
+/** Reads MACHINE_PRICES. An invalid setting stops the run, also without a budget. */
+export function parseMachinePrices(setting: string | undefined): MachinePrices {
+  if (setting === undefined || setting.trim() === '') return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(setting)
+  } catch (error) {
+    throw new StopError(`MACHINE_PRICES is not valid JSON: ${(error as Error).message}`)
+  }
+  if (!isObject(parsed)) throw new StopError('MACHINE_PRICES must be a JSON object of instance types')
+  const prices: MachinePrices = {}
+  for (const [type, usd] of Object.entries(parsed)) {
+    if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) throw new StopError(`MACHINE_PRICES: ${type} must be a non-negative number of USD for each hour`)
+    prices[type] = usd
+  }
+  return prices
+}
+
+/** The USD of the compute rows, and the instance types without a price. A row on the local machine costs nothing. */
+export function machineCostOf(rows: ComputeRow[], prices: MachinePrices): { usd: number; unpriced: string[] } {
+  let usd = 0
+  const unpriced = new Set<string>()
+  for (const row of rows) {
+    if (row.instance === null) continue
+    const price = Object.hasOwn(prices, row.instance.type) ? prices[row.instance.type] : undefined
+    if (price === undefined) unpriced.add(row.instance.type)
+    else usd += (row.seconds / 3600) * price
+  }
+  return { usd, unpriced: [...unpriced].sort() }
+}
+
 /** Reads a budget in USD from a CLI argument or a request body. */
 export function parseBudget(value: unknown): number {
   const budget = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
@@ -245,13 +279,15 @@ export const formatUsd = (usd: number) => `$${usd.toFixed(usd < 1 ? 4 : 2)}`
 
 /**
  * The Markdown lines of the Usage section of a report. `compute` adds a table of the wall seconds of the metered
- * containers. Without compute rows, the section has only the model table.
+ * containers, with their USD when `machinePrices` has a price. Without compute rows, the section has only the model
+ * table. The budget compares only the model cost.
  */
 export function usageSection(
   rows: UsageRow[],
   prices: Prices,
   budget?: { limit: number; spent: number },
   compute?: ComputeRow[],
+  machinePrices: MachinePrices = {},
 ): string[] {
   let total = zeroTokens()
   let usd = 0
@@ -283,18 +319,25 @@ export function usageSection(
     '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
     ...lines,
     tableRow('**Total**', '', total, `${formatUsd(usd)}${unpriced.size > 0 ? ` (${unpriced.size} ${unpriced.size === 1 ? 'model' : 'models'} without a price)` : ''}`),
-    ...(compute && compute.length > 0 ? computeTable(compute) : []),
+    ...(compute && compute.length > 0 ? computeTable(compute, machinePrices) : []),
     ...(budget ? ['', `Budget: ${formatUsd(budget.limit)}. Spent: ${formatUsd(budget.spent)}.`] : []),
   ]
 }
 
-function computeTable(rows: ComputeRow[]): string[] {
-  let seconds = 0
+function computeTable(rows: ComputeRow[], prices: MachinePrices): string[] {
+  const seconds = Math.round(rows.reduce((sum, row) => sum + row.seconds, 0))
+  if (Object.keys(prices).length === 0) {
+    const lines = rows.map((row) => `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} |`)
+    return ['', '| Step | Instance | Seconds |', '| --- | --- | ---: |', ...lines, `| **Total** |  | ${seconds} |`]
+  }
   const lines = rows.map((row) => {
-    seconds += row.seconds
-    return `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} |`
+    const { usd, unpriced } = machineCostOf([row], prices)
+    const shown = row.instance === null ? '-' : unpriced.length > 0 ? 'no price' : formatUsd(usd)
+    return `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} | ${shown} |`
   })
-  return ['', '| Step | Instance | Seconds |', '| --- | --- | ---: |', ...lines, `| **Total** |  | ${Math.round(seconds)} |`]
+  const total = machineCostOf(rows, prices)
+  const missing = total.unpriced.length > 0 ? ` (no price: ${total.unpriced.join(', ')})` : ''
+  return ['', '| Step | Instance | Seconds | USD |', '| --- | --- | ---: | ---: |', ...lines, `| **Total** |  | ${seconds} | ${formatUsd(total.usd)}${missing} |`]
 }
 
 const tableRow = (step: string, model: string, tokens: Tokens, usd: string) =>
