@@ -16,7 +16,7 @@ import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
-import { hostTerminal } from './host-terminal.ts'
+import { hostTerminal, type HostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeDevelop } from './platform.ts'
@@ -49,6 +49,7 @@ Options:
   --issue <n>            The issue that the PR closes: the PR body says Closes #<n>. The report stays on the PR.
   --models <path>        JSON that overrides models: { "develop": { "builder": ... }, "review": { "step1": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
+  --codex-plan           Sign Codex requests with the ChatGPT plan of the Codex CLI login instead of OPENAI_API_KEY
   --wait <minutes>       How long to wait for answers or CI before the run pauses (default 60)
   --budget <usd>         Cost budget in USD for the run and its review loop, a guideline: a notice at the budget
                          and at each doubling of it. With --run, it replaces the recorded budget.
@@ -61,7 +62,7 @@ the run directory, and the review questions go to the PR. A paused run exits wit
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD
 per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
 
-async function main(): Promise<number> {
+async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({
     options: {
       ask: { type: 'string' },
@@ -69,6 +70,7 @@ async function main(): Promise<number> {
       base: { type: 'string' },
       budget: { type: 'string' },
       'claude-plan': { type: 'boolean' },
+      'codex-plan': { type: 'boolean' },
       full: { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
       'host-machine': { type: 'boolean' },
@@ -87,19 +89,18 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
-  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const prices = parsePrices(process.env.MODEL_PRICES)
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
-  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'host-machine'])
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'codex-plan', 'host-machine'])
   shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: DevelopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
   const credentials: Credentials = {}
-  for (const provider of developProviders(input.models)) credentials[provider] = credential(provider, { claudePlan: values['claude-plan'] })
+  for (const provider of developProviders(input.models)) credentials[provider] = credential(provider, { claudePlan: values['claude-plan'], codexPlan: values['codex-plan'] })
   const waitMs = Number(values.wait ?? defaultWaitMinutes) * 60_000
   const interactive = process.stdin.isTTY === true
   const terminal = terminalChannel(process.stdin, process.stderr)
@@ -132,10 +133,7 @@ async function main(): Promise<number> {
     if (result.merge) console.log(`merged (${result.merge.method}): ${result.merge.sha}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
-    if (!(error instanceof PausedError)) {
-      shown.end({ state: 'error', message: errorMessage(error) })
-      throw error
-    }
+    if (!(error instanceof PausedError)) throw error
     // A record of a waiting program ends with the program, so the pause is a done record that stays.
     shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
@@ -188,12 +186,16 @@ async function newInput(values: Values): Promise<{ input: DevelopInput; repo: st
   return { input, repo }
 }
 
-if (fileURLToPath(import.meta.url) === process.argv[1])
-  main().then(
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  // First, so that no child process gets the resume token. An error that ends the host also ends the run on its tab.
+  const shown = hostTerminal()
+  main(shown).then(
     (code) => process.exit(code),
     (error: unknown) => {
+      shown.end({ state: 'error', message: errorMessage(error) })
       if (error instanceof StopError) console.error(`stop: ${error.message}`)
       else console.error(error)
       process.exit(2)
     },
   )
+}

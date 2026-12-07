@@ -14,7 +14,7 @@ import { allowedModelsFrom, codeReviewLoop, defaultModels, mergeModels, provider
 import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git, type GitSource } from './git.ts'
-import { hostTerminal } from './host-terminal.ts'
+import { hostTerminal, type HostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeRun } from './platform.ts'
@@ -43,6 +43,7 @@ Options:
   --run <id>             Resume a run; other target options come from its ledger
   --runs-dir <path>      Where runs live (default: <agent-factory>/runs)
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
+  --codex-plan           Sign Codex requests with the ChatGPT plan of the Codex CLI login instead of OPENAI_API_KEY
   --full                 Run the strict loop, also when triage allows the light or the standard loop
   --ship                 With --pr, on PASS: push the fixes to the PR branch and mark it ready
   --wait <minutes>       With --pr, how long to wait for answers before the run pauses (default 60)
@@ -57,7 +58,7 @@ resume it with --run <id> after you answer.
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
 MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md)`
 
-async function main(): Promise<number> {
+async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({
     allowPositionals: true,
     options: {
@@ -66,6 +67,7 @@ async function main(): Promise<number> {
       base: { type: 'string' },
       budget: { type: 'string' },
       'claude-plan': { type: 'boolean' },
+      'codex-plan': { type: 'boolean' },
       config: { type: 'string' },
       full: { type: 'boolean' },
       head: { type: 'string' },
@@ -85,19 +87,18 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
-  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const prices = parsePrices(process.env.MODEL_PRICES)
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { source } = started
-  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'host-machine'])
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'codex-plan', 'host-machine'])
   shown.start(`${started.input.runId}: review of ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: LoopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
   const credentials: Credentials = {}
-  for (const provider of providersOf(input.models)) credentials[provider] = credential(provider, { claudePlan: values['claude-plan'] })
+  for (const provider of providersOf(input.models)) credentials[provider] = credential(provider, { claudePlan: values['claude-plan'], codexPlan: values['codex-plan'] })
 
   const wasm = fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm'))
   const waitMs = Number(values.wait ?? defaultWaitMinutes) * 60_000
@@ -116,10 +117,7 @@ async function main(): Promise<number> {
       prices,
     })
   } catch (error) {
-    if (!(error instanceof PausedError)) {
-      shown.end({ state: 'error', message: errorMessage(error) })
-      throw error
-    }
+    if (!(error instanceof PausedError)) throw error
     // A record of a waiting program ends with the program, so the pause is a done record that stays.
     shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
@@ -206,12 +204,16 @@ async function channel(input: LoopInput, repo: string, runDir: string, waitMs: n
   return process.stdin.isTTY ? terminalChannel(process.stdin, process.stderr) : fileChannel(runDir)
 }
 
-if (fileURLToPath(import.meta.url) === process.argv[1])
-  main().then(
+if (fileURLToPath(import.meta.url) === process.argv[1]) {
+  // First, so that no child process gets the resume token. An error that ends the host also ends the run on its tab.
+  const shown = hostTerminal()
+  main(shown).then(
     (code) => process.exit(code),
     (error: unknown) => {
+      shown.end({ state: 'error', message: errorMessage(error) })
       if (error instanceof StopError) console.error(`stop: ${error.message}`)
       else console.error(error)
       process.exit(2)
     },
   )
+}

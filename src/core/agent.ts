@@ -141,6 +141,7 @@ export async function openAgent(spec: AgentSpec, host: AgentHost): Promise<Agent
           },
         },
         workspace: spec.workspace,
+        ...(credential.socket ? { socket: credential.socket } : {}),
       },
     )
     return runtime
