@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
+import type { LiveStatus } from '../core/live-status.ts'
 import { letter, parseAnswers, render, type Channel, type Comments } from '../core/questions.ts'
 
 export type Gh = (args: string[], input?: string) => Promise<string>
@@ -79,6 +80,25 @@ export function terminalChannel(input: NodeJS.ReadableStream, output: NodeJS.Wri
     where: () => 'the terminal',
     async notice(_runId, text) {
       output.write(`\n${text}\n`)
+    },
+  }
+}
+
+/** The channel with its open questions as a blocked part of the live status, and its last notice as a done part. */
+export function shownChannel(channel: Channel, status: LiveStatus): Channel {
+  return {
+    ...channel,
+    async answers(posted, questions) {
+      status.part('questions', { state: 'blocked', kind: 'question', title: 'questions', message: questions.map((question) => `${question.id}. ${question.question}`).join(' ') })
+      try {
+        return await channel.answers(posted, questions)
+      } finally {
+        status.part('questions', null)
+      }
+    },
+    async notice(runId, text) {
+      status.part('notice', { state: 'done', title: 'notice', message: text })
+      await channel.notice?.(runId, text)
     },
   }
 }

@@ -124,3 +124,15 @@ export function terminalResume(output: TerminalOutput, env: NodeJS.ProcessEnv = 
 export function hostCommand(args: string[], argv: string[] = process.argv, execArgv: string[] = process.execArgv): string[] {
   return ['node', ...execArgv, resolve(argv[1] ?? ''), ...args]
 }
+
+/** The first line of an ask or a program, for the title of a run. */
+export const titleOf = (text: string) => cutBytes((text.split('\n').find((line) => line.trim()) ?? '').replace(/^#+\s*/, '').trim(), 80)
+
+/** The options of a host that its ledger does not keep, as arguments of the command that resumes it. */
+export function resumeOptions(values: Record<string, string | boolean | undefined>, names: string[]): string[] {
+  return names.flatMap((name) => {
+    const value = values[name]
+    if (value === undefined || value === false) return []
+    return value === true ? [`--${name}`] : [`--${name}`, value]
+  })
+}

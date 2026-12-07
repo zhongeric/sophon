@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import { systemClock, type Clock } from '../core/clock.ts'
-import type { Ledger } from '../core/ledger.ts'
+import { stageLedger, type Ledger } from '../core/ledger.ts'
 import { callBudget, PlannedStop } from '../core/planned-stop.ts'
 import { failedChecksText } from '../core/preflight.ts'
 import { apiKeyCredential, type Credential, type Credentials, type Provider } from '../core/providers.ts'
@@ -22,7 +22,7 @@ import type { ResearchRuns } from './research.ts'
 import type { PullRequestRuns } from './run.ts'
 import type { ScanBoxes } from './scan.ts'
 import { createTables, sqlFiles, sqlLedger } from './storage.ts'
-import { postSummary, runStatus, stageLedger, type RunStatus } from './status.ts'
+import { postSummary, runStatus, type RunStatus } from './status.ts'
 import { sqlSyncs } from './syncs.ts'
 
 export type Env = {

@@ -5,6 +5,7 @@ import type { RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
 import { jobCounts } from '../job-keys.ts'
 import { step, type Ledger } from '../ledger.ts'
+import type { LiveStatus } from '../live-status.ts'
 import type { JobPool, Overlay } from '../overlay.ts'
 import type { AgentStore, DataStore, Files, Guides } from '../platform.ts'
 import type { Credentials } from '../providers.ts'
@@ -75,6 +76,8 @@ export type SwarmDeps = {
   /** The rows of the ledger log and the bytes of the run state and the blobs, for the control cost of section 13. */
   storage?(): { rows: number; bytes: number }
   log(line: string): void
+  /** The live status of the run and of the turn of each unit, for the terminal of a host on Node. */
+  status?: LiveStatus
   /** The host of the unit objects of the run (S2.5). */
   objects: HostObjects
 }

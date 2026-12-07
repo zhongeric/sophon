@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { cutBytes, hostCommand, recordId, terminalResume, terminalStatus } from '../src/node/terminal.ts'
+import type { LiveStatus, StatusReport } from '../src/core/live-status.ts'
+import type { Question } from '../src/core/questions.ts'
+import { shownChannel } from '../src/node/channels.ts'
+import { hostTerminal } from '../src/node/host-terminal.ts'
+import { cutBytes, hostCommand, recordId, resumeOptions, terminalResume, terminalStatus, titleOf } from '../src/node/terminal.ts'
+import { memoryChannel } from './support/fixture.ts'
 
 /** A TTY that keeps what each write gives. */
 function tty(isTTY = true) {
@@ -130,4 +135,63 @@ test('hostCommand starts node with its options and the absolute path of the scri
     '--run',
     'x',
   ])
+})
+
+test('titleOf gives the first line of an ask without its heading marks, and resumeOptions gives the options that a resume needs', () => {
+  assert.equal(titleOf('\n# Beat the frontier\n\nMore text'), 'Beat the frontier')
+  assert.equal(Buffer.byteLength(titleOf('x'.repeat(200))), 80)
+  assert.deepEqual(resumeOptions({ 'host-machine': true, 'claude-plan': false, slots: '3', ask: 'x' }, ['runs-dir', 'slots', 'claude-plan', 'host-machine']), ['--slots', '3', '--host-machine'])
+})
+
+/** A LiveStatus that keeps each report, with the part ID, or null for the run. */
+function recorder() {
+  const reports: { id: string | null; report: StatusReport | null }[] = []
+  const status: LiveStatus = { run: (report) => reports.push({ id: null, report }), part: (id, report) => reports.push({ id, report }), end: (report) => reports.push({ id: null, report }) }
+  return { reports, status }
+}
+const question: Question = { id: 'Q1', question: 'Keep the frontier?', why: 'why', options: ['yes', 'no'], recommendation: 'yes', level: 'user', rule: 'scope' }
+
+test('shown channel: the questions are a blocked part while the run waits, and a notice is a done part', async () => {
+  const { reports, status } = recorder()
+  const memory = memoryChannel()
+  const channel = shownChannel(memory.channel, status)
+  const posted = await channel.post('run-1', 'b1', [question])
+  assert.equal((await channel.answers(posted, [question]))?.[0]?.answer, 'yes')
+  await channel.notice?.('run-1', 'The spend is $25.10, over the budget of $25.')
+  assert.deepEqual(reports, [
+    { id: 'questions', report: { state: 'blocked', kind: 'question', title: 'questions', message: 'Q1. Keep the frontier?' } },
+    { id: 'questions', report: null },
+    { id: 'notice', report: { state: 'done', title: 'notice', message: 'The spend is $25.10, over the budget of $25.' } },
+  ])
+  assert.deepEqual(memory.notices, ['The spend is $25.10, over the budget of $25.'])
+})
+
+test('host terminal: start shows the run and reports its resume command, and end clears the resume', () => {
+  const { writes, output } = tty()
+  const env: NodeJS.ProcessEnv = { OSC7577_TOKEN: token }
+  const shown = hostTerminal(output, env)
+  assert.equal(env.OSC7577_TOKEN, undefined)
+  shown.status.run({ state: 'working', message: 'not shown before start' })
+  shown.start('swarm-1: Add sub', ['--run', 'swarm-1'])
+  shown.status.part('r', { state: 'working', message: 'turn 1' })
+  shown.end({ state: 'done', message: 'READY: https://github.com/acme/app/pull/9' })
+  const reports = writes.map((text) => (text.startsWith('\u001b]7501;') ? pairs(text, 7501) : pairs(text, 7577)))
+  assert.deepEqual(reports[0], { state: 'working', app: 'agent-factory', title: 'swarm-1: Add sub', msg: 'starting' })
+  assert.deepEqual(reports[1]!.argv!.split(',').map((value) => Buffer.from(value, 'base64').toString()).slice(-2), ['--run', 'swarm-1'])
+  assert.deepEqual(reports.slice(2), [
+    { state: 'working', id: 'r', msg: 'turn 1' },
+    { state: 'clear', id: 'r' },
+    { state: 'done', app: 'agent-factory', title: 'swarm-1: Add sub', msg: 'READY: https://github.com/acme/app/pull/9' },
+    { pid: String(process.pid), time: reports[5]!.time!, clear: '1', mac: reports[5]!.mac! },
+  ])
+})
+
+test('host terminal: in a Rex terminal the channel asks Rex first, and else it only shows the questions', async () => {
+  const plain = hostTerminal(tty(false).output, {})
+  assert.equal(plain.channel(memoryChannel().channel).where({ batch: 'b1', ref: 'memory:b1', at: '' }), 'memory:b1')
+  const inRex = hostTerminal(tty(false).output, { REX_BLOCK: 'block:1', REX_BIN_DIR: '/nonexistent' })
+  const channel = inRex.channel(memoryChannel().channel)
+  assert.equal(channel.where({ batch: 'b1', ref: 'memory:b1', at: '' }), 'the Rex command palette, or memory:b1')
+  // A rex CLI that does not run gives a reason, so the questions go to the channel of the run.
+  assert.equal((await channel.answers({ batch: 'b1', ref: 'memory:b1', at: '' }, [question]))?.[0]?.answer, 'yes')
 })

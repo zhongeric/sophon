@@ -4,6 +4,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { repoConfigFile } from '../core/checks.ts'
+import { errorMessage } from '../core/errors.ts'
+import { stageLedger } from '../core/ledger.ts'
 import { parseParallel } from '../core/plan.ts'
 import { defaultEndpoints, type Credentials } from '../core/providers.ts'
 import { commentChannel, PausedError, type Channel } from '../core/questions.ts'
@@ -16,9 +18,11 @@ import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
+import { hostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
 import { nodeResearch } from './platform.ts'
+import { resumeOptions, titleOf } from './terminal.ts'
 
 const defaultWaitMinutes = 60
 const pollMs = 10_000
@@ -79,12 +83,15 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
+  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const waitMs = parseWait(values.wait ?? String(defaultWaitMinutes))
   const prices = parsePrices(process.env.MODEL_PRICES)
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values, budget)
   const { repo } = started
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'host-machine'])
+  shown.start(`${started.input.runId}: ${titleOf(started.input.program)}`, ['--run', started.input.runId, ...kept])
   // On a resume, a new budget replaces the recorded one. Without it, the recorded budget or the cap from the intake stays.
   const input: ResearchInput = values.run && budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
@@ -96,7 +103,7 @@ async function main(): Promise<number> {
   const run = gh(repo)
   const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeResearch({
-    channel: interactive ? terminal : waiting(fileChannel(dir), waitMs),
+    channel: shown.channel(interactive ? terminal : waiting(fileChannel(dir), waitMs)),
     credentials,
     input,
     log,
@@ -106,19 +113,26 @@ async function main(): Promise<number> {
     pulls: ghPullRequests(repo, input.baseRef),
     repo,
     async reviewChannel(pr) {
-      if (interactive) return terminal
+      if (interactive) return shown.channel(terminal)
       const answerers = deps.config.answerers ?? [(await run(['api', 'user', '--jq', '.login'])).trim()]
-      return commentChannel({ answerers, comments: ghComments(run, pr), pollMs, waitMs })
+      return shown.channel(commentChannel({ answerers, comments: ghComments(run, pr), pollMs, waitMs }))
     },
     runsDir,
   })
   deps.ledger.put('repo', repo)
   try {
-    const result = await research(input, deps)
-    console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.branch ? `\nbranch: ${result.branch}` : ''}${result.pr ? `\n${result.pr.url}` : ''}`)
+    const result = await research(input, { ...deps, ledger: stageLedger(deps.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` })) })
+    const report = join(deps.dir, 'report.md')
+    shown.end({ state: result.status === 'ready' ? 'done' : 'error', message: `${result.status.toUpperCase()}: ${result.pr?.url ?? report}` })
+    console.log(`${result.status.toUpperCase()}: ${report}${result.branch ? `\nbranch: ${result.branch}` : ''}${result.pr ? `\n${result.pr.url}` : ''}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
-    if (!(error instanceof PausedError)) throw error
+    if (!(error instanceof PausedError)) {
+      shown.end({ state: 'error', message: errorMessage(error) })
+      throw error
+    }
+    // A record of a waiting program ends with the program, so the pause is a done record that stays.
+    shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
     console.log(`Resume with: ${command} --run ${input.runId}`)
     return pausedExitCode

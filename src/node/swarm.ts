@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { errorMessage } from '../core/errors.ts'
 import { parseParallel } from '../core/plan.ts'
 import { MissingCredentialError, type Credentials, type Provider } from '../core/providers.ts'
 import { PausedError } from '../core/questions.ts'
@@ -15,9 +16,11 @@ import { fileChannel, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git } from './git.ts'
 import { ghPullRequests } from './github.ts'
+import { hostTerminal } from './host-terminal.ts'
 import { swarmLedger } from './ledger.ts'
 import { cliImageMachine } from './machine.ts'
 import { loadRepoConfig, nodeSwarm } from './platform.ts'
+import { resumeOptions, titleOf } from './terminal.ts'
 
 const pausedExitCode = 3
 
@@ -69,10 +72,13 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
+  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'slots', 'claude-plan', 'host-machine'])
+  shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   const credentials: Credentials = {}
   for (const provider of ['claude', 'codex'] as Provider[])
     try {
@@ -85,7 +91,7 @@ async function main(): Promise<number> {
   const input: SwarmInput = { ...started.input, allowedModels, ...(budget !== undefined ? { budgetOverride: budget } : {}) }
   const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeSwarm({
-    channel: process.stdin.isTTY === true ? terminalChannel(process.stdin, process.stderr) : fileChannel(resolve(runsDir, input.runId)),
+    channel: shown.channel(process.stdin.isTTY === true ? terminalChannel(process.stdin, process.stderr) : fileChannel(resolve(runsDir, input.runId))),
     credentials,
     input,
     log,
@@ -99,12 +105,19 @@ async function main(): Promise<number> {
   })
   deps.ledger.put('repo', repo)
   try {
-    const result = await swarm(input, deps)
+    const result = await swarm(input, { ...deps, status: shown.status })
     await deps.release()
-    console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.pr ? `\n${result.pr.url}` : ''}`)
+    const report = join(deps.dir, 'report.md')
+    shown.end({ state: result.status === 'ready' ? 'done' : 'error', message: `${result.status.toUpperCase()}: ${result.pr?.url ?? report}` })
+    console.log(`${result.status.toUpperCase()}: ${report}${result.pr ? `\n${result.pr.url}` : ''}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {
-    if (!(error instanceof PausedError)) throw error
+    if (!(error instanceof PausedError)) {
+      shown.end({ state: 'error', message: errorMessage(error) })
+      throw error
+    }
+    // A record of a waiting program ends with the program, so the pause is a done record that stays.
+    shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
     console.log(`Resume with: npm run swarm -- --run ${input.runId}`)
     return pausedExitCode
