@@ -1,5 +1,6 @@
 // The inbox of D21: the items on all repositories of the App that wait for the user. This module has no Worker types, so
 // that the Node tests import it.
+import type { Inbox, InboxItem, InboxKind, InboxSkip } from '../core/inbox.ts'
 import type { Ledger } from '../core/ledger.ts'
 import { reasonOf } from '../core/prune.ts'
 import type { GitHub } from './github.ts'
@@ -8,21 +9,11 @@ import type { State } from './prune.ts'
 import { statusKeys, type StatusView } from './status.ts'
 import { walkLabels } from './work-sweep.ts'
 
-export type InboxKind = 'question' | 'failed' | 'blocked' | 'error' | 'ready'
-
-/** An item that waits for the user. `repository` is owner/repo. */
-export type InboxItem = { kind: InboxKind; repository: string; number: number; cause: string; link: string }
-
 /**
  * An item of the latest run of one object. Without a link, the inbox links the issue or PR. A ready item has `pr`, and
  * the inbox drops it when that PR is not open.
  */
 export type InboxEntry = { kind: InboxKind; cause: string; link: string | null; pr?: number }
-
-/** An installation, a repository or an item that the inbox cannot read. */
-export type InboxSkip = { what: string; reason: string }
-
-export type Inbox = { items: InboxItem[]; skipped: InboxSkip[] }
 
 /** The calls of the inbox. The Worker gives the real ones, and the Node tests give stubs. */
 export type InboxSource = {
