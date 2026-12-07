@@ -47,7 +47,8 @@ export function fakeServices(given: Partial<SwarmServices> = {}): SwarmServices 
       allowedModels: ['claude-opus-5-5', 'claude-fable-5-2'],
       runId: 'swarm-test',
     } as SwarmServices['input'],
-    deps: new Proxy({ base: MemoryFileSystem.create({ files: { '/README.md': '# Test\n' } }) } as Record<string, unknown>, {
+    // status is optional: without it, the units show no live status, as on Cloudflare.
+    deps: new Proxy({ base: MemoryFileSystem.create({ files: { '/README.md': '# Test\n' } }), status: undefined } as Record<string, unknown>, {
       get: (target, key) => (key in target ? target[key as string] : missing(`deps.${String(key)}`)),
     }) as unknown as SwarmServices['deps'],
     host: { ledger: memoryLedger(), log: () => {} } as unknown as SwarmServices['host'],

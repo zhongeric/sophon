@@ -76,20 +76,6 @@ function cut(text: string, room: number): string {
   return `${kept}${open ? close : ''}${note}`
 }
 
-/** The stage of a step key: the step name before its first '.' or ':'. */
-const stageOf = (key: string) => key.slice('step:'.length).split(/[.:]/)[0] ?? ''
-
-/** The ledger with a call of `onStage` after each put of a step key. */
-export function stageLedger(ledger: Ledger, onStage: (stage: string) => void): Ledger {
-  return {
-    get: <T>(key: string) => ledger.get<T>(key),
-    put(key, value) {
-      ledger.put(key, value)
-      if (key.startsWith('step:')) onStage(stageOf(key))
-    },
-  }
-}
-
 const notFound = (error: unknown) => typeof error === 'object' && error !== null && 'status' in error && error.status === 404
 
 /** The last comment with this body, for a post that a reset cut off from its record. */

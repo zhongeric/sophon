@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { repoConfigFile } from '../core/checks.ts'
+import { errorMessage } from '../core/errors.ts'
+import { stageLedger } from '../core/ledger.ts'
 import type { Credentials } from '../core/providers.ts'
 import { commentChannel, PausedError, type Channel } from '../core/questions.ts'
 import { StopError } from '../core/stop.ts'
@@ -12,9 +14,11 @@ import { allowedModelsFrom, codeReviewLoop, defaultModels, mergeModels, provider
 import { fileChannel, gh, ghComments, terminalChannel } from './channels.ts'
 import { credential } from './credentials.ts'
 import { git, type GitSource } from './git.ts'
+import { hostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
 import { loadRepoConfig, nodeRun } from './platform.ts'
+import { resumeOptions, titleOf } from './terminal.ts'
 
 const exec = promisify(execFile)
 const defaultWaitMinutes = 60
@@ -81,11 +85,14 @@ async function main(): Promise<number> {
     console.log(usage)
     return 0
   }
+  const shown = hostTerminal()
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const prices = parsePrices(process.env.MODEL_PRICES)
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { source } = started
+  const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'wait', 'claude-plan', 'host-machine'])
+  shown.start(`${started.input.runId}: review of ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: LoopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
@@ -101,18 +108,25 @@ async function main(): Promise<number> {
   try {
     result = await codeReviewLoop(input, {
       ...run,
-      channel: await channel(input, source.repo, run.dir, waitMs),
+      ledger: stageLedger(run.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` })),
+      channel: shown.channel(await channel(input, source.repo, run.dir, waitMs)),
       credentials,
       log: (line) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`),
       module: await WebAssembly.compile(readFileSync(wasm)),
       prices,
     })
   } catch (error) {
-    if (!(error instanceof PausedError)) throw error
+    if (!(error instanceof PausedError)) {
+      shown.end({ state: 'error', message: errorMessage(error) })
+      throw error
+    }
+    // A record of a waiting program ends with the program, so the pause is a done record that stays.
+    shown.end({ state: 'done', message: `PAUSED: ${error.message}` })
     console.log(`paused: ${error.message}`)
     console.log(`After you answer, resume with: npm run review -- --run ${input.runId}`)
     return pausedExitCode
   }
+  shown.end({ state: result.pass ? 'done' : 'error', message: `${result.pass ? 'PASS' : 'FAIL'}: ${join(run.dir, 'report.md')}` })
   console.log(`${result.pass ? 'PASS' : 'FAIL'}: ${join(run.dir, 'report.md')}`)
   for (const criterion of result.criteria) console.log(`  [${criterion.ok ? 'x' : ' '}] ${criterion.name}`)
   console.log(branchLine(result, source.repo))

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { systemClock, type Clock } from '../src/core/clock.ts'
 import type { Ledger } from '../src/core/ledger.ts'
+import type { LiveStatus, StatusReport } from '../src/core/live-status.ts'
 import { PausedError, type Channel } from '../src/core/questions.ts'
 import type { Prices } from '../src/core/usage.ts'
 import { defaultAllowedModels } from '../src/core/workflows/code-review-loop.ts'
@@ -101,7 +102,7 @@ const outputs = (turns: Turn[], pick: (turn: Turn) => boolean) =>
 async function runSwarm(
   t: TempOwner,
   script: (view: View) => Script,
-  options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel; prices?: Prices; clock?: Clock } = {},
+  options: { config?: Record<string, unknown>; wakeMs?: number; channel?: Channel; prices?: Prices; clock?: Clock; status?: LiveStatus } = {},
 ) {
   const { repo, origin } = developRepo(options.config)
   const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
@@ -122,7 +123,7 @@ async function runSwarm(
   const channel = options.channel ?? memoryChannel().channel
   const logs: string[] = []
   const made = await nodeSwarm({ channel, credentials, dispatch: scriptedDispatch(script(view), turns), input, log: (line) => logs.push(line), module, prices: options.prices, pulls: pulls.pulls, repo, runsDir: tempDir(t, 'factory-swarm-') })
-  const deps = { ...made, wakeMs: options.wakeMs ?? 0, ...(options.clock ? { clock: options.clock } : {}) }
+  const deps = { ...made, wakeMs: options.wakeMs ?? 0, ...(options.clock ? { clock: options.clock } : {}), ...(options.status ? { status: options.status } : {}) }
   ledger = deps.ledger
   const show = (path: string) => execFileSync('git', ['--git-dir', origin, 'show', `factory/swarm-1:${path}`], { encoding: 'utf8', stdio: 'pipe' })
   const result = await swarm(input, deps).catch((error: unknown) => error as Error)
@@ -228,6 +229,21 @@ test('the summary of the root gives the spend of the run from the prices in the 
   assert.equal(again.status, 'ready')
   assert.ok(again.report.includes(summary[0].split('\n')[1]!), again.report)
   assert.match(again.report, new RegExp(`^\\| r\\.2 \\| 1 \\| \\$${rows[2]!.toFixed(4).replace('.', '\\.')} \\|$`, 'm'))
+})
+
+test('the live status shows the summary of the run and each turn of a unit, and removes the part of a turn at its end', async (t) => {
+  const reports: { id: string | null; report: StatusReport | null }[] = []
+  const status: LiveStatus = {
+    run: (report) => reports.push({ id: null, report }),
+    part: (id, report) => reports.push({ id, report }),
+    end: (report) => reports.push({ id: null, report }),
+  }
+  ready((await runSwarm(t, subAndMul, { clock: fastClock(), status })).result)
+  assert.ok(reports.some(({ id, report }) => id === null && report?.state === 'working' && /^\d+ units: .*; spend /.test(report.message ?? '')), JSON.stringify(reports))
+  const of = (unit: string) => reports.filter(({ id }) => id === unit).map(({ report }) => report && `${report.title}: ${report.message}`)
+  assert.deepEqual(of('r'), ['r plan: turn 1', 'r plan: start', 'r plan: started r.1 (build), r.2 (build)', 'r plan: wait_reports', null, 'r plan: turn 2', 'r plan: report', 'r plan: reported done', null])
+  assert.deepEqual(of('r.1'), ['r.1 build: turn 1', 'r.1 build: report', 'r.1 build: reported done', null])
+  assert.ok(reports.every(({ report }) => report === null || report.state === 'working'), JSON.stringify(reports))
 })
 
 test('a subtree with a model without a price has no spend in its summary', async (t) => {
