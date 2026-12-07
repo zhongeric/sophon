@@ -1,9 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { Inbox, InboxKind } from '../cloudflare/inbox.ts'
+import type { LiveStatus, StatusReport } from '../core/live-status.ts'
 import { parseParallel } from '../core/plan.ts'
+import { reasonOf } from '../core/prune.ts'
 import { StopError } from '../core/stop.ts'
 import { parseBudget } from '../core/usage.ts'
+import { hostCommand, recordId, terminalResume, terminalStatus } from './terminal.ts'
 
 const usage = `Usage: npm run remote -- <command> [<number or repo>] [options]
 
@@ -23,7 +28,10 @@ Commands:
   prune <repo>      Delete the factory/* branches that are merged, applied or stranded, and print each deleted,
                     kept and failed branch (exit 0 also with failed deletes)
   inbox             Print the items on all repositories of the GitHub App that wait for you: open questions, failed,
-                    blocked and stopped runs, and ready PRs to merge
+                    blocked and stopped runs, and ready PRs to merge (--json: print one JSON line { items, skipped })
+  watch             Poll the inbox every 60 seconds (--every <seconds>, 10 or more), and print a line for each new,
+                    changed and removed item. A terminal with the OSC 7501 program status, for example Rex, shows
+                    each item
 
 <pr>, <issue> and <number> are owner/repo#123, or a GitHub PR or issue URL. <repo> is owner/repo, or its GitHub URL.
 
@@ -82,19 +90,17 @@ export function pruneOutcome({ ok, text }: { ok: boolean; text: string }): { cod
   return { code: 0, text: lines.length > 0 ? lines.join('\n') : 'no factory/* branches' }
 }
 
-const inboxKinds = ['question', 'failed', 'blocked', 'error', 'ready']
+/** The kinds of the inbox items, the most urgent first. */
+const inboxKinds: InboxKind[] = ['question', 'failed', 'blocked', 'error', 'ready']
+const isInboxKind = (kind: unknown): kind is InboxKind => inboxKinds.some((known) => known === kind)
 
-/**
- * Gives the lines and the exit code for an inbox response: one line for each item and each skipped entry. A failed
- * route, or a body without the two valid lists, gives the raw text and exit code 1.
- */
-export function inboxOutcome({ ok, text }: { ok: boolean; text: string }): { code: number; text: string } {
-  if (!ok) return { code: 1, text }
+/** The inbox in a response body, with only the fields of each entry. A body without the two valid lists gives null. */
+export function parseInbox(text: string): Inbox | null {
   let body: unknown
   try {
     body = JSON.parse(text)
   } catch {
-    return { code: 1, text }
+    return null
   }
   const fields = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null)
   const list = (key: string): Record<string, unknown>[] | null => {
@@ -104,18 +110,138 @@ export function inboxOutcome({ ok, text }: { ok: boolean; text: string }): { cod
     return entries.every((entry) => entry !== null) ? entries : null
   }
   const [items, skipped] = [list('items'), list('skipped')]
-  if (!items || !skipped) return { code: 1, text }
-  const lines: string[] = []
+  if (!items || !skipped) return null
+  const inbox: Inbox = { items: [], skipped: [] }
   for (const { kind, repository, number, cause, link } of items) {
-    if (typeof kind !== 'string' || !inboxKinds.includes(kind) || typeof repository !== 'string' || !Number.isInteger(number) || typeof cause !== 'string' || typeof link !== 'string')
-      return { code: 1, text }
-    lines.push(`${kind} ${repository}#${String(number)}: ${cause}${link ? ` ${link}` : ''}`)
+    if (!isInboxKind(kind) || typeof repository !== 'string' || typeof number !== 'number' || !Number.isInteger(number) || typeof cause !== 'string' || typeof link !== 'string')
+      return null
+    inbox.items.push({ kind, repository, number, cause, link })
   }
   for (const { what, reason } of skipped) {
-    if (typeof what !== 'string' || typeof reason !== 'string') return { code: 1, text }
-    lines.push(`skipped ${what}: ${reason}`)
+    if (typeof what !== 'string' || typeof reason !== 'string') return null
+    inbox.skipped.push({ what, reason })
   }
+  return inbox
+}
+
+/**
+ * Gives the lines and the exit code for an inbox response: one line for each item and each skipped entry, or with
+ * `json`, the inbox as one JSON line. A failed route, or a body without the two valid lists, gives the raw text and exit
+ * code 1.
+ */
+export function inboxOutcome({ ok, text }: { ok: boolean; text: string }, { json = false } = {}): { code: number; text: string } {
+  const inbox = ok ? parseInbox(text) : null
+  if (!inbox) return { code: 1, text }
+  if (json) return { code: 0, text: JSON.stringify(inbox) }
+  const lines = [
+    ...inbox.items.map(({ kind, repository, number, cause, link }) => `${kind} ${repository}#${String(number)}: ${cause}${link ? ` ${link}` : ''}`),
+    ...inbox.skipped.map(({ what, reason }) => `skipped ${what}: ${reason}`),
+  ]
   return { code: 0, text: lines.length > 0 ? lines.join('\n') : 'nothing waits for you' }
+}
+
+/** The run report of the watch: the count of the items of each kind. */
+export function inboxSummary(inbox: Inbox): StatusReport {
+  const total = inbox.items.length
+  const counts = inboxKinds.flatMap((kind) => {
+    const count = inbox.items.filter((item) => item.kind === kind).length
+    return count === 0 ? [] : [`${String(count)} ${kind}${count > 1 && (kind === 'question' || kind === 'error') ? 's' : ''}`]
+  })
+  const skipped = inbox.skipped.length > 0 ? ` (${String(inbox.skipped.length)} skipped)` : ''
+  const waits = total === 0 ? 'nothing waits for you' : `${String(total)} ${total === 1 ? 'item waits' : 'items wait'} for you: ${counts.join(', ')}`
+  return { message: `${waits}${skipped}`, state: 'working' }
+}
+
+const kindReports: Record<InboxKind, Pick<StatusReport, 'kind' | 'state'>> = {
+  blocked: { state: 'blocked' },
+  error: { state: 'error' },
+  failed: { state: 'error' },
+  question: { kind: 'question', state: 'blocked' },
+  ready: { state: 'done' },
+}
+
+/** The part of the watch for one issue or PR: its report and the link of its item. */
+export type InboxPart = { report: StatusReport; link: string }
+
+/**
+ * The parts of the watch by record ID, one for each issue or PR. An issue or PR with more than one item shows its most
+ * urgent item and the count of the others.
+ */
+export function inboxParts(inbox: Inbox): Map<string, InboxPart> {
+  const items = [...inbox.items].sort((a, b) => inboxKinds.indexOf(a.kind) - inboxKinds.indexOf(b.kind))
+  const ids = items.map((item) => recordId(`${item.repository}#${String(item.number)}`))
+  const parts = new Map<string, InboxPart>()
+  items.forEach((item, index) => {
+    const id = ids[index]!
+    if (parts.has(id)) return
+    const others = ids.filter((other) => other === id).length - 1
+    const message = `${item.kind}: ${item.cause}${others > 0 ? ` (and ${String(others)} more)` : ''}`
+    parts.set(id, { link: item.link, report: { ...kindReports[item.kind], message, title: `${item.repository}#${String(item.number)}` } })
+  })
+  return parts
+}
+
+/** A change of one part from one inbox to the next. A null report removes the part. */
+export type InboxChange = { id: string; report: StatusReport | null; line: string }
+
+/** The changes of the parts from one inbox to the next, each with the line that tells it. */
+export function inboxChanges(before: Inbox, after: Inbox): InboxChange[] {
+  const [old, now] = [inboxParts(before), inboxParts(after)]
+  const line = (verb: string, { link, report }: InboxPart) => `${verb} ${report.title ?? ''}: ${report.message ?? ''}${link ? ` ${link}` : ''}`
+  const changes: InboxChange[] = []
+  for (const [id, part] of now) {
+    const last = old.get(id)
+    if (last && JSON.stringify(last) === JSON.stringify(part)) continue
+    changes.push({ id, line: line(last ? 'changed' : 'new', part), report: part.report })
+  }
+  for (const [id, part] of old) if (!now.has(id)) changes.push({ id, line: line('removed', part), report: null })
+  return changes
+}
+
+/** The calls of the watch. main gives the real ones, and the tests give stubs. */
+export type WatchIo = {
+  /** GET /inbox. */
+  get: (signal: AbortSignal) => Promise<{ ok: boolean; text: string }>
+  /** Waits `ms`, or less when `signal` aborts. */
+  wait: (ms: number, signal: AbortSignal) => Promise<void>
+  print: (line: string) => void
+  now: () => Date
+  status: LiveStatus
+}
+
+/**
+ * Polls the inbox every `every` seconds until `signal` aborts, and shows each change on `status`. A failed poll prints
+ * one line and keeps the records, so that a network error or a sleep of the machine does not stop the watch.
+ */
+export async function watchInbox(io: WatchIo, every: number, signal: AbortSignal): Promise<void> {
+  const print = (line: string) => io.print(`${io.now().toISOString()} ${line}`)
+  print(`the watch polls the inbox every ${String(every)} seconds`)
+  let last: Inbox = { items: [], skipped: [] }
+  while (!signal.aborted) {
+    const inbox = await io.get(signal).then(
+      ({ ok, text }) => (ok ? parseInbox(text) : null) ?? `the inbox failed: ${text.replace(/\s+/g, ' ').trim().slice(0, 200)}`,
+      (error: unknown) => `the poll failed: ${reasonOf(error)}`,
+    )
+    if (signal.aborted) break
+    if (typeof inbox === 'string') print(inbox)
+    else {
+      for (const change of inboxChanges(last, inbox)) {
+        print(change.line)
+        io.status.part(change.id, change.report)
+      }
+      io.status.run(inboxSummary(inbox))
+      last = inbox
+    }
+    await io.wait(every * 1000, signal)
+  }
+  io.status.end({ message: 'the watch stopped', state: 'idle' })
+}
+
+/** The seconds from one poll of the watch to the next: 60 by default, and 10 or more. */
+export function parseEvery(text: string | undefined): number {
+  if (text === undefined) return 60
+  if (!/^\s*\d+\s*$/.test(text) || Number(text) < 10) throw new StopError(`--every must be an integer of 10 or more seconds, not ${JSON.stringify(text)}`)
+  return Number(text)
 }
 
 /**
@@ -160,7 +286,7 @@ export function setting(name: string): string {
   return value
 }
 
-export type RemoteOptions = { base?: string; budget?: string; full?: boolean; hotfix?: boolean; parallel?: string; ship?: boolean; spec?: boolean }
+export type RemoteOptions = { base?: string; budget?: string; every?: string; full?: boolean; hotfix?: boolean; json?: boolean; parallel?: string; ship?: boolean; spec?: boolean }
 
 export type RemoteRequest = { body?: string; method: 'GET' | 'POST'; path: string }
 
@@ -168,8 +294,11 @@ export type RemoteRequest = { body?: string; method: 'GET' | 'POST'; path: strin
 export function remoteRequest(command: string, target: string | undefined, options: RemoteOptions): RemoteRequest {
   if (options.budget !== undefined && command !== 'start' && command !== 'develop' && command !== 'research')
     throw new StopError('only start, develop and research take --budget')
-  if (command === 'inbox') {
-    if (target !== undefined) throw new StopError('inbox takes no target: it lists all repositories of the GitHub App')
+  if (options.json && command !== 'inbox') throw new StopError('only inbox takes --json')
+  if (options.every !== undefined && command !== 'watch') throw new StopError('only watch takes --every')
+  if (command === 'inbox' || command === 'watch') {
+    if (target !== undefined) throw new StopError(`${command} takes no target: it lists all repositories of the GitHub App`)
+    if (command === 'watch') parseEvery(options.every)
     return { method: 'GET', path: '/inbox' }
   }
   if (target === undefined) throw new StopError(`${command} needs a target\n\n${usage}`)
@@ -203,9 +332,11 @@ async function main(): Promise<number> {
     options: {
       base: { type: 'string' },
       budget: { type: 'string' },
+      every: { type: 'string' },
       full: { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
       hotfix: { type: 'boolean' },
+      json: { type: 'boolean' },
       parallel: { type: 'string' },
       ship: { type: 'boolean' },
       spec: { type: 'boolean' },
@@ -220,10 +351,18 @@ async function main(): Promise<number> {
   const factory = setting('FACTORY_URL').replace(/\/$/, '')
   const headers: Record<string, string> = { authorization: `Bearer ${setting('ADMIN_TOKEN')}` }
   if (request.body !== undefined) headers['content-type'] = 'application/json'
+  if (command === 'watch') {
+    const get = async (signal: AbortSignal) => {
+      // A connection can hang after a sleep of the machine. The timeout ends the poll, and the next poll tries again.
+      const response = await fetch(`${factory}${request.path}`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) })
+      return { ok: response.ok, text: await response.text() }
+    }
+    return watch(get, values.every)
+  }
   const response = await fetch(`${factory}${request.path}`, { body: request.body, headers, method: request.method })
   const text = await response.text()
   if (command === 'inbox') {
-    const outcome = inboxOutcome({ ok: response.ok, text })
+    const outcome = inboxOutcome({ ok: response.ok, text }, { json: values.json === true })
     console.log(outcome.text)
     return outcome.code
   }
@@ -239,6 +378,28 @@ async function main(): Promise<number> {
   }
   console.log(text)
   return response.ok ? 0 : 1
+}
+
+/** Watches the inbox on this terminal until Ctrl-C. The terminal can resume the watch after a restart. */
+async function watch(get: WatchIo['get'], every: string | undefined): Promise<number> {
+  const seconds = parseEvery(every)
+  const resume = terminalResume(process.stdout)
+  resume.report(hostCommand(['watch', ...(every !== undefined ? ['--every', String(seconds)] : [])]), process.cwd())
+  const controller = new AbortController()
+  // Ctrl-C stops the watch, so the terminal must not resume it.
+  process.once('SIGINT', () => {
+    resume.clear()
+    controller.abort()
+  })
+  const io: WatchIo = {
+    get,
+    now: () => new Date(),
+    print: (line) => console.log(line),
+    status: terminalStatus(process.stdout, { title: 'agent-factory inbox' }),
+    wait: (ms, signal) => sleep(ms, undefined, { signal }).catch(() => {}),
+  }
+  await watchInbox(io, seconds, controller.signal)
+  return 0
 }
 
 if (fileURLToPath(import.meta.url) === process.argv[1])
