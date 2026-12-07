@@ -1,4 +1,5 @@
 import type { Contracts } from 'nanocode-ts'
+import { parseCampaignConfig, type CampaignConfig } from './campaign-config.ts'
 import type { Checker, Repo } from './platform.ts'
 import { profileDefaults, type RootFiles } from './profiles.ts'
 import { parseResearchConfig, type ResearchConfig } from './research.ts'
@@ -34,6 +35,8 @@ export type RepoConfig = {
   questions?: 'recommended'
   /** The domain of a research notebook: section 6.3 of docs/specs/research-workflow.md. */
   research?: ResearchConfig
+  /** The task contract of a campaign: section 3 of docs/specs/campaign-workflow.md. The host protects its evaluator paths. */
+  campaign?: CampaignConfig
 }
 
 export const repoConfigFile = '.agent-factory.json'
@@ -55,6 +58,7 @@ export function parseRepoConfig(text: string, source: string): Partial<RepoConfi
   if ('merge' in config && !mergeMethods.includes(config.merge)) throw new StopError(`${source}: merge must be "squash", "merge" or "rebase"`)
   if ('questions' in config && config.questions !== 'recommended') throw new StopError(`${source}: questions must be "recommended"`)
   if (config.research !== undefined) config.research = parseResearchConfig(config.research, source)
+  if (config.campaign !== undefined) config.campaign = parseCampaignConfig(config.campaign, source)
   return config
 }
 
@@ -91,9 +95,12 @@ function matchesProtectEntry(entry: string, relative: string): boolean {
   return new RegExp(entry.endsWith('/') ? `^${source}/` : `^${source}(/|$)`).test(relative)
 }
 
-/** The entries that no change may write: the config file first, then the protect entries of the config. */
+/**
+ * The entries that no change may write: the config file first, then the protect entries of the config, then the
+ * evaluator paths of a campaign (CD2). An evaluator path has no trailing slash, so it matches a file and a directory.
+ */
 export function protectedEntries(config: RepoConfig): string[] {
-  return [repoConfigFile, ...(config.protect ?? [])]
+  return [repoConfigFile, ...(config.protect ?? []), ...(config.campaign?.evaluator ?? [])]
 }
 
 export function isProtected(config: RepoConfig, path: string): boolean {
