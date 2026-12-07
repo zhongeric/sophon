@@ -91,7 +91,7 @@ repository, as in RD6.
 | `objective` | `name`, `goal` (`min` or `max`), and `margin`: the smallest gain that counts | Necessary |
 | `constraints` | Each has a `name`, and a `max` or a `min` | None |
 | `gates` | Commands of the repository config, as in a swarm oracle: `check:<name>` or `ci:<name>` | Necessary |
-| `tiers` | The ladder, the lowest cost first: `name`, `command`, `repeats`, `machine`, `holdout` and `queries` (section 5) | At least one tier |
+| `tiers` | The ladder, the lowest cost first: `name`, `command`, `repeats` and `machine`. Only the last tier has `holdout` and `queries` (section 5) | Necessary, at least two tiers |
 | `reference` | `value`: a fixed score. Or `feed`, `every_minutes` and `import` (section 8) | The best accepted candidate |
 | `deliver` | `prepare`, `check` and `submit`, each optional (section 10) | No delivery |
 | `submit` | `"standing"` lets the host submit with no `/go` (CD7) | None |
@@ -99,7 +99,7 @@ repository, as in RD6.
 | `egress` | The origins that `feed`, `import`, `check` and `submit` can reach, as in a research config | None |
 | `try_budget` | The USD of one try, as a guideline (CD10) | 5 |
 | `parallel` | The steps that run at the same time | 2 |
-| `budget`, `deadline` | The guidelines of the campaign (section 7.3). `--budget` replaces `budget`, as in the other workflows | None |
+| `budget`, `deadline` | The guidelines of the campaign (section 7.3). `--budget` replaces `budget`, as in the other workflows. `deadline` is a date, or a time with a zone | None |
 | `timeouts` | The timeout in ms of each command, by tier or command name | 30 minutes |
 
 The last line of a command output that is not empty is a JSON object, as in a research config:
