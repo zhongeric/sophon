@@ -57,7 +57,7 @@ The principles of the development workflow hold. These follow from them.
 
 | Stage | Like | Who | What the host enforces |
 | --- | --- | --- | --- |
-| 0 Intake | intake | intake agent, read-only, with the domain's egress | No spend before the user confirms the program. The same batch asks the budget: a notice at the budget, a pause at two times the budget. |
+| 0 Intake | intake | intake agent, read-only, with the domain's egress | No spend before the user confirms the program. The same batch asks the cost cap, a guideline (D23): a notice at the cap and at each doubling of it. |
 | 1 Survey | spec | surveyors at the same time, one for each lens of the domain (for example literature, known objects, data coverage) | Each claim cites an artifact with a quote. The host finds the quote in the artifact. |
 | 2 Hypotheses | step 1 reviewers | generators on different model families and lenses | Schema: statement, why past work missed it, data, test, kill criterion, cost. The host merges duplicates by their data and test. |
 | 3 Pick | gate, held findings | the user | No spend on a hypothesis that the user did not pick. |
@@ -113,7 +113,7 @@ user labels it. Scout is read-only and periodic: a cron trigger and a Durable Ob
 | --- | --- |
 | `agent.ts`: `runTurn`, `submitOnce` | every role |
 | `ledger.ts`: `step` | every stage, partition and batch |
-| `questions.ts`: `Channel`, `asker`, `/answer` | intake, pick, prereg approval, held objections, budget raises |
+| `questions.ts`: `Channel`, `asker`, `/answer` | intake, pick, prereg approval, held objections |
 | `workspace.ts`: `readOnly`, `guard`, `allowFiles` | read-only skeptics, the builder's scope, the protected `prereg/` |
 | `cloudflare/box.ts`: `Box`. Locally, `Machine` (`checks.ts`, `node/machine.ts`) | the box of each run on Cloudflare, and the machine of a local run |
 | `platform.ts`: `Branches`, `PullRequests` | the notebook is a git repository. The dossier is a PR |
@@ -294,7 +294,7 @@ as profile guides do today.
 | # | Gap | Default |
 | --- | --- | --- |
 | RG1 | The box's own network access | The box reaches the network through the host egress, after setup. Until then, the report says that the holdout lock binds agents only, and that box commands can send data out of the run. |
-| RG2 | Cost (G6) | A budget per program, set at intake, for the model cost from `MODEL_PRICES` only, with the rule of G6: a notice at the budget, and a pause with one question at two times the budget. No pause at 80%, and no stop of the fan-out. |
+| RG2 | Cost (G6) | A budget per program, set at intake, for the model cost from `MODEL_PRICES` only, with the rule of G6 and D23: a notice at the budget and at each doubling of it. No pause and no stop. |
 | RG3 | Data volume | No mirrors. Artifacts over a size limit stay on the box and are named by hash. The sweep data files go to the data store by SHA-256: R2 on Cloudflare, a directory locally. Their provenance records stay in the run artifacts (SQLite on Cloudflare). |
 | RG4 | Archives change | Each fetch records its hash and time. `reproduce` reports a drift. |
 | RG5 | Many trials in one program | The host counts the trials of the sweep: the targets and the `tls_passes` of each done unit. The dossier shows this count in place of the count of the writer. |

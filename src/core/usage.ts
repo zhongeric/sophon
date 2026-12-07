@@ -1,7 +1,7 @@
 import type { Contracts } from 'nanocode-ts'
 import { errorMessage } from './errors.ts'
 import type { Ledger } from './ledger.ts'
-import { asker, type Channel, type Question } from './questions.ts'
+import type { Channel } from './questions.ts'
 import { StopError } from './stop.ts'
 
 /** Token counts. `input` includes the cached and the cache-write tokens, as the providers report it. */
@@ -303,27 +303,23 @@ const tableRow = (step: string, model: string, tokens: Tokens, usd: string) =>
 /**
  * The budget of the run, kept in the ledger. `override` comes from the current invocation, for example --budget on a
  * resume, and always replaces the budget. `recorded` comes from the recorded input. It replaces the budget only when
- * it is not the last recorded value, so that a resume without a new value keeps the recorded budget or the last raise.
+ * it is not the last recorded value, so that a resume without a new value keeps the recorded budget, or the last raise
+ * of a run from before D23.
  */
 export function resolveBudget(ledger: Ledger, recorded: number | undefined, override?: number): number | undefined {
   const state = budgetState(ledger)
   const value = override ?? (recorded === state.given ? undefined : recorded)
   if (value === undefined) return state.limit
   if (value === state.limit && recorded === state.given) return value
-  // A new round, so that a later question does not read the answers of a question about the old budget.
+  // A new round, so that the notices of the new budget post again.
   ledger.put(budgetKey, { limit: value, given: recorded, round: state.round + 1 } satisfies BudgetState)
   return value
 }
 
-/** A new budget round makes sure that later questions do not read answers for the removed limit. */
+/** Removes the limit. A later budget starts a new round, with its own notices. */
 export function clearBudget(ledger: Ledger): void {
   const state = budgetState(ledger)
   if (state.limit !== undefined) ledger.put(budgetKey, { round: state.round + 1 } satisfies BudgetState)
-}
-
-/** The user chose to stop the run at the cost budget. */
-export class BudgetStop extends Error {
-  override name = 'BudgetStop'
 }
 
 /** Treat round-off near the limit as an exhausted budget. */
@@ -332,18 +328,13 @@ export function belowBudget(spent: number, limit: number): boolean {
   return limit - spent > tolerance
 }
 
-const raiseOption = 'Raise the budget (write the new USD number)'
-const stopOption = 'Stop the run'
-const raiseTo = /^Raise the budget to \$(\d+(?:\.\d+)?)$/
-const noticeKey = (round: number) => `budget-notice.${round}`
-
-/** Twice the spend, rounded up to the cent. The small offset keeps round-off from adding a cent. */
-const doubled = (spent: number) => Math.max(1, Math.ceil(spent * 200 - 1e-6)) / 100
+/** The key of the notice at `multiple` times the budget of a round. The notice at the budget keeps its key from before D23. */
+const noticeKey = (round: number, multiple: number) => (multiple === 1 ? `budget-notice.${round}` : `budget-notice.${round}.x${multiple}`)
 
 /**
- * Compares the spend with the budget before each agent turn. At the budget, the run posts one notice for each budget
- * round and continues. At twice the budget, the run asks the user to raise the budget or to stop. Concurrent checks
- * share one notice and one question. The answers do not go into the decisions of the run, because the agents read those.
+ * Compares the spend with the budget before each agent turn. The budget is a guideline (D23): the gate never pauses,
+ * asks or stops the run. It posts one notice when the spend gets to the budget, and one more at each doubling: two, four
+ * and eight times the budget, and so on. Concurrent checks share one notice.
  */
 export function budgetGate(options: {
   ledger: Ledger
@@ -353,13 +344,8 @@ export function budgetGate(options: {
   log(line: string): void
   /** Precomputed rows that the ledger does not record, for example finished review passes. Their USD counts as spend. */
   extraRows?: () => UsageRow[]
-  /** At twice the budget, raise the budget to twice the spend without a question, as in a hotfix run or with standing answers. */
-  recommend?: boolean
-  /** Stop at the budget without a notice or a question, as in a nested review pass. */
-  stopAtBudget?: boolean
 }) {
   const { ledger, prices } = options
-  const ask = asker(ledger, options.channel, options.runId, options.log, { decisions: false })
   const extra = () => options.extraRows?.() ?? []
   const spent = () => spendOf(ledger, prices).usd + extra().reduce((sum, row) => sum + (row.usd ?? 0), 0)
   const limit = () => budgetState(ledger).limit
@@ -375,8 +361,21 @@ export function budgetGate(options: {
     const top = rows.sort((a, b) => b.usd - a.usd).slice(0, 3)
     return top.length > 0 ? ` The most expensive steps: ${top.map((row) => `${row.step} ${formatUsd(row.usd)}`).join(', ')}.` : ''
   }
-  const notify = async (text: string) => {
-    const notice = `${text}${costliest()}`
+  /** The largest power of two that the spend gets to, as a multiple of the limit, or 0 below the limit. */
+  const multipleOf = (now: number, limit: number) => {
+    if (belowBudget(now, limit)) return 0
+    let multiple = 1
+    while (!belowBudget(now, 2 * multiple * limit) && multiple < 2 ** 30) multiple *= 2
+    return multiple
+  }
+
+  const settle = async (): Promise<void> => {
+    const state = budgetState(ledger)
+    const now = spent()
+    if (state.limit === undefined) return
+    const multiple = multipleOf(now, state.limit)
+    if (multiple === 0 || ledger.get(noticeKey(state.round, multiple))) return
+    const notice = `The run spent about ${formatUsd(now)} of its budget of ${formatUsd(state.limit)}. The budget is a guideline, so the run continues to its end. The next notice comes at ${formatUsd(2 * multiple * state.limit)}.${costliest()}`
     options.log(`budget notice: ${notice}`)
     // The notice only informs, and the run log has it, so a failed post does not stop the run.
     try {
@@ -384,64 +383,8 @@ export function budgetGate(options: {
     } catch (error) {
       options.log(`budget notice failed: ${errorMessage(error)}`)
     }
-  }
-  const raise = (state: BudgetState, value: number) => {
-    ledger.put(budgetKey, { ...state, limit: value, round: state.round + 1 } satisfies BudgetState)
-    options.log(`budget raised to ${formatUsd(value)}`)
-  }
-
-  const settle = async (): Promise<void> => {
-    for (;;) {
-      const state = budgetState(ledger)
-      const now = spent()
-      if (state.limit === undefined || belowBudget(now, state.limit)) return
-      const stop = new BudgetStop(`stopped at the cost budget: spent ${formatUsd(now)} of ${formatUsd(state.limit)}`)
-      if (options.stopAtBudget) throw stop
-      const pause = !belowBudget(now, 2 * state.limit)
-      const target = doubled(now)
-      if (pause && options.recommend) {
-        // A run that takes every recommendation raises the budget, because that is the recommendation.
-        raise(state, target)
-        await notify(`The run spent about ${formatUsd(now)} of its budget of ${formatUsd(state.limit)}. The run takes every recommendation, so the host raised the budget to ${formatUsd(target)}, and the run continues.`)
-        return
-      }
-      if (!ledger.get(noticeKey(state.round))) {
-        const next = options.recommend
-          ? 'the host raises the budget to twice the spend, and the run continues'
-          : 'the host pauses and asks you to raise the budget or to stop the run'
-        await notify(`The run spent about ${formatUsd(now)} of its budget of ${formatUsd(state.limit)}. The run continues. At ${formatUsd(2 * state.limit)}, twice the budget, ${next}.`)
-        ledger.put(noticeKey(state.round), true)
-      }
-      if (!pause) return
-      const batch = `budget.${state.round}`
-      const recommended = `Raise the budget to $${target.toFixed(2)}`
-      const questions: Question[] = [
-        {
-          id: 'Q1',
-          question: `The run spent about ${formatUsd(now)} of its budget of ${formatUsd(state.limit)}. Raise the budget or stop the run?`,
-          why: 'The spend is twice the budget or more. The host opens no more agent turns until you answer. To raise the budget to a different value, write a USD number above the spend.',
-          options: [recommended, raiseOption, stopOption],
-          recommendation: recommended,
-          // Spend over the budget is the user's decision (D11).
-          level: 'user',
-          rule: 'spend',
-        },
-      ]
-      await ask.post(batch, questions)
-      const text = ((await ask.wait(batch))[0]?.answer ?? stopOption).trim()
-      if (text === stopOption || /^stop\b/i.test(text)) throw stop
-      // The recorded option gives the value, so that a resume raises to the value of the question.
-      const raised = raiseTo.exec(text) ?? /^\$?\s*(\d+(?:\.\d+)?)$/.exec(text)
-      const value = raised ? Number(raised[1]) : Number.NaN
-      if (belowBudget(now, value)) {
-        raise(state, value)
-        return
-      }
-      options.log(`budget answer ${JSON.stringify(text)} is not a number above the spend, asking again`)
-      // The new round asks again, but the user has the notice of this budget already.
-      ledger.put(budgetKey, { ...state, round: state.round + 1 } satisfies BudgetState)
-      ledger.put(noticeKey(state.round + 1), true)
-    }
+    // A notice at a higher multiple also covers the notices below it, so that a resume posts no old notice.
+    for (let each = 1; each <= multiple; each *= 2) ledger.put(noticeKey(state.round, each), true)
   }
 
   return {

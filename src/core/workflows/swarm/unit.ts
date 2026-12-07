@@ -16,7 +16,6 @@ import { checkQuestions, PausedError } from '../../questions.ts'
 import { instructions, swarmRoles, type ModelChoice } from '../../roles.ts'
 import type { UnitFactory } from '../../unit-host.ts'
 import { providerOf } from '../../units.ts'
-import { BudgetStop } from '../../usage.ts'
 import { allowFiles, createWorkspace, guard } from '../../workspace.ts'
 import {
   blockedLimit,
@@ -273,7 +272,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
       sendReport(next)
     }
 
-    /** Runs one turn. A turn that ends with an error is a failed report, except for the root, a budget stop and a pause. */
+    /** Runs one turn. A turn that ends with an error is a failed report, except for the root and a pause. */
     async function runOne(turn: TurnRecord) {
       let end: TurnEnd
       const controller = new AbortController()
@@ -289,7 +288,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
           signal: controller.signal,
         })
       } catch (error) {
-        if (error instanceof BudgetStop || error instanceof PausedError) throw error
+        if (error instanceof PausedError) throw error
         if (state.record().state === 'ended') end = { wait: true }
         else if (host.id === rootId) throw error
         else {

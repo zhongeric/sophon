@@ -82,7 +82,6 @@ test('a change to an agent prompt takes the strict loop: it reviews, gates, patc
   assert.match(result.report, /^## Usage$/m)
   assert.match(result.report, /^\| step1\.minimize \| claude-opus-5-5 \| [1-9]\d* \| 0 \| 0 \| [1-9]\d* \| no price \|$/m)
   assert.match(result.report, /^\| \*\*Total\*\* \| {2}\| [1-9]\d* \| 0 \| 0 \| [1-9]\d* \| \$0\.0000 \(2 models without a price\) \|$/m)
-  assert.equal(result.stopped, false)
   assert.ok(result.usage.tokens.input > 0)
 
   // A --base run keeps its fix branch for the user (decision 5), and only its worktree goes.
@@ -466,44 +465,23 @@ const testPrices = {
   'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
-test('at the cost budget, the run posts a notice; at twice the budget, it asks, and a stop ends the run without PASS', async (t) => {
+test('the budget is a guideline: at the budget and at each doubling, the run posts a notice, asks nothing, and finishes', async (t) => {
   const repo = fixtureRepo()
   const turns: Turn[] = []
-  // A stop from the budget question must not leave a rejection without a handler, also from the step 1 questions agent.
-  const unhandled: unknown[] = []
-  const listen = (reason: unknown) => void unhandled.push(reason)
-  process.on('unhandledRejection', listen)
-  const { channel, posted, notices, events } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
-  let result: Awaited<ReturnType<typeof runLoop>>
-  try {
-    result = await runLoop(repo, 'budget', runsDir(t), { budget: 0.025, channel, dispatch: scriptedDispatch(script, turns), prices: testPrices })
-    // The agents that the stop ended can reject after the run returns.
-    await new Promise((resolve) => setTimeout(resolve, 200))
-  } finally {
-    process.off('unhandledRejection', listen)
-  }
-  assert.deepEqual(unhandled, [])
-
-  const asked = posted.find((entry) => entry.batch.startsWith('budget.'))
-  assert.ok(asked, JSON.stringify(posted.map((entry) => entry.batch)))
-  assert.equal(notices.length, 1)
-  assert.match(notices[0] ?? '', /of its budget of \$0\.0250\. The run continues\. At \$0\.0500, twice the budget, the host pauses/)
-  assert.ok(events.indexOf('notice') < events.indexOf('post budget.1'), JSON.stringify(events))
-  assert.deepEqual(asked.questions[0]!.options.slice(1), ['Raise the budget (write the new USD number)', 'Stop the run'])
-  assert.match(asked.questions[0]!.recommendation, /^Raise the budget to \$0\.\d{2}$/)
-  // The step 1 reviewers spent more than twice the budget, so no patch agent opened. The bugs reviewer starts last, after
-  // the diff split, so the budget can stop it before its first turn.
-  assert.ok(turns.some((turn) => ['rules', 'cleanup', 'bugs'].includes(turn.role)))
-  assert.ok(!turns.some((turn) => turn.role === 'patch'))
-  assert.deepEqual([result.pass, result.stopped], [false, true])
+  const { channel, posted, notices } = memoryChannel()
+  const result = await runLoop(repo, 'budget', runsDir(t), { budget: 0.025, channel, dispatch: scriptedDispatch(script, turns), prices: testPrices })
+  assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 0)
+  assert.ok(notices.length >= 1, JSON.stringify(notices))
+  // The step 1 reviewers run at the same time, so the first notice can be at two times the budget or more.
+  assert.match(notices[0] ?? '', /of its budget of \$0\.0250\. The budget is a guideline, so the run continues to its end\. The next notice comes at \$0\.(0500|1000|2000)\./)
+  const spends = notices.map((text) => Number(/^The run spent about \$([\d.]+)/.exec(text)?.[1]))
+  assert.deepEqual(spends, [...spends].sort((a, b) => a - b))
+  // Far over the budget, the patch agents still run, and the run gives its verdict.
+  assert.ok(turns.some((turn) => turn.role === 'patch'))
   assert.ok(result.usage.usd >= 0.05)
-  assert.match(result.report, /^# Code review loop: FAIL/)
-  assert.match(result.report, /cost budget/)
-  assert.match(result.report, /^- Commits: unsigned \(no GitHub origin\)$/m)
-  assert.match(result.report, /^## Usage$/m)
+  assert.match(result.report, /^# Code review loop: PASS/)
   assert.match(result.report, /^Budget: \$0\.0250\. Spent: \$0\.\d{4}\.$/m)
   assert.equal(readFileSync(join(result.dir, 'report.md'), 'utf8'), result.report)
-  assert.deepEqual(fileLedger(join(result.dir, 'state.json')).get<{ stopped: boolean }>('result')?.stopped, true)
 })
 
 test('a budget with a configured model without its own price and without the default price stops the run before any work', async (t) => {

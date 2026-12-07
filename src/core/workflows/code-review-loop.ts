@@ -14,7 +14,7 @@ import { reviewRoles, type ModelChoice } from '../roles.ts'
 import { signingLine, type SigningRecord } from '../signing.ts'
 import { askQuestions, intent, light, patch, review, reviewedFrom, splitReview, type LightLog, type PatchLog, type PatchOutcome, type Range, type RunContext, type Verdict } from '../steps.ts'
 import { StopError } from '../stop.ts'
-import { BudgetStop, budgetGate, checkPriced, resolveBudget, spendOf, usageOf, usageSection, type Prices, type RunUsage } from '../usage.ts'
+import { budgetGate, checkPriced, resolveBudget, spendOf, usageOf, usageSection, type Prices, type RunUsage } from '../usage.ts'
 
 /** The step 1 reviewers. The strict loop runs minimize and anti-slop, the standard loop runs cleanup in their place (D20). */
 type Step1Role = 'minimize' | 'rules' | 'bugs' | 'anti-slop' | 'cleanup'
@@ -119,15 +119,10 @@ export type LoopInput = {
   headRef?: string
   /** Run the strict loop, also when triage allows the light or the standard loop. */
   full?: boolean
-  /** The cost budget in USD. At the budget, the run posts a notice. At twice the budget, it asks the user to raise it or to stop. */
+  /** The cost budget in USD, a guideline (D23): the run posts a notice at the budget and at each doubling, and continues. */
   budget?: number
   /** A budget of the current invocation, for example --budget on a resume. It replaces the budget, and the ledger does not record it. */
   budgetOverride?: number
-  /**
-   * Stop at the budget without a notice or a question. The development run that started this loop gives it the budget up
-   * to twice the run budget, and its own gate asks with the run totals.
-   */
-  stopAtBudget?: boolean
 }
 
 /** What the platform supplies: a Node host on a laptop, or a Durable Object on Cloudflare. */
@@ -153,8 +148,7 @@ export type LoopDeps = {
 
 export type Criterion = { name: string; ok: boolean; detail: string }
 /**
- * `stopped` is true only when the user stopped the run at the cost budget. `pruned` is the prune of the fix branch. It is
- * absent in a result that a platform reads back from its ledger. `failedChecks` are the failed final checks (D15), for
+ * `pruned` is the prune of the fix branch. It is absent in a result that a platform reads back from its ledger. `failedChecks` are the failed final checks (D15), for
  * the fixer of a development run (D14).
  */
 export type LoopResult = {
@@ -164,7 +158,6 @@ export type LoopResult = {
   final: string
   report: string
   usage: RunUsage
-  stopped: boolean
   pruned?: PruneResult
   failedChecks: FailedFinalCheck[]
 }
@@ -190,7 +183,7 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
   const { ledger, repo } = deps
   // The standing answers of the repository take every recommendation (D11).
   const recommend = input.config.questions === 'recommended'
-  const budget = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, recommend, runId: input.runId, stopAtBudget: input.stopAtBudget === true })
+  const budget = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, runId: input.runId })
   // A resume without --budget must not apply the override again, so the recorded input does not keep it.
   const { budgetOverride, ...recorded } = input
   ledger.put('input', recorded)
@@ -389,8 +382,8 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
   }
   // A finished run prunes its fix branch one time: the ledger step prevents a second delete on a resume. A kept branch
   // keeps its commits for the user or for the development run, which merges them by sha, and only its worktree goes.
-  const prune = async (name: string, shipped: boolean) => {
-    const pruned = await step(ledger, name, async (): Promise<PruneResult> => {
+  const prune = async (shipped: boolean) => {
+    const pruned = await step(ledger, 'prune', async (): Promise<PruneResult> => {
       const pr = input.pr ?? input.ship?.pr
       let state: PullState | null = null
       if (!shipped && pr !== undefined) {
@@ -423,25 +416,7 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
       triaged.path === 'full' ? await step(ledger, 'intent', () => intent(context, 'intent', input.models.step2.intent, { from: frozen.base, to: current })) : null
     return { current, secondPass, steps, checks, verdict }
   }
-  let outcome: Awaited<ReturnType<typeof reviewed>>
-  try {
-    outcome = await reviewed()
-  } catch (error) {
-    if (!(error instanceof BudgetStop)) throw error
-    // The user stopped the run at the cost budget: no PASS and no ship. The fixes so far stay on the branch.
-    const current = await repo.head()
-    const criteria: Criterion[] = [{ name: 'Run inside the cost budget', ok: false, detail: error.message }]
-    const usageReport = usage()
-    const note = `The run ${error.message}. Reason: cost budget.`
-    const steps = ['- The run stopped at the cost budget before the steps finished.']
-    // A resume with a higher budget goes on, so this prune step must not be the prune step of its end.
-    const { pruned, lines } = await prune('prune.stopped', false)
-    const report = renderReport({ input, frozen, current, pass: false, criteria, triage: triaged, signing, steps, checks: null, verdict: null, decisions: decisions(ledger), usage: usageReport.lines, alarms: alarmLines(ledger), note, branches: lines })
-    deps.files.write('report.md', report)
-    ledger.put('result', { pass: false, criteria, final: current, usage: usageReport.run, stopped: true })
-    return end({ pass: false, criteria, branch: frozen.branch, final: current, report, usage: usageReport.run, stopped: true, pruned, failedChecks: [] })
-  }
-  const { current, secondPass, steps, checks, verdict } = outcome
+  const { current, secondPass, steps, checks, verdict } = await reviewed()
 
   const criteria = evaluate({ checks, gateLog: deps.files.exists(gateLog), loop, rejections, secondPass, verdict })
   const pass = criteria.every((criterion) => criterion.ok)
@@ -450,14 +425,14 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
     await step(ledger, 'ship', () => repo.ship({ pr, headRef }))
     criteria.push({ name: 'PR is ready, not draft', ok: true, detail: `pushed to ${headRef} and marked #${pr} ready` })
   }
-  const { pruned, lines } = await prune('prune', pass && input.ship !== undefined)
+  const { pruned, lines } = await prune(pass && input.ship !== undefined)
 
   const usageReport = usage()
-  const report = renderReport({ input, frozen, current, pass, criteria, triage: triaged, signing, steps, checks, verdict, decisions: decisions(ledger), usage: usageReport.lines, alarms: alarmLines(ledger), note: null, branches: lines })
+  const report = renderReport({ input, frozen, current, pass, criteria, triage: triaged, signing, steps, checks, verdict, decisions: decisions(ledger), usage: usageReport.lines, alarms: alarmLines(ledger), branches: lines })
   deps.files.write('report.md', report)
   const failing = failedChecks(checks)
-  ledger.put('result', { pass, criteria, final: current, usage: usageReport.run, stopped: false, failedChecks: failing })
-  return end({ pass, criteria, branch: frozen.branch, final: current, report, usage: usageReport.run, stopped: false, pruned, failedChecks: failing })
+  ledger.put('result', { pass, criteria, final: current, usage: usageReport.run, failedChecks: failing })
+  return end({ pass, criteria, branch: frozen.branch, final: current, report, usage: usageReport.run, pruned, failedChecks: failing })
 }
 
 function familyHeader(label: string, models: Record<string, ModelChoice>): string {
@@ -555,14 +530,12 @@ type ReportInput = {
   triage: Triage
   signing: SigningRecord
   steps: string[]
-  /** Null when the run stopped before the checks. */
-  checks: CheckResult[] | null
+  checks: CheckResult[]
   verdict: Verdict | null
   decisions: Answer[]
   usage: string[]
   /** The counters of the alarm calls, or no line on the local platform. */
   alarms: string[]
-  note: string | null
   /** The Branches section, or no lines when the prune deleted nothing and nothing failed. */
   branches: string[]
 }
@@ -579,7 +552,6 @@ function renderReport(run: ReportInput): string {
     `- ${signingLine(run.signing)}`,
     ...run.alarms,
     '',
-    ...(run.note ? [run.note, ''] : []),
     '## Criteria',
     '',
     ...run.criteria.map((criterion) => `- [${criterion.ok ? 'x' : ' '}] ${criterion.name}: ${criterion.detail}`),
@@ -590,7 +562,7 @@ function renderReport(run: ReportInput): string {
     '',
     '## Checks',
     '',
-    ...(run.checks ? run.checks.map((check) => `- ${check.name}: ${check.status}${check.command ? ` (\`${check.command}\`)` : ''}`) : ['- did not run']),
+    ...run.checks.map((check) => `- ${check.name}: ${check.status}${check.command ? ` (\`${check.command}\`)` : ''}`),
     '',
     ...(run.verdict ? ['## Intent', '', run.verdict.summary, ...run.verdict.gaps.map((gap) => `- gap: ${gap}`), ''] : []),
     ...run.branches,

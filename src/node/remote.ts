@@ -27,8 +27,8 @@ Commands:
 
 <pr>, <issue> and <number> are owner/repo#123, or a GitHub PR or issue URL. <repo> is owner/repo, or its GitHub URL.
 
-start, develop and research also take --budget <usd>, the cost budget of the run in USD. At the budget, the run puts
-a notice into its status comment. At two times the budget, it asks on the PR or issue to raise the budget or to stop.
+start, develop and research also take --budget <usd>, the cost budget of the run in USD. It is a guideline: at the
+budget and at each doubling of it, the run puts a notice into its status comment, and it continues to its end.
 
 Environment: FACTORY_URL and ADMIN_TOKEN, or the same keys in .secrets/cloudflare.env.`
 

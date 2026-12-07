@@ -42,7 +42,7 @@ Options:
   --full                 Run the strict loop, also when triage allows the light or the standard loop
   --ship                 With --pr, on PASS: push the fixes to the PR branch and mark it ready
   --wait <minutes>       With --pr, how long to wait for answers before the run pauses (default 60)
-  --budget <usd>         Cost budget in USD. At the budget, the run asks you to raise it or to stop.
+  --budget <usd>         Cost budget in USD, a guideline: a notice at the budget and at each doubling of it.
                          With --run, it replaces the recorded budget.
   --host-machine         Run the checks and tests on this machine, not in a Docker container of containers/build
 
@@ -86,7 +86,7 @@ async function main(): Promise<number> {
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { source } = started
-  // A new budget replaces the recorded one. Without it, the recorded budget or the last raise stays.
+  // A new budget replaces the recorded one. Without it, the recorded budget stays.
   const input: LoopInput = budget !== undefined ? { ...started.input, budgetOverride: budget } : started.input
 
   const credentials: Credentials = {}

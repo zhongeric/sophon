@@ -39,7 +39,7 @@ Options:
   --slots <n>            Checkouts that run oracles at the same time (default 2)
   --models <path>        JSON that overrides the model of the root: { "root": { "provider": ..., "model": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
-  --budget <usd>         Cost budget in USD. At two times the budget, the run asks you to raise it or to stop.
+  --budget <usd>         Cost budget in USD, a guideline: a notice at the budget and at each doubling of it.
   --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
 
 The units can use each allowed model of a provider that has a credential.
@@ -100,8 +100,7 @@ async function main(): Promise<number> {
   deps.ledger.put('repo', repo)
   try {
     const result = await swarm(input, deps)
-    // A stopped run can go on with a larger budget, so it keeps its checkouts.
-    if (result.status !== 'stopped') await deps.release()
+    await deps.release()
     console.log(`${result.status.toUpperCase()}: ${join(deps.dir, 'report.md')}${result.pr ? `\n${result.pr.url}` : ''}`)
     return result.status === 'ready' ? 0 : 1
   } catch (error) {

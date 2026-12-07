@@ -48,7 +48,7 @@ export async function swarmServices(input: SwarmInput, deps: ServiceDeps, ledger
   const prices = deps.prices ?? {}
   const budget = resolveBudget(ledger, input.budget, input.budgetOverride)
   const recommend = input.config.questions === 'recommended'
-  const gate = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, recommend, runId: input.runId })
+  const gate = budgetGate({ channel: deps.channel, ledger, log: deps.log, prices, runId: input.runId })
   const active = await presentProfiles(async (path) => (await deps.base.stat(`/${path}`)) !== null)
   const services: SwarmServices = {
     input,

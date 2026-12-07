@@ -7,7 +7,7 @@ import { hasConflictMarkers } from '../src/core/merge.ts'
 import type { Signing } from '../src/core/platform.ts'
 import { PausedError, type Channel } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
-import { BudgetStop, recordUsage, zeroTokens, type Prices } from '../src/core/usage.ts'
+import { recordUsage, zeroTokens, type Prices } from '../src/core/usage.ts'
 import { defaultModels } from '../src/core/workflows/code-review-loop.ts'
 import { defaultDevelopModels, develop, developModels, type DevelopModels, type ReviewRequest } from '../src/core/workflows/develop.ts'
 import { resumeInput } from '../src/node/develop.ts'
@@ -1297,18 +1297,18 @@ const budgetPrices = {
   'gpt-6.2-sol': { input: 1000, cached_input: 100, cache_write: 1000, output: 1000 },
 }
 
-/** A review pass that the test gives: it spends `usd` and stops at its budget when `stopped`. */
-type ScriptedPass = { usd: number; stopped: boolean }
+/** A review pass that the test gives in place of the review loop: it passes and spends `usd`. */
+type ScriptedPass = { usd: number }
 
 /** Runs the development workflow with a budget, and with review passes that the test gives in place of the review loop. */
 async function runBudget(
   repo: string,
   runsDir: string,
-  options: { runId: string; budget: number; channel: Channel; passes: ScriptedPass[]; requests: ReviewRequest[]; prices?: Prices; hotfix?: boolean },
+  options: { runId: string; budget: number; channel: Channel; passes: ScriptedPass[]; requests: ReviewRequest[]; prices?: Prices },
 ) {
   withoutKey(repo)
   const github = fakePulls([true])
-  const input = { ...(await developInput(repo, options.runId)), budget: options.budget, ...(options.hotfix ? { hotfix: true } : {}) }
+  const input = { ...(await developInput(repo, options.runId)), budget: options.budget }
   const deps = await nodeDevelop({
     channel: options.channel,
     ci: { pollMs: 10, startMs: 1_000, waitMs: 5_000 },
@@ -1329,31 +1329,30 @@ async function runBudget(
     if (!pass) throw new Error('no scripted review pass left')
     const usage = { tokens: zeroTokens(), usd: pass.usd, unpriced: [] }
     const report = '- Triage: `TRIAGE path=full`'
-    return { pass: !pass.stopped, criteria: [], branch: 'factory/review', final: request.head, report, usage, stopped: pass.stopped, failedChecks: [] }
+    return { pass: true, criteria: [], branch: 'factory/review', final: request.head, report, usage, failedChecks: [] }
   }
   return { ...(await develop(input, { ...deps, review })), github }
 }
 
-test('develop: at twice the budget, the run posts the notice, asks with the run totals, and a stop ends it before the PR', { timeout: 120_000 }, async (t) => {
+test('develop: the budget is a guideline: far over the budget, the run posts notices, asks nothing, and ends ready', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
-  const { channel, posted, notices, events } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
+  const { channel, posted, notices } = memoryChannel()
   const requests: ReviewRequest[] = []
-  const result = await runBudget(repo, runsDir(t), { runId: 'budget-stop', budget: 0.001, channel, passes: [], requests })
-  assert.equal(result.status, 'stopped', result.report)
-  const asked = posted.find((entry) => entry.batch.startsWith('budget.'))
-  assert.ok(asked, JSON.stringify(posted.map((entry) => entry.batch)))
-  assert.match(asked.questions[0]!.question, /of its budget of \$0\.0010\. Raise the budget or stop the run\?/)
-  assert.match(asked.questions[0]!.recommendation, /^Raise the budget to \$0\.\d{2}$/)
-  // The first agent turn spent more than twice the budget: the notice comes first, then one question.
-  assert.deepEqual(events, ['notice', `post ${asked.batch}`])
-  assert.match(notices[0] ?? '', /of its budget of \$0\.0010\. The run continues\./)
-  assert.match(result.report, /Reason: cost budget\./)
+  const result = await runBudget(repo, runsDir(t), { runId: 'budget-guideline', budget: 0.001, channel, passes: [{ usd: 0 }], requests })
+  assert.equal(result.status, 'ready', result.report)
+  assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 0)
+  assert.ok(notices.length >= 1)
+  assert.match(notices[0] ?? '', /of its budget of \$0\.0010\. The budget is a guideline, so the run continues to its end\. The next notice comes at \$/)
+  // Each notice is at a higher multiple of the budget than the notice before it.
+  const spends = notices.map((text) => Number(/^The run spent about \$([\d.]+)/.exec(text)?.[1]))
+  assert.deepEqual(spends, [...spends].sort((a, b) => a - b))
+  assert.equal(new Set(notices).size, notices.length)
   assert.match(result.report, /^Budget: \$0\.0010\. Spent: \$0\.\d{4}\.$/m)
-  assert.equal(result.github.state.opened.length, 0)
-  assert.equal(requests.length, 0)
+  assert.equal(result.github.state.opened.length, 1)
+  assert.equal(requests.length, 1)
 })
 
-test('develop: a stop in a build wave waits for a delayed task branch before pruning', { timeout: 120_000 }, async (t) => {
+test('develop: an error in a build wave waits for the other tasks of the wave', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const input = await developInput(repo, 'wave-stop')
   const github = fakePulls()
@@ -1371,11 +1370,11 @@ test('develop: a stop in a build wave waits for a delayed task branch before pru
     runsDir: runsDir(t),
   })
   const created: string[] = []
-  const probed: string[] = []
   let release = () => {}
   const createSibling = new Promise<void>((resolve) => { release = resolve })
   let stopped = () => {}
   const firstStopped = new Promise<void>((resolve) => { stopped = resolve })
+  let settled = false
   const running = develop(input, {
     ...deps,
     branches: {
@@ -1387,84 +1386,38 @@ test('develop: a stop in a build wave waits for a delayed task branch before pru
         created.push(name)
         if (name === 'factory/task-wave-stop-sub') {
           stopped()
-          throw new BudgetStop('stopped in a build wave')
+          throw new StopError('stopped in a build wave')
         }
-        throw new Error('sibling failed after the budget stop')
-      },
-      async exists(name) {
-        if (name.startsWith('factory/task-wave-stop-')) probed.push(name)
-        return deps.branches.exists(name)
+        throw new Error('sibling failed after the stop')
       },
     },
+  }).finally(() => {
+    settled = true
   })
   await firstStopped
   await new Promise<void>((resolve) => setImmediate(resolve))
-  const prematureProbes = [...probed]
+  assert.equal(settled, false)
   release()
-  const result = await running
-
-  assert.deepEqual(prematureProbes, [])
-  assert.equal(result.status, 'stopped', result.report)
-  assert.equal(result.pr, null)
+  await assert.rejects(running, (error: unknown) => error instanceof StopError && error.message === 'stopped in a build wave')
   assert.deepEqual(created.sort(), ['factory/task-wave-stop-mul', 'factory/task-wave-stop-sub'])
-  for (const task of ['sub', 'mul']) {
-    const name = `factory/task-wave-stop-${task}`
-    assert.equal(deps.ledger.get(`step:build.${task}`), undefined)
-    await assert.rejects(git(repo, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`), name)
-    assert.ok(result.report.includes(`- deleted ${name} (stranded)`), result.report)
-  }
-  assert.doesNotMatch(result.report, /deleted factory\/task-wave-stop-tests/)
+  for (const task of ['sub', 'mul']) assert.equal(deps.ledger.get(`step:build.${task}`), undefined)
   assert.equal(github.state.opened.length, 0)
 })
 
-test('develop: a review pass that stops at its budget is not recorded, and a resume with a higher budget runs it again', { timeout: 120_000 }, async (t) => {
-  const { repo } = developRepo()
-  const dir = runsDir(t)
-  const { channel, posted, notices } = memoryChannel({ 'budget.1': '/answer\nQ1: stop' })
-  const requests: ReviewRequest[] = []
-  // The pass spends $250 of the remaining budget of about $200, up to twice the run budget. The development gate then
-  // posts the notice and asks with the run totals.
-  const first = await runBudget(repo, dir, { runId: 'budget-review', budget: 100, channel, passes: [{ usd: 250, stopped: true }], requests })
-  assert.equal(first.status, 'stopped', first.report)
-  assert.match(first.report, /^The run stopped at the cost budget: spent \$25\d\.\d{2} of \$100\.00\. Reason: cost budget\./m)
-  assert.match(first.report, /^\| review\.1 \| review loop \| 0 \| 0 \| 0 \| 0 \| \$250\.00 \|$/m)
-  const asked = posted.filter((entry) => entry.batch.startsWith('budget.'))
-  assert.equal(asked.length, 1)
-  assert.match(asked[0]!.questions[0]!.question, /^The run spent about \$25\d\.\d{2} of its budget of \$100\.00\./)
-  assert.equal(notices.length, 1)
-  assert.match(notices[0] ?? '', /The most expensive steps: review\.1 \$250\.00, /)
-  // The review loop got what remains up to twice the run budget after the development agents.
-  const firstBudget = requests[0]!.budget!
-  assert.ok(firstBudget > 199 && firstBudget < 200, String(firstBudget))
-  assert.equal(fileLedger(join(dir, 'budget-review', 'state.json')).get('step:review.1'), undefined)
-
-  // The resumed run gets a higher budget. The same pass runs again, and its stopped attempt does not count two times.
-  const second = await runBudget(repo, dir, { runId: 'budget-review', budget: 1000, channel, passes: [{ usd: 260, stopped: false }], requests })
-  assert.equal(second.status, 'ready', second.report)
-  assert.equal(requests.length, 2)
-  assert.equal(requests[1]!.runId, requests[0]!.runId)
-  assert.ok(Math.abs(requests[1]!.budget! - firstBudget - 1800) < 1e-6, String(requests[1]!.budget))
-  assert.match(second.report, /^\| review\.1 \| review loop \| 0 \| 0 \| 0 \| 0 \| \$260\.00 \|$/m)
-  assert.match(second.report, /^Budget: \$1000\.00\. Spent: \$26\d\.\d{2}\.$/m)
-  assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 1)
-  assert.equal(notices.length, 1)
-})
-
-test('develop: a hotfix run raises the budget at twice the budget with a notice, runs a stopped pass again, and ends ready', { timeout: 120_000 }, async (t) => {
+test('develop: a review pass gets no budget, and its spend counts in the budget notices after it ends', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const { channel, posted, notices } = memoryChannel()
   const requests: ReviewRequest[] = []
-  const passes = [{ usd: 100, stopped: true }, { usd: 150, stopped: false }]
-  const result = await runBudget(repo, runsDir(t), { runId: 'budget-hotfix', budget: 0.01, channel, passes, requests, hotfix: true })
+  const result = await runBudget(repo, runsDir(t), { runId: 'budget-review', budget: 100, channel, passes: [{ usd: 250 }], requests })
   assert.equal(result.status, 'ready', result.report)
+  assert.equal(requests.length, 1)
+  assert.equal('budget' in requests[0]!, false)
+  assert.match(result.report, /^\| review\.1 \| review loop \| 0 \| 0 \| 0 \| 0 \| \$250\.00 \|$/m)
+  assert.match(result.report, /^Budget: \$100\.00\. Spent: \$25\d\.\d{2}\.$/m)
   assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 0)
-  // The development agents passed twice the first budget, and the stopped pass passed twice the raised budget.
-  assert.match(notices.find((text) => /takes every recommendation/.test(text)) ?? '', /^The run spent about \$0\.0\d{3} of its budget of \$0\.0100\. The run takes every recommendation, so the host raised the budget to \$0\.0\d{3}, and the run continues\./)
-  assert.match(notices.at(-1) ?? '', /^The run spent about \$10\d\.\d{2} of its budget of \$[\d.]+\. The run takes every recommendation, so the host raised the budget to \$20\d\.\d{2}, and the run continues\. The most expensive steps: review\.1 \$100\.00, /)
-  assert.equal(requests.length, 2)
-  assert.equal(requests[1]!.runId, requests[0]!.runId)
-  assert.ok(requests[1]!.budget! > 300, String(requests[1]!.budget))
-  assert.match(result.report, /^Budget: \$20\d\.\d{2}\. Spent: \$15\d\.\d{2}\.$/m)
+  // One notice at two times the budget, after the pass, also for the budget below it.
+  assert.equal(notices.length, 1)
+  assert.match(notices[0] ?? '', /^The run spent about \$25\d\.\d{2} of its budget of \$100\.00\. .* The next notice comes at \$400\.00\. The most expensive steps: review\.1 \$250\.00, /)
 })
 
 test('develop: a budget with a configured model without its own price and without the default price stops the run before any work', { timeout: 120_000 }, async (t) => {
@@ -1477,7 +1430,7 @@ test('develop: a budget with a configured model without its own price and withou
   assert.equal(requests.length, 0)
 })
 
-test('develop: $0.20 of development and $0.70 of review post the notice and pause at a $0.45 budget, then resume after a raise', { timeout: 120_000 }, async (t) => {
+test('develop: $0.20 of development and $0.70 of review at a $0.45 budget post one notice at two times the budget, after round-off', { timeout: 120_000 }, async (t) => {
   const { repo } = developRepo()
   const dir = runsDir(t)
   const runId = 'budget-round-off'
@@ -1491,37 +1444,15 @@ test('develop: $0.20 of development and $0.70 of review post the notice and paus
     created_at: 0,
     event: { source: 'agent', event: { request_id: 'prior', seq: 1, type: 'model.call.completed', payload: { usage: { input_tokens: 1 } } } },
   }])
-  const { channel, posted, replies, notices, events } = memoryChannel({ 'budget.1': null })
+  const { channel, posted, notices } = memoryChannel()
   const requests: ReviewRequest[] = []
-  const options = { runId, budget: 0.45, channel, requests, prices }
-  await assert.rejects(runBudget(repo, dir, { ...options, passes: [{ usd: 0.7, stopped: true }] }), PausedError)
-  const asked = posted.filter((entry) => entry.batch.startsWith('budget.'))
-  assert.equal(asked.length, 1)
-  const question = asked[0]
-  assert.ok(question)
-  assert.match(question.questions[0]?.question ?? '', /spent about \$0\.9000 of its budget of \$0\.4500\./)
-  assert.equal(question.questions[0]?.recommendation, 'Raise the budget to $1.80')
-  // The round-off of $0.20 + $0.70 passes both thresholds in one step: one notice, then one question.
-  assert.deepEqual(events, ['notice', `post ${question.batch}`])
-  assert.match(notices[0] ?? '', /The most expensive steps: review\.1 \$0\.7000, prior \$0\.2000, /)
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0]?.budget, 0.7)
-  assert.equal(fileLedger(path).get('step:review.1'), undefined)
-  assert.equal(fileLedger(path).get('result'), undefined)
-  // A pause is not the end of the run, so the development branch stays.
-  assert.equal(fileLedger(path).get('prune'), undefined)
-  await git(repo, 'show-ref', '--verify', '--quiet', 'refs/heads/factory/dev-add-sub-mul')
-
-  replies[question.batch] = '/answer\nQ1: 1.2'
-  const result = await runBudget(repo, dir, { ...options, passes: [{ usd: 0.7, stopped: false }] })
+  const result = await runBudget(repo, dir, { runId, budget: 0.45, channel, requests, prices, passes: [{ usd: 0.7 }] })
   assert.equal(result.status, 'ready', result.report)
-  assert.equal(requests.length, 2)
-  const resumed = requests[1]
-  assert.ok(resumed && resumed.budget !== undefined)
-  assert.ok(Math.abs(resumed.budget - 2.2) < 1e-12)
-  assert.match(result.report, /^Budget: \$1\.20\. Spent: \$0\.9000\.$/m)
-  assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 1)
+  assert.equal(posted.filter((entry) => entry.batch.startsWith('budget.')).length, 0)
+  // The round-off of $0.20 + $0.70 gets to two times the budget: one notice for both thresholds.
   assert.equal(notices.length, 1)
+  assert.match(notices[0] ?? '', /^The run spent about \$0\.9000 of its budget of \$0\.4500\. .* The next notice comes at \$1\.80\. The most expensive steps: review\.1 \$0\.7000, prior \$0\.2000, /)
+  assert.match(result.report, /^Budget: \$0\.4500\. Spent: \$0\.9000\.$/m)
 })
 
 test('Node branches: an origin error is not an absent branch', async (t) => {
