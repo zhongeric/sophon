@@ -121,8 +121,9 @@ npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: 
   fixes stay on `factory/<run>`. The run deletes it at its end after `--ship` or a closed PR.
 - **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a run of each CLI.
 - **Budget:** `--budget <usd>` sets a guideline for the spend of a run: a notice at the budget and at each doubling of
-  it (on Cloudflare, in the status comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million tokens of each model ID (`input`, `cached_input`,
-  `cache_write`, `output`). A budget counts only the model cost. A model without a price uses that of `claude-opus-5-5`.
+  it (on Cloudflare, in the status comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million
+  tokens of each model ID (`input`, `cached_input`, `cache_write`, `output`). A budget counts only the model cost. A
+  model without a price uses that of `claude-opus-5-5`.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
 - **Commits:** the host commits unsigned, unless a GitHub rule requires signed commits on a branch that the run pushes.
   Then signing must work without a prompt.
