@@ -321,6 +321,14 @@ ladder and to delivery (CD10).
   machine gets a shutdown timer for the same time. While a job of the lease runs, the host moves the end time later
   every 10 minutes. Thus a lease never stops a job of a live host, and a host that stops does not keep a machine.
 - The host releases a lease when its last job ends. A lease that runs longer than `expected_hours` gets one notice.
+- **vast.ai** is the first provider (CD11). It has no end time of its own, so:
+  - The label of the instance holds the end time, for example `af-lease <campaign> end=<epoch s>`. The host moves the
+    end time with a new label.
+  - A watchdog on the machine reads its own label each minute through the vast.ai API, with the instance key that
+    vast.ai gives the container, as `deploy/autohunt.sh` of the ECDSA.fail notebook does. After the end time, it
+    destroys the instance.
+  - At each start, the host destroys each instance of the campaign whose end time is past.
+  - Jobs run as a user that cannot read the instance key (CG14).
 - The machine of a lease runs only jobs. It pulls the manifest and the blobs of each job by hash, as in section 8.2 of
   the swarm spec. It gets no secret, and no network other than the blob pulls.
 - A lease writes its result to the archive: the outputs of its jobs, its seconds, its idle seconds and its USD.
@@ -442,6 +450,7 @@ Each measure of section 5.2 of the vision is a view of the log:
 | CD8 | Cloudflare first, or Node on a server first | Node first, on a server that does not sleep, because tries on Cloudflare wait for the exit of S2. The campaign object is a `UnitLogic`, so Cloudflare hosts it later with no change to the logic. |
 | CD9 | A lower tier passes on a bound, or on an estimate | On an estimate. Only the acceptance tier uses a bound with a correction. A strict bound at a tier with a low cost loses real gains. |
 | CD10 | A budget that stops work, or a budget as a guideline | A guideline, as D23 is for the other workflows. Finished good work has more value than a budget that the host obeys exactly. A budget or a deadline stops only the start of new steps. No budget stops a step that runs, the ladder of its candidate, or a delivery. At `try_budget`, the root of the try gets a message. The scheduler uses the real spend in C, and the report gives the spend against each guideline. |
+| CD11 | The first provider of leases: a cloud with its own end time, or vast.ai | vast.ai. It rents consumer GPUs for less than other clouds, bills by the second, and the ECDSA.fail notebook already rents there (\`deploy/cluster.sh\`). Its end time is in the label of the instance, and a watchdog on the machine enforces it (section 9). |
 
 ## 16. Gaps
 
@@ -460,6 +469,7 @@ Each measure of section 5.2 of the vision is a view of the log:
 | CG11 | The holdout with `--host-machine` | A command can read each file of the machine. The report says that the holdout lock does not bind commands then, as in RG1. |
 | CG12 | The feed on Cloudflare | It waits for RG11, as the sweep does. Until then, a campaign with a feed runs on Node. |
 | CG13 | The correction for many tries | Bonferroni over the tries against one reference. It accepts fewer real gains than other methods. Alpha-investing or a reusable holdout comes later. |
+| CG14 | The instance key of vast.ai on the machine of a lease | The key can change and destroy its own instance. Jobs run as a user that cannot read it. C2.1 checks what else the key can do. |
 
 ## 17. Build plan
 
@@ -482,7 +492,7 @@ Each step is a PR of its own. Node comes first.
 | C1.1 | The campaign object as a `UnitLogic` on `localHost`, the records of the archive, step objects, and `npm run campaign`. |
 | C1.2 | The ladder: the gates, the tiers, the evaluator layer, host seeds, the two runs of the acceptance tier, and the holdout queries. |
 | C1.3 | `import --branch`, and the report with the measurements that C1 can give. |
-| C2.1 | The lease record, the adapter of one machine provider, and the end time at the provider that the host moves later. |
+| C2.1 | The lease record, the vast.ai adapter, its end time in the instance label, and the watchdog on the machine. |
 | C2.2 | Jobs on a lease: the machine pulls jobs and blobs by hash. |
 | C2.3 | Delivery: `prepare`, `check`, the `/go`, `submit`, and the branch of each delivered candidate. |
 | C2.4 | The host on a server: the preflight of section 11, and a systemd unit. |
