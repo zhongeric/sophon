@@ -1,14 +1,12 @@
 # Spec: the swarm workflow
 
-Status: S1 is built on Node, and its exit runs are done (section 16.1). Interface versions (`interfaces`, section 4.6) are built on Node. S2.1 to S2.7 are built on Node, and S2.8 has its first three steps (section 16.2). Section 16 is the build plan.
+Status: S1 is built on Node, with its exit runs (section 16.1). Interface versions (`interfaces`, section 4.6) and S2.1 to
+S2.7 are built on Node. S2.8 has its first three steps (section 16.2).
 
-This spec defines how agent-factory does work of any size, up to millions of units in one run, when the work divides
-that far. Agents select how to do the work. Programs and many agents do it. Machines check it. The host starts the
-root, and each agent directs only its own children.
-
-The spec starts from first principles. When a part of the current system cannot operate at this scale, the spec
-replaces it (section 11). The design rules of `AGENTS.md`, the principles of the development workflow and D11 stay. In
-swarm runs, SD1 replaces RD1.
+The swarm workflow does work of any size, up to millions of units in one run, when the work divides that far. Agents
+select how to do the work, programs and agents do it, and machines check it. Section 11 replaces each part of the
+current system that cannot operate at this scale. The design rules of `AGENTS.md`, the principles of the development
+workflow and D11 stay.
 
 Terms:
 
@@ -23,23 +21,22 @@ Terms:
 - **A shard** is one part of the files of a program, for example 10 files. Each shard is one job.
 - **A sample** is a random part of the build units that passed, 2% by default and at least 1. A new reviewer reads it
   after a union.
-- **A unit object** holds one unit: its log, its agent session and the state of its children. On Cloudflare, it is a
-  Durable Object. On Node, it is an actor in the process.
+- **A unit object** holds the log, the agent session and the state of the children of one unit: a Durable Object on
+  Cloudflare, an actor in the process on Node.
 
 ## 1. The directive
 
 - The cost of each unit is the same in a run of 10 units and in a run of 10^6 units.
-- Fan-out and depth are settings. Only the work limits the size of a run. The run budget gives notices (D23).
+- Fan-out and depth are settings. Only the work limits the size of a run, because the run budget only gives notices (D23).
 - Most model calls go to decisions about the work. Code does the work that repeats.
 
 ## 2. First principles
 
 1. **No part holds all units.** Each object and each log holds one unit and the state of its direct children. Thus
    the cost of each unit stays the same when the run becomes larger.
-2. **Code before agents, agents before machines.** A model call costs the most, machine time costs less, and storage
-   costs the least. One agent writes a program, and machines apply it to many files. Agents plan, read, write and
-   review without a machine. A machine runs only the work of implementation or research: programs, oracles, tests,
-   setups and research commands.
+2. **Code before agents, agents before machines.** A model call costs the most, machine time less, and storage the
+   least. One agent writes a program, and machines apply it to many files. Agents plan, read, write and review without
+   a machine. A machine runs only programs, oracles, tests, setups and research commands.
 3. **Checks give trust, not reviews.** Nobody can read 10^6 diffs. Each unit has an oracle that it did not write.
    Reviewers read only the parts that affect many units: interfaces, oracles and programs. A sample covers the rest.
 4. **Units have only frozen interfaces in common.** Their scopes do not overlap, so the union of their overlays has no
@@ -60,14 +57,14 @@ Terms:
 
 | Part | Today | Limit | Swarm |
 | --- | --- | --- | --- |
-| Brain | One object for each issue or PR holds the ledger, the trees and all sessions | 128 MB of memory, one alarm call at a time | One object for each unit |
-| Direction | The host directs each step | Each report and each decision goes through the host | Hub and spoke: each agent directs only its own children |
-| Run state | `Ledger` keeps the last value of each key | No history. Key names are a compatibility contract | An append-only log in each object, with views |
-| Trees | Git trees in the SQL of the run object | 3,000 files. The freeze holds the tarball in memory | Blobs by hash in R2, with manifests and overlays |
-| Machines | One container for each run. The object pushes the files to it | One machine for each run | A pool. Machines pull blobs by hash. The pool keeps job results |
+| Brain | One object for each issue or PR holds the ledger, the trees and all sessions | 128 MB of memory, one alarm call at a time | One object for each unit (SD6) |
+| Direction | The host directs each step | Each report and each decision goes through the host | Hub and spoke (SD1) |
+| Run state | `Ledger` keeps the last value of each key | No history. Key names are a compatibility contract | A log with views (SD5) |
+| Trees | Git trees in the SQL of the run object | 3,000 files. The freeze holds the tarball in memory | Blobs, manifests and overlays (SD7) |
+| Machines | One container for each run. The object pushes the files to it | One machine for each run | A pool of jobs (SD8) |
 | Fan-out | 4 bugs reviewers, 4 patch agents, `--parallel` builders, 32 research units | Fixed in code | Fan-out to the power of the depth |
-| Review | The review loop on each change | The cost increases with the diff | Interfaces, oracles, programs and samples |
-| Turns | Each turn fits in one alarm call (D12) | Turn times, planned stops, killed jobs | A reset in a turn costs one replay |
+| Review | The review loop on each change | The cost increases with the diff | Interfaces, oracles, programs and samples (SD3) |
+| Turns | Each turn fits in one alarm call (D12) | Turn times, planned stops, killed jobs | A reset in a turn costs one replay (SD9) |
 
 ## 4. Units
 
@@ -111,8 +108,7 @@ config and the checks of the confirmed ask.
 
 ### 4.3 Direction
 
-Each plan or program agent, also the root agent, manages its own children with these tools. Each tool acts only on
-the children of the caller.
+Each plan or program agent, also the root agent, manages its own children with these tools:
 
 | Tool | Effect |
 | --- | --- |
@@ -127,17 +123,15 @@ the children of the caller.
 
 - **Wake-ups.** Between turns, a manager session waits and costs nothing. When reports of its children wait, the host
   starts one turn with all of them, at most one time in each 60 s.
-- **The host keeps these steps at all levels:** the job retries, the oracle gates, the union check, the sample and the
-  limits. A manager cannot change or skip them.
+- **The host keeps these steps at all levels,** and a manager cannot change or skip them: the job retries, the oracle
+  gates, the union check, the sample and the limits.
 - Before its first `start`, a plan writes in its scope. Its files at that start are its frozen files. After that
   start, it writes only its frozen files, in a draft (section 4.6). A new child also reads the changes of the siblings
   that reported `done`, for example to fix a union that failed.
 - A turn that ends with an error is a `failed` report to the manager of the unit. For the root, the run fails.
-- **nanocode subagents** work inside a unit, for example scouts that survey a scope, or helpers for a few files. They
-  share the workspace, the scope and the oracle of the unit, and they can send messages to each other. They cannot call
-  the direction tools or `report`, so they never reach another unit (SD14). The guidelines tell an agent when to use
-  them. A subagent takes a small part that needs no oracle of its own. A unit takes a part that needs its own scope or
-  oracle.
+- **nanocode subagents** work inside a unit (SD14), for example scouts that survey a scope, or helpers for a few files.
+  A subagent takes a small part that needs no oracle of its own. A unit takes a part that needs its own scope or
+  oracle. The guidelines tell an agent when to use them.
 
 ### 4.4 The union
 
@@ -161,10 +155,10 @@ The union is the gate of a `done` report.
 
 ### 4.6 Interface changes
 
-A child cannot write an interface, because interfaces are outside its scope. When it needs a change, it reports
-`blocked` with an interface request: the file, the change and the reason. The request goes up the tree, through each
-manager, to the plan unit that froze the file. That agent examines all its requests in one turn. It gives a new
-version with `interfaces`, or a reason to refuse each request.
+Interfaces are outside the scope of each child. A child that needs a change reports `blocked` with an interface
+request: the file, the change and the reason. The request goes up through each manager to the plan unit that froze the
+file. That agent examines all its requests in one turn, and gives a new version with `interfaces` or a reason to
+refuse each request.
 
 - **The draft.** After its first `start`, each write of a plan goes to its draft (`overlay:<id>/draft`), on its
   overlay. The host refuses each write outside its frozen files, also a new file in its scope. Only the plan reads its
@@ -181,7 +175,7 @@ After a new version:
   the failed output. Its manager gets it at its next turn. `wait_reports` accepts a manager with such reports.
 - Each child that runs reads the new version in its oracle runs, and in its workspace at its next turn.
 
-**No loop.** The run fails when the root reports `blocked` with questions 3 times in a row, and nothing changes between
+**No loop.** The run fails when the root reports `blocked` with questions 3 times in a row, with no change between
 these reports. A change is an accepted `start`, `message`, `replace`, `cancel`, `answer` or `interfaces` of the
 root, or a new report of a unit. The report of the run gives the reason. The record of the root keeps the count, so a
 resumed run keeps it.
@@ -213,10 +207,9 @@ The host checks each rule. No rule is a prompt.
   versions, spend and messages.
 - Views are caches of the log: the table of children, the queue of children that are ready, the spend of the subtree
   and the summary. The host makes a lost or wrong view again from the log.
-- **Reports go to the manager, and summaries go up.** A unit sends its results, failures and questions only to its
-  manager. It also sends a summary up the tree, at most one time in each 10 s. A summary has the counts by state, the
-  spend and the open `user` questions. The status comment, the inbox (D21), the report and the terminal of a host
-  (D24) show the root summary. Thus the host gets counts from the deep levels, not reports.
+- **Reports go to the manager (principle 7), and summaries go up.** A unit sends a summary up the tree, at most one time
+  in each 10 s: the counts by state, the spend and the open `user` questions. The status comment, the inbox (D21), the report and the terminal of a host (D24) show the
+  root summary. Thus the host gets counts from the deep levels, not reports.
 - **Messages** between objects are events too. The sender adds a message with a sequence number to its log, and sends
   it again until the receiver accepts it. The receiver records each pair of sender and sequence one time. Thus each
   message has one effect.
@@ -243,14 +236,14 @@ type Job = { tree: string; command: string; image: string; env: string[]; timeou
 type JobResult = { exit_code: number | null; output: string; outputs: string | null; ended_at: number } // outputs: a manifest ID
 ```
 
-- **The key of a job is the SHA-256 of the job.** The same key gives the same result, so the pool keeps each result.
-  A result from the pool costs nothing. On Node, the key also includes the setup command, which is not a job there
+- **The key of a job is the SHA-256 of the job.** The same key gives the same result, so the pool keeps each result,
+  and a result from the pool costs nothing. On Node, the key also includes the setup command, which is not a job there
   (section 8.2).
 - A failed key runs again one time in a run, before a repair (D14). A pass after a failure marks the command as flaky
   in the report.
-- **A job runs to its end when its caller stops.** A tool call that waits for a job can stop in a reset. The model
-  then gets an unknown outcome from nanocode. When it calls again with the same inputs, the call finds the job by its
-  key. Thus a reset in a turn costs one replay, and swarm units need no turn times, planned stops or killed jobs (D12).
+- **A job runs to its end when its caller stops.** A reset can stop a tool call that waits for a job, and the model
+  then gets an unknown outcome from nanocode. A new call with the same inputs finds the job by its key. Thus a reset in
+  a turn costs one replay, and swarm units need no turn times, planned stops or killed jobs (D12).
 
 ### 8.2 The pool
 
@@ -260,15 +253,15 @@ type JobResult = { exit_code: number | null; output: string; outputs: string | n
   for example of `node_modules`. Thus the pool runs each setup one time, and the machines get its archive.
 - The queue gives a job to a free machine that has its base, when there is one.
 - The pool size is a setting. When the capacity refuses a start, the job waits, as in the scan pool today.
-- **On Node, the pool is Docker containers** of `containers/build`. No command runs on the machine of the host.
-  Today, test code can read `.secrets/`, the ledger and the journals of a run. In the pool, it cannot.
+- **On Node, the pool is Docker containers** of `containers/build`. No command runs on the machine of the host, so
+  test code cannot read `.secrets/`, the ledger or the journals of a run.
 
 ### 8.3 nanocode hands
 
-When its work needs real commands, a plan or program agent can get a machine of the pool for one turn. Examples
-are a build or a profiler. The machine attaches to the session of the agent as a nanocode hand, with the tree of the
-unit. At the end of the turn, the pool removes the tree from the machine. Build agents get no hand. Their only
-commands are the oracle and the tests, as jobs.
+A plan or program agent whose work needs real commands, for example a build or a profiler, can get a machine of the
+pool for one turn. The machine attaches to the session of the agent as a nanocode hand, with the tree of the unit. At
+the end of the turn, the pool removes the tree from the machine. Build agents get no hand. Their only commands are the
+oracle and the tests, as jobs.
 
 ## 9. Agents and review
 
@@ -276,7 +269,7 @@ commands are the oracle and the tests, as jobs.
 
 - The allowed list of agent-factory, for all workflows, is Opus 5.5, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2. The
   host refuses each other model. Opus 5.6 joins the list when the pinned nanocode-ts build lists it (SG14).
-- Each unit names its model. The default is Opus 5.5 for each kind.
+- Each unit names its model. The default is Opus 5.5 for each kind (SG4).
 - The build units of one parent get the same start of the prompt: the role, the interfaces and the oracle. Thus the
   prompt cache of the provider serves it.
 
@@ -294,7 +287,7 @@ commands are the oracle and the tests, as jobs.
 
 ### 10.1 Questions
 
-- D11 stays. A unit asks only in a `blocked` result, with questions, each with a rule and a recommendation.
+- A unit asks only in a `blocked` result, with questions, each with a rule and a recommendation (D11).
 - A `run` question goes to the manager of the unit. For the root, the host takes the recommendation.
 - A `user` question goes up through each manager to the host. The host removes duplicates, that is, questions with the
   same rule and text. Thus the user answers each question one time, and the answer goes to each unit that asked it.
@@ -302,8 +295,8 @@ commands are the oracle and the tests, as jobs.
 ### 10.2 Budget
 
 - Each unit meters the cost of its model tokens (`MODEL_PRICES`). Each summary gives the spend of its subtree.
-- The run budget of G6 is a guideline (D23): a notice at the budget and at each doubling of it. Units and subtrees
-  have no budget of their own, so a retry never stops at a limit of a unit (SG15).
+- The run budget of G6 only gives notices (D23). Units and subtrees have no budget of their own, so a retry never stops
+  at a limit of a unit (SG15).
 
 ### 10.3 Delivery
 
@@ -334,8 +327,8 @@ commands are the oracle and the tests, as jobs.
 | `Ledger` keeps the last value | A log with views, with the same interface | S0, all workflows |
 | One box for each run, with files pushed to it | The pool, with blobs pulled and results kept | S0, all workflows. Node first |
 | The allowed list: Fable 5.2, Opus 5.5 and Sol 6.1 | The list of section 9.1 | S0, all workflows |
-| The host directs each step | Hub and spoke: each agent directs only its own children | S1 for swarm runs |
-| Git trees in the run object | Blobs, manifests and overlays. Git only at delivery | S1 for swarm runs, S4 for all |
+| The host directs each step | Hub and spoke (SD1) | S1 for swarm runs |
+| Git trees in the run object | Blobs, manifests and overlays (SD7) | S1 for swarm runs, S4 for all |
 | D12 turn times and killed jobs | Jobs that run to their end | S2 for swarm runs, S4 for all |
 | The fixed stages of the development workflow | A root plan unit of depth 1 | S4 |
 | The units of research stages 6 and 7 | Program units on the pool | S4 |
@@ -348,11 +341,11 @@ Ask: replace `log.info(msg, meta)` with `logger.info({ msg, ...meta })` at 12,00
 
 1. The root plan makes one program unit for each of 40 packages, with no interfaces. The oracle of each is the
    typecheck and the targeted tests of its package. The root agent manages these 40 units.
-2. Each program writes a codemod. The pool runs it on its package, with one file in each shard. Then the pool runs
-   the oracle one time (mode `unit`).
+2. Each program writes a codemod. The pool runs it on its package, with one file in each shard, then runs the oracle
+   one time (mode `unit`).
 3. 150 shards fail in all. Each program agent gets its failed shards in one report.
-4. Each program agent starts a build unit for each of its failed shards, with the output of the codemod as its start.
-   It manages these build units. Neither the root agent nor the host sees their reports.
+4. Each program agent starts and manages a build unit for each failed shard, with the output of the codemod as its
+   start. Neither the root agent nor the host sees their reports.
 5. Each program unit reports `done` after its union. Then the root agent reports `done`, and its union runs `ci`.
 
 Sessions: 1 plan, 40 programs and about 150 build units, for 3,000 files.
@@ -364,9 +357,9 @@ Ask: port `src/parser/` (60 modules) to Rust, with the old parser as the oracle.
 1. The root plan writes the interfaces: the layout of the crate and the FFI signatures. It also writes the oracle
    files: for each module, a differential test that compares the old and the new output on a corpus.
 2. The strict review loop reads the interfaces and the tests.
-3. The root plan makes 6 plan units, one for each group of 10 modules. The root agent manages these 6 units.
-4. Each of the 6 agents starts a build unit for each module of its group, and manages them. Each test `fails` on
-   the base, because the module does not exist.
+3. The root plan makes and manages 6 plan units, one for each group of 10 modules.
+4. Each of the 6 agents starts and manages a build unit for each module of its group. Each test `fails` on the base,
+   because the module does not exist.
 5. Each build unit can read the interfaces and its test, but cannot write them. It passes its test.
 6. Each group reports `done` after its union. The union of the root runs all differential tests and the benchmarks of
    the root oracle.
@@ -394,20 +387,20 @@ The directive is true only when the numbers show it. Each report gives these:
 
 | # | Conflict | Decision |
 | --- | --- | --- |
-| SD1 | The host directs each unit, or agents direct the units below them | Hub and spoke. The host starts the root. Each agent directs only its own children, with tools that the host checks. Peers never direct or send messages to each other, and build units direct nobody. Reports go only to the manager. In swarm runs, SD1 replaces RD1. |
+| SD1 | The host directs each unit, or agents direct the units below them | Hub and spoke (principle 7). Each agent directs only its own children, with tools that the host checks. Reports go only to the manager. In swarm runs, SD1 replaces RD1. |
 | SD2 | One agent for each unit, or code first | Code first. A program unit does the work that a script can do, and agents do the residue. |
 | SD3 | A review of each unit, or a check of each unit | An oracle that the unit did not write checks each unit. Reviews go to the interfaces, the oracles, the programs and the strict paths. Samples cover the other build units. |
 | SD4 | Siblings work together, or have only frozen interfaces in common | Frozen interfaces and separate scopes. A change goes up to the agent that froze the interface, as a new version. |
 | SD5 | Run state as the last value of each key, or as a log | A log with views. The `Ledger` interface stays, as a view. |
 | SD6 | One object for each run, or one for each unit | One for each unit. Each plan unit manages its children and makes their union. |
 | SD7 | Git trees in the run object, or blobs by hash | Blobs, manifests and overlays. Git only at delivery. |
-| SD8 | One box for each run, nanocode hands for all agents, or a pool of jobs | A pool of jobs, with each key from its inputs. A machine runs only the work of implementation or research. A plan or program agent can get a machine as a nanocode hand for one turn, when its work needs real commands. |
+| SD8 | One box for each run, nanocode hands for all agents, or a pool of jobs | A pool of jobs, with each key from its inputs. A machine runs only the work of implementation or research. A plan or program agent can get a machine as a nanocode hand for one turn (section 8.3). |
 | SD9 | Each turn fits in one alarm call (D12), or a reset in a turn is normal | Normal. A job runs to its end when its caller stops, so the next call finds it. D12 stays for the current workflows until S4. |
-| SD10 | Cheap models for build units, or one list of frontier models | One allowed list for all workflows: Opus 5.5, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, and Opus 5.6 when nanocode-ts lists it. Each unit names its model. |
+| SD10 | Cheap models for build units, or one list of frontier models | One allowed list for all workflows (section 9.1). Each unit names its model. |
 | SD11 | One PR for each run, or one for each subtree of a child of the root | The root interfaces first, then one PR for each subtree of a child of the root. Only the user or the `merge` permission merges. |
-| SD12 | A budget for each subtree, or one for the run | One for the run (G6). Units and subtrees meter their spend, but have no limit. A later policy layer can add limits and smart retries (SG15). |
+| SD12 | A budget for each subtree, or one for the run | One for the run (G6). Units and subtrees meter their spend, but have no limit (SG15). |
 | SD13 | Each unit asks the user, or the tree answers first | The manager answers `run` questions. For the root, the host takes the recommendation (D11). The host removes duplicate `user` questions. |
-| SD14 | nanocode subagents in swarm agents, or none | Inside a unit only. Subagents share the workspace, the scope and the oracle of their unit, and can send messages to each other. Each unit has its own session, so their messages stay in the unit. They cannot call the direction tools or `report`, so hub and spoke holds between units. |
+| SD14 | nanocode subagents in swarm agents, or none | Inside a unit only. Subagents share the workspace, the scope and the oracle of their unit. They can send messages to each other, and these messages stay in the unit, because each unit has its own session. They cannot call the direction tools or `report`, so hub and spoke holds between units. |
 
 ## 15. Gaps
 
@@ -426,8 +419,8 @@ The directive is true only when the numbers show it. Each report gives these:
 | SG11 | The job queue on Cloudflare | A queue in pool objects, divided by job key, until a measurement shows that Cloudflare Queues are necessary. |
 | SG12 | A store for 10^6 logs on Node | SQLite for S1 and S2. Postgres when a scripted run of 10^6 units needs it. |
 | SG13 | Open-weight models, for example Qwen and Kimi, for very simple tasks | Not in the allowed list. The user adds them later. |
-| SG14 | Models that nanocode-ts does not list | S0 moved the pin to a build with Astra 6.2 and Sol 6.2. That build does not list Opus 5.6, and each turn on it fails, so Opus 5.6 stays off the allowed list until a build lists it. |
-| SG15 | Limits on spend and retries for each unit or subtree | None in the core. The run budget of G6 gives notices and stops nothing (D23). A later policy layer can add limits and smart retries. |
+| SG14 | Models that nanocode-ts does not list | The pinned build lists Astra 6.2 and Sol 6.2, but not Opus 5.6, and each turn on Opus 5.6 fails. Opus 5.6 stays off the allowed list until a build lists it. |
+| SG15 | Limits on spend and retries for each unit or subtree | None in the core (section 10.2). A later policy layer can add limits and smart retries. |
 
 ## 16. Build plan
 
@@ -456,7 +449,7 @@ The runs of the exit, each with the measurements of section 13 in its PR:
 
 | Exit item | Run | Result |
 | --- | --- | --- |
-| A program with residue | #177 | The script did 19 of 44 files. A build unit did the other 25. The program then put the changes of the unit into its script, because a failure without a path blocked its union (fixed in #176). |
+| A program with residue | #177 | The script did 19 of 44 files, and a build unit did the other 25. A failure without a path blocked the union (fixed in #176), so the program put the changes of the unit into its script. |
 | A build fan-out | #172 | Three build units at the same time. The root gave one of them an oracle that needed the work of another, and replaced it when that work was done. |
 | Plans with and without scouts | #185, #186 | One ask, two runs: the same counts of units, turns and refused reports, and the same cost. One run of each shows no difference. #185 merged, because its code reads the usage of one agent at the end of a turn, not of all agents. |
 
@@ -474,4 +467,4 @@ S2 runs on Node first.
 | S2.6 | The usage of each agent under its own key. Today one key holds the usage of all agents, so each model call writes the usage of the whole run. |
 | S2.7 | Jobs that run to their end when the process of the host stops. |
 | S2.8 | One Durable Object for each unit on Cloudflare. Step 1 (built): the Durable Object of one unit object, with its message log, and a tree of 1,000 objects under wrangler dev. Step 2 (built): a Durable Object hosts any `UnitLogic`: its ledger, its messages, and `wakeAt` as its alarm. A tree of 1,000 objects with faults under wrangler dev. Step 3 (built): the swarm engine of S2.5 on this host, with scripted turns (src/cloudflare/swarm-objects.ts). Each object builds its services from the input of the run as a blob ID and its own ledger. Under wrangler dev with faults, at 100 and 991 units, each unit gets 4.02 and 3.86 requests, 30.40 and 30.56 rows, and 2.08 and 1.94 alarms. |
-| S2.9 | The runs of the exit. Part 1 (built): `scripts/scale.ts` runs a scripted tree of depth 3 on the SQLite ledger. The view of the ledger now goes to its file at most one time in each second, not at each put. Each put wrote the whole state, so a run of 1,000 units took 10 times longer. At 2,955, 10,187 and 99,499 units, each unit takes 2.64, 2.87 and 2.17 ms, 34.9, 35.0 and 34.6 ledger rows, 14.3, 14.2 and 14.0 KB of ledger, and 2.00, 2.05 and 2.04 messages. The peak heap is 17.2, 19.6 and 85.1 MB, that is, 0.9 KB for each unit at 99,499 units. A run of 1,000,101 units on the machine of the host, not in a test job, ended ready with 34.3 ledger rows, 14.1 KB of ledger and 2.02 messages for each unit, and a peak heap of 624 MB (0.64 KB for each unit). Its time is not a measure, because the machine slept during the run. |
+| S2.9 | The runs of the exit. Part 1 (built): `scripts/scale.ts` runs a scripted tree of depth 3 on the SQLite ledger. The view of the ledger goes to its file at most one time in each second, not at each put, because each put wrote the whole state and made a run of 1,000 units 10 times slower. At 2,955, 10,187 and 99,499 units, each unit takes 2.64, 2.87 and 2.17 ms, 34.9, 35.0 and 34.6 ledger rows, 14.3, 14.2 and 14.0 KB of ledger, and 2.00, 2.05 and 2.04 messages. The peak heap is 17.2, 19.6 and 85.1 MB, that is, 0.9 KB for each unit at 99,499 units. A run of 1,000,101 units on the machine of the host, not in a test job, ended ready with 34.3 ledger rows, 14.1 KB of ledger and 2.02 messages for each unit, and a peak heap of 624 MB (0.64 KB for each unit). Its time is not a measure, because the machine slept during the run. |
