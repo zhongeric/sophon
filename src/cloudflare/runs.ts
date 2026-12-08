@@ -58,6 +58,8 @@ export type Env = {
   MACHINE_PRICES?: string
   CI_TIMEOUT_MINUTES?: string
   PAUSE_POLL_SECONDS?: string
+  /** The wait in seconds before the next attempt after a failed attempt. Default: 60. Tests set it lower. */
+  RETRY_SECONDS?: string
   /** The wall time in seconds that one alarm call plans for. A turn starts only when it fits, and its commands end by then. Default: 780. */
   ALARM_BUDGET_SECONDS?: string
   /** Endpoint overrides, for gateways and for local tests. */
@@ -332,12 +334,13 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
       // A paused run that polls keeps its view, so that the poll edits nothing.
       await status.update(row.state === 'paused' ? { cause: row.note, state: 'paused' } : { state: 'running' })
       const result = await this.execute(row.run, request, ledger, access.gh, posts, call)
-      this.setState(row.run, result.passed ? 'passed' : 'failed', '')
       await this.killJobs(row.run, ledger, call)
       const state = result.passed ? 'passed' : 'failed'
       if (result.needsUser) {
         await status.update({ state, link: await postSummary(ledger, posts, result.summary) })
       } else await status.update({ details: result.summary, state })
+      // The run ends after its status comment, so that a reset before the edit runs the end again from the ledger.
+      this.setState(row.run, state, '')
     } catch (error) {
       if (error instanceof PreflightFailed) {
         // A failed prerequisite does not fix itself, so the run waits for the admin resume without a D13 restart (D17).
@@ -346,7 +349,7 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
         // Before the first post, the status comment carries the failed checks.
         await (shown.status ?? (error.gh ? track(error.gh) : undefined))?.error(error.message, text)
       } else {
-        const outcome = afterError(ledger, error, { now: clock.now(), pauseSeconds: this.env.PAUSE_POLL_SECONDS })
+        const outcome = afterError(ledger, error, { now: clock.now(), pauseSeconds: this.env.PAUSE_POLL_SECONDS, retrySeconds: this.env.RETRY_SECONDS })
         if (error instanceof PlannedStop) console.log(`[${row.run}] planned stop after ${Math.round((clock.now() - startedAt) / 1_000)} s of wall time`)
         if (outcome.attempts !== null) console.error(`[${row.run}] attempt ${outcome.attempts} failed`, error)
         this.setState(row.run, outcome.state, outcome.note)

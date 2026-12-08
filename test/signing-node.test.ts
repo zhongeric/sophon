@@ -10,6 +10,12 @@ import { gitBranches, gitRepo, worktreePath, type GitCommits } from '../src/node
 import { githubRepository, nodeSigning } from '../src/node/signing.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
+// Git reads only the config of the test repositories. With gpg.format ssh in the global config, git signs with
+// ssh-keygen and user.signingkey instead of gpg.program, and ssh-keygen waits for the passphrase of the key. The host
+// gives process.env to git, and each test file runs in a process of its own.
+process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+process.env.GIT_CONFIG_SYSTEM = '/dev/null'
+
 /** A repository that signs each commit, with a gpg.program that always fails: there is no usable key. */
 function signingRepo(t: TempOwner): string {
   const repo = tempDir(t, 'factory-signing-')

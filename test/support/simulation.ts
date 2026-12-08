@@ -782,6 +782,9 @@ function template(kind: RunKind): string {
     git(repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message)
   }
   git(repo, 'init', '-q', '-b', 'main')
+  // A commit starts `git maintenance run --auto --detach`. It keeps .git/objects/maintenance.lock after the commit
+  // ends, and cpSync fails with ENOENT when the lock goes during the copy. The copies of the seeds keep this config.
+  git(repo, 'config', 'maintenance.auto', 'false')
   write('src/math.ts', 'export function add(a: number, b: number): number {\n  return a + b\n}\n')
   write('test/add.test.ts', "import assert from 'node:assert/strict'\nimport { test } from 'node:test'\nimport { add } from '../src/math.ts'\n\ntest('add', () => assert.equal(add(2, 3), 5))\n")
   write('.agent-factory.json', JSON.stringify(config))

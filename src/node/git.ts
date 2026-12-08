@@ -16,9 +16,27 @@ const maxOutputBytes = 512 * 1024 * 1024
 /** The host's git never runs repository hooks or an fsmonitor, so files in the tree cannot run code through it. */
 const hardened = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.quotePath=false']
 
+/**
+ * The `git worktree` commands of each repository, one at a time. Parallel builders add their worktrees at the same
+ * time, and a `worktree add` that reads the half-written metadata of another fails with "failed to read
+ * .git/worktrees/<name>/commondir".
+ */
+const worktreeQueues = new Map<string, Promise<void>>()
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await exec('git', [...hardened, ...args], { cwd, env: withoutHostSecrets(process.env), maxBuffer: maxOutputBytes })
-  return stdout
+  const run = async () => (await exec('git', [...hardened, ...args], { cwd, env: withoutHostSecrets(process.env), maxBuffer: maxOutputBytes })).stdout
+  if (args[0] !== 'worktree') return run()
+  const key = resolve(cwd)
+  const result = (worktreeQueues.get(key) ?? Promise.resolve()).then(run)
+  const settled: Promise<void> = result.then(
+    () => undefined,
+    () => undefined,
+  )
+  worktreeQueues.set(key, settled)
+  void settled.then(() => {
+    if (worktreeQueues.get(key) === settled) worktreeQueues.delete(key)
+  })
+  return result
 }
 
 /** The hardened git for a command that can wait for the user, such as a signature: no terminal prompt, and a stop after `timeout` ms. */
@@ -279,7 +297,13 @@ export function gitBranches(repo: string, dir: string, commits: GitCommits = { u
       return branch.head()
     },
     async deleteRemote(name) {
-      if (await remoteBranchExists(repo, name)) await git(repo, 'push', 'origin', '--delete', `refs/heads/${name}`)
+      if (!(await remoteBranchExists(repo, name))) return
+      try {
+        await git(repo, 'push', 'origin', '--delete', `refs/heads/${name}`)
+      } catch (error) {
+        // GitHub can delete the branch of a merged PR at the same time, and then refuses the push with "cannot lock ref".
+        if (await remoteBranchExists(repo, name)) throw error
+      }
     },
     deleteLocal: (name) => deleteLocalBranch(repo, name),
     release: () => removeWorktrees(repo, (path) => isUnder(path, dir)),

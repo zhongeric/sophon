@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { MemoryFileSystem, type FileSystem } from 'nanocode-ts/bash'
@@ -131,6 +131,20 @@ test('Node branches: deleteLocal removes the worktree and the branch, also outsi
   rmSync(worktreePath(dir, 'factory/task-b'), { recursive: true, force: true })
   await branches.deleteLocal('factory/task-b')
   assert.equal(await hasBranch(repo, 'factory/task-b'), false)
+})
+
+test('Node git: the worktree commands of one repository run one at a time, so that parallel builders do not read half-written worktree metadata', async (t) => {
+  // A git that logs the start and the end of each worktree command, with a pause between them.
+  const bin = tempDir(t, 'factory-fake-git-')
+  const log = join(bin, 'log')
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho start >> '${log}'\nsleep 0.2\necho end >> '${log}'\n`)
+  chmodSync(join(bin, 'git'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  t.after(() => void (process.env.PATH = path))
+  const repo = tempDir(t, 'factory-repo-')
+  await Promise.all([git(repo, 'worktree', 'add', 'a'), git(repo, 'worktree', 'add', 'b'), git(repo, 'worktree', 'prune')])
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['start', 'end', 'start', 'end', 'start', 'end'])
 })
 
 test('Node branches: deleteLocal of an absent branch is not an error', async (t) => {

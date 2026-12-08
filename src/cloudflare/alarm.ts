@@ -9,7 +9,7 @@ import { resetJobStarts } from './jobs.ts'
 const maxAttempts = 3
 /** Restarts of a run whose isolate died with no finished step in between, before the run stops. */
 export const maxRestarts = 5
-const retryMs = 60_000
+const defaultRetrySeconds = 60
 const defaultPauseSeconds = 60
 /** Restarts of a run after an error, before the run waits for the administrator (D13). */
 export const maxErrorRestarts = 3
@@ -67,7 +67,7 @@ export function countRestart(ledger: Ledger): void {
  */
 export type Outcome = { state: 'queued' | 'paused' | 'error'; note: string; next: number | null; attempts: number | null; restart: number | null }
 
-export function afterError(ledger: Ledger, error: unknown, options: { now: number; pauseSeconds: string | undefined }): Outcome {
+export function afterError(ledger: Ledger, error: unknown, options: { now: number; pauseSeconds: string | undefined; retrySeconds?: string | undefined }): Outcome {
   const message = errorMessage(error)
   if (error instanceof PlannedStop) {
     // A planned stop is not a failure: attempts and restarts stay, and the next call starts at once.
@@ -82,7 +82,7 @@ export function afterError(ledger: Ledger, error: unknown, options: { now: numbe
   ledger.put('attempts', attempts)
   // A refused credential or permission, or a stop rule of the workflow, does not fix itself: stop at once.
   if ((error instanceof StopError && !error.transient) || refusedCredential(error)) return { state: 'error', note: message, next: null, attempts, restart: null }
-  if (!(error instanceof StopError) && attempts < maxAttempts) return { state: 'queued', note: `attempt ${attempts} failed: ${message}`, next: options.now + retryMs, attempts, restart: null }
+  if (!(error instanceof StopError) && attempts < maxAttempts) return { state: 'queued', note: `attempt ${attempts} failed: ${message}`, next: options.now + Number(options.retrySeconds ?? defaultRetrySeconds) * 1_000, attempts, restart: null }
   // Other errors can pass by themselves, so the run starts again later, as after an admin resume (D13).
   const restart = (ledger.get<number>(errorRestartsKey) ?? 0) + 1
   if (restart > maxErrorRestarts) return { state: 'error', note: `${message}. The run stopped again after ${maxErrorRestarts} restarts`, next: null, attempts, restart: null }
