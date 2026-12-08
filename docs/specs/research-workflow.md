@@ -193,7 +193,7 @@ reads it from the base branch, so a run cannot change its own rails.
   egress requests in each second (default 5). `fetch_parallel` is the size of the fetch pool (default 16).
 - Only a sweep `fetch` gets `AGENT_FACTORY_EGRESS`. A request to `$AGENT_FACTORY_EGRESS/<host>/<path>?<query>` goes to
   `https://<host>/<path>?<query>` through the host egress.
-- `timeouts`: the timeout in ms of each domain command. A missing key takes `timeout_ms`, else 30 minutes. The time
+- `timeouts`: the timeout in ms of each domain command. A missing key takes `timeout_ms`, or 30 minutes. The time
   limit of a unit is the smallest of 3 times its `expected_seconds`, `timeouts.unit` when set, and the 60-minute box
   limit. `timeout_ms` and the 30-minute default do not apply to a unit.
 - `feeds`: the sources of scout (section 3).

@@ -44,7 +44,7 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 ## Rules the host enforces
 
 - Reviewers are new, read-only sessions. `submit_findings` refuses a finding whose quote is not at its file and line.
-- The patch log applies or skips each finding, with a reason. A skipped critical or high finding fails the run.
+- The patch log lists each finding as applied or skipped, with a reason. A skipped critical or high finding fails the run.
 - A run asks you only when a choice changes the scope, the access of agents, spend, a public action or a recorded
   decision (D11). For all other questions, it takes the recommendation and lists it in the report.
 - Agents work in an in-process shell, with no network, a hidden `.git`, and no writes through a symlink. They cannot
@@ -127,7 +127,7 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
 
 You need Workers Paid, Containers for development, research and review runs whose config has tests, and Docker on the
 deploy machine. With `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` (PKCS#8: `openssl pkcs8 -topk8 -nocrypt`), the
-Worker calls GitHub as that GitHub App. Else it uses `GITHUB_TOKEN`, a fine-grained token with read and write access to
+Worker calls GitHub as that GitHub App. If not, it uses `GITHUB_TOKEN`, a fine-grained token with read and write access to
 Contents, Pull requests, Issues and Actions, and read access to Commit statuses. Each target repository needs CI on
 pull requests and on pushes to `factory/**`. The Worker refuses fork PRs, because that CI runs fork code with the
 repository secrets.

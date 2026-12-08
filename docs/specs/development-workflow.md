@@ -100,7 +100,7 @@ separate deploy workflow (section 10).
 
 - **Who:** the host, with profile rules. No model scores the change (D1).
 - **Rails:** the light loop applies when every matched profile allows it and the diff matches the light rule of the
-  profile, for example "docs or tests only, no behavior change". Else the full loop applies.
+  profile, for example "docs or tests only, no behavior change". If not, the full loop applies.
 
   The full loop is strict or standard (D20). `--full` and these paths select the strict loop, also without
   `foundry.toml`:
