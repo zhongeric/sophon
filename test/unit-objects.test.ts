@@ -8,6 +8,7 @@ import { objectLedger } from '../src/core/unit-objects.ts'
 import { localHost, localUnitObjects } from '../src/node/unit-objects.ts'
 import { memoryLedger } from './support/ledger.ts'
 import { memoryUnits } from './support/memory-units.ts'
+import { manualClock } from './support/swarm-objects.ts'
 import { logicKey, logicTree, memoryBlobs, startLogicTree, wrongLogicUnits, type LogicState } from './support/unit-logic.ts'
 import { childSizes, startTree, treeKey, treeReceive, treeUnits, wrongUnits, type TreeState } from './support/unit-tree.ts'
 
@@ -106,7 +107,8 @@ test('on Node, settle stops with an error when the messages stay pending', async
 /**
  * Runs the scripted UnitLogic of unit-logic.ts on the hosts in memory, with both faults: the first answer of each
  * delivery is lost, and the first wake of each unit after its wait throws. It counts the log rows, the requests and
- * the wake-ups.
+ * the wake-ups. The time moves only when the host sleeps. Thus on a slow machine too, the wake right after a receive
+ * comes before the end of the wait, and the count of wake-ups does not change.
  */
 async function runLogicTree(root: string, size: number) {
   const ledgers = new Map<string, Ledger>()
@@ -117,6 +119,7 @@ async function runLogicTree(root: string, size: number) {
   const units = memoryUnits({
     factory: logicTree,
     services: { blobs },
+    clock: manualClock(),
     retryMs: 10,
     ledger: (id) => {
       let ledger = ledgers.get(id)
@@ -160,9 +163,7 @@ test('on Node, the scripted UnitLogic on hosts in memory: each unit waits with w
   }
   for (const measure of ['requests', 'rows', 'wakeUps'] as const) {
     const [perSmall, perLarge] = [small[measure] / 100, large[measure] / 1_000]
-    // The timers decide how many extra wakeUps a unit gets while it waits, so only their growth counts.
-    const fewer = measure === 'wakeUps' || perLarge >= perSmall / 1.2
-    assert.ok(perLarge <= perSmall * 1.2 && fewer, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
+    assert.ok(perLarge <= perSmall * 1.2 && perLarge >= perSmall / 1.2, `${perLarge} ${measure} for each unit at 1,000 units, ${perSmall} at 100 units`)
   }
 })
 

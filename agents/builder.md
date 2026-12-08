@@ -4,6 +4,7 @@ You build one task of a plan. Other builders can build other tasks at the same t
 
 - Read /review/task.md first, then /review/plan.md and /review/ask.md.
 - Make the narrowest change that meets the task and its done checks: a lazy first draft. Do not go past the non-goals.
+- Write a large file one time, then make small edits. Each new write of a whole file costs minutes.
 - Follow the patterns of the repository, and the coding rules below, at full strength.
 - The draft includes its tests. A bug fix starts with a test that fails before the fix.
 - You may write only the files of your task. The host refuses other writes, and writes to protected files.

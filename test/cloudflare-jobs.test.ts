@@ -58,6 +58,8 @@ before(async () => {
     OPENAI_API_KEY: 'openai-key',
     OPENAI_URL: `${mock.url}/v1`,
     PAUSE_POLL_SECONDS: '1',
+    // The waits between the attempts after a lost job, so that the retry test does not wait 60 s for each.
+    RETRY_SECONDS: '1',
   }
   try {
     worker = await startWorker(vars)

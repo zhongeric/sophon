@@ -24,6 +24,8 @@ import { resumeOptions, titleOf } from './terminal.ts'
 
 const defaultWaitMinutes = 60
 const pollMs = 30_000
+/** CI polls more often than answers do, because the next pass and the merge wait for it. A poll is two GitHub API calls. */
+const ciPollMs = 10_000
 const ciStartMs = 10 * 60_000
 const pausedExitCode = 3
 
@@ -45,7 +47,7 @@ Options:
   --hotfix               A small hotfix: take every recommendation without asking
   --spec                 Write a spec before the plan
   --full                 The strict review loop, also when triage allows the light or the standard loop
-  --parallel <n>         At most n builders at the same time (default 3)
+  --parallel <n>         At most n builders at the same time (default 6)
   --issue <n>            The issue that the PR closes: the PR body says Closes #<n>. The report stays on the PR.
   --models <path>        JSON that overrides models: { "develop": { "builder": ... }, "review": { "step1": ... } }
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
@@ -108,7 +110,7 @@ async function main(shown: HostTerminal): Promise<number> {
   const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeDevelop({
     channel: shown.channel(interactive ? terminal : fileChannel(resolve(runsDir, input.runId))),
-    ci: { pollMs, startMs: ciStartMs, waitMs },
+    ci: { pollMs: ciPollMs, startMs: ciStartMs, waitMs },
     credentials,
     input,
     log,
