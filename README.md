@@ -137,8 +137,8 @@ You need Workers Paid, Containers for development runs, research runs and review
 Docker on the machine that deploys. With `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, the Worker calls GitHub as that
 GitHub App. The key must be PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`). Without them, the Worker uses `GITHUB_TOKEN`, a
 fine-grained token with read and write access to Contents, Pull requests, Issues and Actions, and read access to Commit
-statuses. Each target repository needs CI on pull requests and on pushes to `factory/**`. Fork PRs are refused,
-because that CI would run fork code with the repository secrets.
+statuses. Each target repository needs CI on pull requests and on pushes to `factory/**`. The Worker refuses fork
+PRs, because that CI runs fork code with the repository secrets.
 
 ```bash
 git switch main && git pull --ff-only && npx wrangler deploy
