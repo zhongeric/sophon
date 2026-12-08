@@ -72,8 +72,8 @@ config and the checks of the confirmed ask.
   oracle files, runs the strict review on them, and starts the children.
 - **program**: submits a script, its shards and an oracle mode. The host runs the script on each shard, then the
   oracle, and sends the failed shards to the agent in one report.
-- **build**: submits an overlay in its scope. The host runs the oracle on the base tree with the overlay. A pass goes to the
-  manager.
+- **build**: submits an overlay in its scope. The host runs the oracle on the base tree with the overlay, and sends a
+  pass to the manager.
 
 For programs:
 
