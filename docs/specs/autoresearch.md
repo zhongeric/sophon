@@ -1,14 +1,12 @@
 # Vision: autoresearch
 
-Status: a vision. It gives the direction and the criteria, not a design of the code or a build plan.
-`campaign-workflow.md` gives the design and the build plan. The other specs in this folder define the current workflows.
+Status: a vision: the direction and the criteria. [campaign-workflow.md](campaign-workflow.md) gives the design and the
+build plan.
 
-Autoresearch is research that agents do in a loop. They change an artifact, an evaluator measures it, and the best
-result becomes the new base. The target can be fixed, for example a speed goal. It can also move, for example a public
-record that other teams improve each day. Some tasks have no hard evaluator, for example an open question in science.
-
-agent-factory does one run for one ask. A run freezes its base, passes an oracle and stops with a PR or a dossier. This
-document describes the layer above runs that autoresearch needs, and the criteria that measure it.
+Autoresearch is research that agents do in a loop: they change an artifact, an evaluator measures it, and the best
+result becomes the new base. The target can be fixed (a speed goal), move (a public record that other teams improve each
+day), or have no hard evaluator (an open question in science). A run of agent-factory freezes its base, passes an oracle
+and stops. This document gives the layer above runs that autoresearch needs, and the criteria that measure it.
 
 Terms:
 
@@ -16,17 +14,17 @@ Terms:
 - **The artifact** is the item that the campaign improves: code, a circuit, a proof, a model or a document.
 - **The evaluator** gives a score to an artifact. **A tier** is one level of the evaluator, with its cost, noise and
   trust.
-- **The reference** is the score to beat. It is fixed, our own best, or a value that other teams change.
-- **A moving target** is a reference that changes during the campaign.
-- **The archive** holds each candidate of the campaign, with its scores, its parent and its notes, also when it fails.
+- **The reference** is the score to beat: fixed, our own best, or a value that other teams change. **A moving target**
+  is a reference that changes during the campaign.
+- **The archive** holds each candidate of the campaign, also when it fails, with its scores, its parent and its notes.
 - **An operator** is one kind of step on the archive, for example "build an idea" or "replay a technique on a new base".
 - **A lease** is a machine that the campaign gets for a limited time. A lease ends by itself when its host stops.
 
 ## 1. The case: ECDSA.fail
 
 ECDSA.fail is a public challenge. The artifact is a quantum circuit for one point addition on secp256k1. The score is
-Toffoli gates multiplied by qubits, and a lower score is better. The evaluator runs the circuit on random shots. An
-approximate circuit fails some shots, so each submission also gives a nonce that selects a clean official sample.
+Toffoli gates multiplied by qubits, and lower is better. The evaluator runs the circuit on random shots. An approximate
+circuit fails some shots, so each submission also gives a nonce that selects a clean official sample.
 
 | Step | Result |
 | --- | --- |
@@ -49,12 +47,12 @@ The board:
 
 1. **The runs worked. The gaps were between runs.** Each run passed its oracle with no help. The sync of the base, the
    nonce search, the official check and the submission were manual.
-2. **A moving target sets the clock.** When the reference moves faster than the cycle, all work is stale before
-   delivery. Cycle time is a primary metric.
-3. **A tool has a life.** The failure model took about two days and fit one base. When the circuit design changed, it
-   stopped to apply. The value of a tool is its gain multiplied by the number of bases that it survives.
-4. **A technique that reads the artifact transfers.** The gate cut computes its changes from the circuit itself, so it
-   can apply to a new base. A technique that stores facts about one base cannot.
+2. **A moving target sets the clock.** When the reference moves faster than the cycle, all work is stale at delivery.
+   Cycle time is a primary metric.
+3. **A tool has a life.** The failure model took about two days and fit only one base. The value of a tool is its gain
+   multiplied by the number of bases that it survives.
+4. **A technique that reads the artifact transfers.** The gate cut computes its changes from the circuit, so it can
+   apply to a new base. A technique that stores facts about one base cannot.
 5. **Trust came from checks, not from agents.** Frozen oracles with a noise model accepted only real gains, and the
    official evaluator agreed. This part needs no change.
 6. **The host must not depend on the machine of a person.** Sleep, locked keys and prompts for credentials stopped the
@@ -93,12 +91,11 @@ The board:
 
 ### 4.2 The parts
 
-- **The task contract.** It gives the artifact and the parts that agents can change. It also gives the objectives,
-  constraints, evaluator tiers, reference, resources and deadline. It holds no domain logic in agent-factory. The same
+- **The task contract.** It gives the artifact, the parts that agents can change, the objectives, the constraints, the
+  evaluator tiers, the reference, the resources and the deadline. It keeps domain logic out of agent-factory, so one
   contract fits a public challenge, a speed goal in a product and an open question.
-- **The archive.** Each candidate keeps its base, its change, its parent, its scores at each tier with their
-  uncertainty, and its notes. Failures stay in the archive. Each technique keeps the bases where agents tried it, and
-  the results.
+- **The archive.** Each candidate, also a failure, keeps its base, its change, its parent, its notes and its scores at
+  each tier with their uncertainty. Each technique keeps the bases where agents tried it, and the results.
 - **Operators.** The current workflows become the steps of a campaign:
   - build an idea, or test a hypothesis
   - replay a technique on a new base
@@ -106,17 +103,15 @@ The board:
   - move a candidate up the evaluator ladder
   - import outside progress
   - deliver a result
-- **The scheduler.** It is code in the host, as in SD1 and RD1. It selects the next candidate and operator by expected
-  value per cost. It promotes candidates through the tiers in stages, and it keeps a share of work on different ideas.
-  It stops work that a move of the reference makes stale.
-- **The evaluator ladder.** Each tier has a cost, a noise model and a level of trust. A gain passes when the lower
-  bound of its effect beats the reference by a minimum margin, with a correction for the number of tries. Each holdout
-  counts its queries.
+- **The scheduler.** It is code in the host (SD1, RD1). It selects the next candidate and operator by expected value
+  per cost, promotes candidates through the tiers in stages, keeps a share of work on different ideas, and stops work
+  that a move of the reference makes stale.
+- **The evaluator ladder.** Each tier has a cost, a noise model and a level of trust. A gain passes as in criterion
+  5.1.2. Each holdout counts its queries.
 - **The reference feed.** The campaign watches the reference: a public board, an upstream branch, a benchmark file or
   new papers. A move sets a new base for the archive, and starts the replay of the techniques that transfer.
-- **Leases and budgets.** A lease ends by itself when its host stops, and writes its result to the archive. A budget
-  is a guideline: it stops new work, never work that runs. The host runs on a server, with credentials that never ask
-  a person for input.
+- **Leases and budgets.** A lease writes its result to the archive. A budget is a guideline: it stops new work, never
+  work that runs. The host runs on a server, with credentials that never ask a person for input.
 
 ### 4.3 ECDSA.fail with a campaign
 
@@ -125,15 +120,15 @@ The board:
 - The scheduler gives the failure model a short expected life, because the board moves each day. It prefers a tool
   that reads any circuit, or no tool.
 - The nonce search runs on a lease, so a laptop in sleep changes nothing.
-- The goal for the cycle is less than one day, because that is the interval between moves of the best score.
+- The goal for the cycle is less than one day, the interval between moves of the best score.
 
 ## 5. Evaluation criteria
 
 ### 5.1 For a candidate
 
 1. It passes the hard gates: build, correctness and constraints.
-2. Its gain over the current reference is real. The lower bound of the effect beats the minimum margin, with a
-   correction for the number of tries.
+2. Its gain over the current reference is real: the lower bound of the effect beats the reference by a minimum margin,
+   with a correction for the number of tries.
 3. An independent run with new seeds gives the same result. When the score depends on hardware, the run uses other
    machines of the same type.
 4. A skeptic tries to find a hole in the evaluator, and fails.
@@ -154,14 +149,13 @@ The board:
 
 ### 5.3 Replay benchmarks
 
-A benchmark for a moving target replays history. It starts a campaign at a past date, with only the corpus of that
-date. It then moves the reference on the recorded timeline, and scores the margin over the recorded best. Public boards
-with full histories, speedrun records and the performance history of a repository can all give such replays. Fixed
-tasks, as in RE-Bench and MLE-bench, cover the case of a fixed target.
+A benchmark for a moving target starts a campaign at a past date, with only the corpus of that date. It moves the
+reference on the recorded timeline, and scores the margin over the recorded best. Sources: public boards with full
+histories, speedrun records, and the performance history of a repository. RE-Bench and MLE-bench cover fixed targets.
 
 ## 6. What stays
 
-The principles of the current workflows hold, and a campaign adds no exception:
+A campaign adds no exception to the principles of the current workflows:
 
 - The flow is code. The host decides the next step, never an agent (SD1, RD1).
 - An agent cannot change the evaluator of its own work (SD3).

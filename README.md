@@ -2,7 +2,7 @@
 
 agent-factory runs workflows of specialized agents on [nanocode-ts](https://github.com/nanocodexyz/nanocode-ts).
 A host program owns the flow and the rules. Each agent gets one role, a new session, its own workspace, and a submit
-tool whose input the host checks. No agent sees another agent's conversation. A swarm agent directs only its own units.
+tool whose input the host checks.
 
 | Workflow | What it does | Status |
 | --- | --- | --- |
@@ -11,8 +11,8 @@ tool whose input the host checks. No agent sees another agent's conversation. A 
 | Research workflow | Hypotheses and tests on public data, with preregistration and blinding | In progress |
 | Swarm workflow | Units at the same time, each checked by an oracle that it cannot change, directed by their managers, then one draft PR | In progress, locally |
 
-Each workflow runs locally as a CLI, or on Cloudflare as a Worker with one Durable Object for each PR or issue. The
-designs and their decisions are in [docs/specs](docs/specs).
+Each workflow runs locally as a CLI, or on Cloudflare as a Worker with one Durable Object for each PR or issue.
+[docs/specs](docs/specs) has the designs and their decisions.
 
 ## The review loop
 
@@ -39,8 +39,7 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 - **Scale.** A diff over 600 lines splits across up to 4 bugs reviewers. Patch agents split the bug findings by file.
 - **Static rules.** Each profile has mechanical rules, for example a fixed Solidity pragma, or no `.env` file in the
   change. The host checks the added lines and gives each break to the patch agent.
-- **Models.** Step 1 runs on Opus 5.5, with the rules track on Sol. Step 2 and late bugs roles swap the model family.
-- **Resume.** Each step's result goes to the run's ledger, so a stopped run continues where it stopped.
+- **Models.** Step 1 runs on Opus 5.5, with the rules track on Sol. Step 2 and late bugs use the other model family.
 
 ## Rules the host enforces
 
@@ -49,15 +48,16 @@ light:    one reviewer that also fixes ─▶ commit ─▶ checks ─▶ PASS o
 | Reviewers are context-free and read-only | Each agent is a new session. Writes to the reviewed tree fail. |
 | Findings need evidence | `submit_findings` refuses a finding whose quote is not at its file and line. |
 | Every finding gets an answer | The patch log lists each finding as applied or skipped, with a reason. A skipped critical or high finding fails the run. |
-| Questions only when they need you | A run asks only when a choice changes the scope of the ask, what agents can reach or do, spend or a public action, or a recorded decision (D11). It takes the recommendation for every other question, posts nothing, and lists it in the report. |
+| Questions only when they need you | A run asks only when a choice changes the scope of the ask, what agents can reach or do, spend or a public action, or a recorded decision (D11). For every other question, it takes the recommendation and lists it in the report. |
 | Agents stay in their workspace | An in-process shell, with no network, a hidden `.git`, and no writes through a symlink. |
 | Checks stay strong | Agents cannot write `.agent-factory.json`, protected paths or `.github/`. Check commands come from the config. |
 | A PR cannot change its own rules | On Cloudflare, the config comes from the base branch. |
 | Allowed models | Opus 5.5, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, or the list in `ALLOWED_MODELS`. Step 2 must use the other family. |
 | Keys stay in the host | A key goes only to its own provider. Check commands get an allowlisted environment. |
 
-Checks run the repository's code, as CI does. Locally, a Docker container of `containers/build` runs them with only
-the worktree mounted (`--host-machine`: on this machine). On Cloudflare, code under review never runs in the Worker.
+Checks run the code of the repository, as CI does. Locally, a Docker container of `containers/build` runs them with
+only the worktree mounted (`--host-machine`: on this machine). On Cloudflare, code under review never runs in the
+Worker.
 
 ## Setup
 
@@ -95,14 +95,14 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
   last line, `research.timeouts` gives their timeouts in ms, `plan`, `fetch`, `unit` and `merge` fan out stage 6 in a
   pool of `--parallel` units (default 32), and `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11).
 - Targeted tests are the changed test files, and the test files whose import lines name a changed file. A changed
-  file that no test imports gets the test files that have its base name as a word. The `run_checks` of builders,
-  patch agents and light agents runs only the checks. Their targeted tests run one time, when they submit their log.
+  file that no test imports gets the test files that have its base name as a word. They run when an editing agent
+  submits its log, not in its `run_checks`.
 - `ci` has the form of `checks`. Its commands run at each submit of an editing agent, after the targeted tests, and
   as the final checks of a review run. On Cloudflare, they replace GitHub CI for a review run.
 - `merge` (`"squash"`, `"merge"` or `"rebase"`) is the standing permission for the host to merge a ready development
   PR with that method. Without it, the host does not merge.
-- `questions: "recommended"` is the standing answer to every question of a run: the host takes the recommendation and
-  asks nobody. The report lists the answers. `--hotfix` does the same for one run.
+- `questions: "recommended"` makes the host take the recommendation for every question and ask nobody. The report
+  lists the answers. `--hotfix` does the same for one run.
 
 ## Run locally
 
@@ -115,13 +115,14 @@ npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: 
 npm run swarm-watch -- --run <id>                     # a live view of a swarm run, or of one unit with --unit <id>
 ```
 
-- **Questions** that need you (D11) go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with `/answer` and one
-  line for each question (`Q1: b`, or your own words), or with `/answer recommended`.
+- **Questions** that need you (D11) go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with
+  `/answer` and one line for each question (`Q1: b`, or your own words), or with `/answer recommended`.
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes it at its end after `--ship` or a closed PR.
-- **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a run of each CLI.
-- **Budget:** `--budget <usd>` sets a guideline for the spend of a run: a notice at the budget and at each doubling of
-  it (on Cloudflare, in the status comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million
+- **Models:** `--models file.json` sets the model of each role. `--run <id>` resumes a stopped run of each CLI from
+  its ledger.
+- **Budget:** `--budget <usd>` gives a notice at the budget and at each doubling of it (on Cloudflare, in the status
+  comment). No budget stops a run. `MODEL_PRICES` is JSON with the USD per million
   tokens of each model ID (`input`, `cached_input`, `cache_write`, `output`), and `MACHINE_PRICES` the USD for each
   hour of each container type. A budget counts only the model cost. A model without a price costs as `claude-opus-5-5`.
 - **Issues:** `npm run develop -- --issue <n>` puts `Closes #<n>` in the PR body, so the merge closes the issue.
@@ -133,11 +134,11 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
 ## Cloudflare
 
 You need Workers Paid, Containers for development runs, research runs and review runs whose config has tests, and
-Docker on the machine that deploys. When you set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, the Worker calls
-GitHub as that GitHub App. The key must be PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`). Without them, the Worker uses
-`GITHUB_TOKEN`, a fine-grained token with read and write access to Contents, Pull requests, Issues and Actions, and read
-access to Commit statuses. Each target repository needs CI on pull requests and on pushes to `factory/**`. Fork
-PRs are refused, because that CI would run fork code with the repository secrets.
+Docker on the machine that deploys. With `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`, the Worker calls GitHub as that
+GitHub App. The key must be PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`). Without them, the Worker uses `GITHUB_TOKEN`, a
+fine-grained token with read and write access to Contents, Pull requests, Issues and Actions, and read access to Commit
+statuses. Each target repository needs CI on pull requests and on pushes to `factory/**`. Fork PRs are refused,
+because that CI would run fork code with the repository secrets.
 
 ```bash
 git switch main && git pull --ff-only && npx wrangler deploy
@@ -146,13 +147,13 @@ for name in GITHUB_TOKEN GITHUB_WEBHOOK_SECRET ANTHROPIC_API_KEY OPENAI_API_KEY 
 done
 ```
 
-`ALLOWED_USERS` is the GitHub logins, comma-separated, that can start runs and answer questions. Budgets need a `MODEL_PRICES`
-secret. The `secret` of a research credential is the name of a Worker secret that you set with
-`npx wrangler secret put <NAME>`. It cannot be a host secret or a Worker setting.
+`ALLOWED_USERS` is the GitHub logins, comma-separated, that can start runs and answer questions. Budgets need a
+`MODEL_PRICES` secret. The `secret` of a research credential names a Worker secret that you set with
+`npx wrangler secret put <NAME>`, not a host secret or a Worker setting.
 
 `npm run remote` starts and follows runs. It reads `FACTORY_URL` and `ADMIN_TOKEN` from the environment or from
-`.secrets/cloudflare.env`. For other tools, `https://<worker>/openapi.json` describes the same routes. A run that stops on
-an error that can pass starts again by itself after 30 minutes, at most three times.
+`.secrets/cloudflare.env`. `https://<worker>/openapi.json` describes the same routes for other tools. A run that stops
+on an error that can pass starts again by itself after 30 minutes, at most three times.
 
 ```bash
 npm run remote -- start acme/app#123     # a review run on a PR (--ship, --full, --budget)
@@ -166,18 +167,16 @@ npm run remote -- watch                  # the inbox in a terminal tab, one reco
 npm run metrics                          # CPU, memory and network of each build container
 ```
 
-Every 5 minutes, a sweep finds the open issues with the `agent-develop` or `agent-research` label and the open PRs with
-the `agent-review` label. It starts a run for each one that has no run, when a login in `ALLOWED_USERS` added the
-label. The sweep also prunes the factory/* branches of each repository, and it needs the App. The webhook is optional:
-it makes labels, comments and answers take effect at once. Without it, runs poll for answers and CI. One App webhook
-replaces the webhook of each repository: point it at `https://<worker>/github/webhook` and set its secret as
-`GITHUB_APP_WEBHOOK_SECRET`. Without that secret, the Worker checks the webhook of each repository with
-`GITHUB_WEBHOOK_SECRET`. Use the events Issue comments, Issues, Pull requests, Workflow runs and Statuses. The Worker
-ignores the comment, issue and PR events of its own bot.
-
-A Cloudflare Container with no secrets runs the commands of development, research and review runs. Commits go
-through the GitHub API. A development PR says `Closes #<issue>`. A run edits one status comment, and posts a new
-comment only when you must act.
+- **Sweep:** every 5 minutes, with the App, the Worker starts a run for each open issue with the `agent-develop` or
+  `agent-research` label and each open PR with the `agent-review` label that has no run, when a login in
+  `ALLOWED_USERS` added the label. It also prunes the factory/* branches of each repository.
+- **Webhook (optional):** with it, labels, comments and answers take effect at once. Without it, runs poll for answers
+  and CI. Point one App webhook at `https://<worker>/github/webhook` and set its secret as `GITHUB_APP_WEBHOOK_SECRET`.
+  Without that secret, the Worker checks the webhook of each repository with `GITHUB_WEBHOOK_SECRET`. Use the events
+  Issue comments, Issues, Pull requests, Workflow runs and Statuses. The Worker ignores the comment, issue and PR
+  events of its own bot.
+- **Runs:** a Cloudflare Container with no secrets runs the commands. Commits go through the GitHub API. A development
+  PR says `Closes #<issue>`. A run edits one status comment, and posts a new comment only when you must act.
 
 ## Layout
 
