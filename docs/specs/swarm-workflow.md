@@ -315,9 +315,14 @@ Targets:
 - Scheduler time for each unit, from 10^3 to 10^6 scripted units: the same, within 20%.
 - `user` questions: at most 1 for each 1,000 units.
 
-Each report also gives the median model cost of a build unit, the spend of each subtree, the jobs from kept results,
-the failed shards, the sample findings for each 100 build units, the first-session passes for each model (SG4), the
-union failures, new plans and manager turns of each plan unit (SG1), and the root reports for each 1,000 units.
+Each report also gives:
+
+- The median model cost of a build unit, and the spend of each subtree.
+- The jobs from kept results, and the failed shards.
+- The sample findings for each 100 build units.
+- The first-session passes for each model (SG4).
+- The union failures, new plans and manager turns of each plan unit (SG1).
+- The root reports for each 1,000 units.
 
 ## 14. Decisions
 
