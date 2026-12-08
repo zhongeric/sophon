@@ -297,7 +297,13 @@ export function gitBranches(repo: string, dir: string, commits: GitCommits = { u
       return branch.head()
     },
     async deleteRemote(name) {
-      if (await remoteBranchExists(repo, name)) await git(repo, 'push', 'origin', '--delete', `refs/heads/${name}`)
+      if (!(await remoteBranchExists(repo, name))) return
+      try {
+        await git(repo, 'push', 'origin', '--delete', `refs/heads/${name}`)
+      } catch (error) {
+        // GitHub can delete the branch of a merged PR at the same time, and then refuses the push with "cannot lock ref".
+        if (await remoteBranchExists(repo, name)) throw error
+      }
     },
     deleteLocal: (name) => deleteLocalBranch(repo, name),
     release: () => removeWorktrees(repo, (path) => isUnder(path, dir)),
