@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PausedError } from '../src/core/questions.ts'
+import type { ReviewRequest } from '../src/core/workflows/develop.ts'
 import { developRepo, developScript, fakePulls, runDevelop, scriptedReview } from './support/develop.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
@@ -14,13 +15,15 @@ test('develop: when a push gives a new commit, as on the Worker, a fixer that bl
   const { repo } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([true])
   const intentGap = { name: 'Intent reviewer affirms the original ask', ok: false, detail: 'no test checks mul(2, 3)' }
-  const review = scriptedReview([{ failed: [intentGap], checks: [flakySmoke] }, []], [])
+  const requests: ReviewRequest[] = []
+  const review = scriptedReview([{ failed: [intentGap], checks: [flakySmoke] }, []], requests)
   const turns: Turn[] = []
   const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript({ blockRepair: 1 }), turns), pulls: github.pulls, review, runId: 'blocked-remote', remoteCommits: true })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(repairRounds(turns), ['1', '2'])
-  const head = (github.state.shas[0] ?? '').slice(0, 12)
+  // The box check ran again on the head of pass 1, which CI never read.
+  const head = requests[0]!.head.slice(0, 12)
   assert.match(result.report, new RegExp(`^## Reruns\n\n- smoke on ${head}: flaky$`, 'm'))
 })
 

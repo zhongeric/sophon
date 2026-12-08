@@ -4,8 +4,8 @@ import type { FailedFinalCheck, MergeMethod, RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
 import { build, intake, plan, writeSpec, type BuildLog, type DevelopContext } from '../develop-steps.ts'
 import { step, type Ledger } from '../ledger.ts'
-import { alarmLines, settleAll } from '../planned-stop.ts'
-import { frozenAsk, inScope, renderPlan, route, routeQuestions, waves, type Intake, type Plan, type PlanTask, type Route } from '../plan.ts'
+import { alarmLines, keepFailure } from '../planned-stop.ts'
+import { frozenAsk, inScope, overlap, renderPlan, route, routeQuestions, type Intake, type Plan, type PlanTask, type Route } from '../plan.ts'
 import type { AgentStore, Branch, Branches, Checker, Files, Guides, MergeRefusal, PullRequests, RerunStart, Signing } from '../platform.ts'
 import { forbiddenPaths, presentProfiles, profilesById } from '../profiles.ts'
 import { branchesSection, pruneBranches, reasonOf, type BranchFacts, type BranchRun, type PruneResult } from '../prune.ts'
@@ -117,7 +117,8 @@ const mergeTryLimit = 3
 const ciGraceMs = 3 * 60_000
 /** The most that GitHub's clock and the host's clock can differ. */
 const clockSkewMs = 30_000
-const defaultParallel = 3
+/** Enough builders for the plans of most asks to build all their tasks at the same time. */
+const defaultParallel = 6
 
 type Ci = { sha: string; state: 'pass' | 'fail' | 'none'; jobs: CiJob[]; failures: string }
 /**
@@ -163,11 +164,11 @@ type Finish = (status: DevelopStatus, criteria: Criterion[], note: string, resum
 /**
  * The development workflow, steps 0 to 9, with its order and hard rules in code: the intake turn of the planner session
  * and the confirmation of the ask, a spec with the spec option, the plan turn of the same session (D19), builders for
- * the plan's tasks (in parallel when their files do not overlap, each on its own branch), a draft PR, CI, the code
- * review loop, CI again, and a ready PR only when every criterion holds. A red CI or a failed review pass gets a repair
- * round inside one budget, and a new review pass reviews the fixes (D14). Before the ready step and the merge, the host
- * merges a base that moved (D16). Every step is in the ledger, so the same run ID resumes after a pause or a crash
- * without repeating finished steps. The cost budget is a guideline (D23): it gives notices, and never stops the run.
+ * the plan's tasks (in parallel when their files do not overlap, each on its own branch), a draft PR, the code review
+ * loop while CI runs, CI on the reviewed head, and a ready PR only when every criterion holds. A red CI or a failed
+ * review pass gets a repair round inside one budget, and a new review pass reviews the fixes (D14). Before the ready step
+ * and the merge, the host merges a base that moved (D16). Every step is in the ledger, so the same run ID resumes after
+ * a pause or a crash without repeating finished steps. The cost budget is a guideline (D23): it gives notices, and never stops the run.
  */
 export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<DevelopResult> {
   checkAllowedModels(input.models.review, input.allowedModels)
@@ -223,7 +224,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   const prune = async (merged: boolean): Promise<PruneResult> => {
     const pr = merged ? 'merged' : state.pr ? 'open' : null
     const own = (name: string, kind: BranchRun['kind'], applied: boolean, of: BranchFacts['pr']): BranchFacts => ({ name, run: { kind, finished: true, ship: false }, pr: of, applied, inDefault: false })
-    // A stop in a wave leaves the task branches of that wave out of state.built, but they can exist.
+    // A stop in the build leaves the task branches of the running tasks out of state.built, but they can exist.
     const built = new Set(state.built.map((entry) => entry.task.id))
     const unbuilt = (state.plan?.tasks ?? []).filter((task) => !built.has(task.id))
     const present = await Promise.all(unbuilt.map((task) => branches.exists(taskBranch(task)).catch(() => false)))
@@ -302,7 +303,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   deps.files.write('plan.md', planText)
   const frozen = frozenAsk(input.ask, decisions(ledger), planned)
 
-  // Build: one builder for each task, each on its own branch. A wave of tasks with separate files runs at the same time.
+  // Build: one builder for each task, each on its own branch.
   const branchName = await step(ledger, 'branch', async () => {
     for (let n = 1; ; n++) {
       const name = `factory/dev-${intook.slug}${n > 1 ? `-${n}` : ''}`
@@ -315,42 +316,63 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   state.signing = signing
   await deps.signing.apply(signing)
   const dev = await branches.branch(branchName, input.base)
-  const scheduled = waves(planned.tasks, input.parallel ?? defaultParallel)
-  for (const [index, wave] of scheduled.entries()) {
-    const from = await step(ledger, `wave.${index}`, () => dev.head())
-    const builds = wave.map((task) =>
-      step(ledger, `build.${task.id}`, async () => {
-        const branch = await branches.branch(taskBranch(task), from)
-        return build(context, {
-          id: `build.${task.id}`,
-          turn: { request: 'task', key: `output:build.${task.id}` },
-          model: models.builder,
-          branch,
-          scope: task.files,
-          active,
-          checker: deps.checker(branch),
-          base: input.base,
-          review: { '/ask.md': input.ask, '/plan.md': planText, '/task.md': renderTask(task, state.built) },
-          prompt: buildPrompt(task),
-          label: `agent-factory: ${task.id}`,
-        })
-      }),
-    )
-    // All tasks must end before finish checks or deletes their branches.
-    const logs = await settleAll(builds)
-    state.built.push(...wave.map((task, position) => ({ task, log: logs[position]! })))
-    const blocked = state.built.filter((entry) => entry.log.blocked.trim())
-    if (blocked.length > 0) return finish('blocked', [], blocked.map((entry) => `Task ${entry.task.id} is blocked: ${entry.log.blocked}`).join('\n'))
-    for (const task of wave) {
-      await step(ledger, `merge.${task.id}`, async () => {
-        await dev.merge(taskBranch(task), `agent-factory: merge task ${task.id} (${input.runId})`)
-        return dev.head()
+  const limit = input.parallel ?? defaultParallel
+  const buildTask = (task: PlanTask, from: string) =>
+    step(ledger, `build.${task.id}`, async () => {
+      const branch = await branches.branch(taskBranch(task), from)
+      return build(context, {
+        id: `build.${task.id}`,
+        turn: { request: 'task', key: `output:build.${task.id}` },
+        model: models.builder,
+        branch,
+        scope: task.files,
+        active,
+        checker: deps.checker(branch),
+        base: input.base,
+        review: { '/ask.md': input.ask, '/plan.md': planText, '/task.md': renderTask(task, state.built) },
+        prompt: buildPrompt(task),
+        label: `agent-factory: ${task.id}`,
       })
-      mergedTasks.add(task.id)
-      // A delete is safe to repeat on a resume. When it fails, the prune at the end tries again and reports it.
-      await branches.deleteLocal(taskBranch(task)).catch((error: unknown) => deps.log(`task branch ${taskBranch(task)} not deleted: ${reasonOf(error)}`))
+    })
+  // A task starts when its dependencies are merged, a builder is free, and no running task shares its files. The host
+  // merges each task when it ends, so that a long task does not hold back the tasks that wait for a builder (P3).
+  type Ended = { task: PlanTask; log: BuildLog } | { task: PlanTask; error: unknown }
+  const running: { task: PlanTask; ended: Promise<Ended> }[] = []
+  const waiting = [...planned.tasks]
+  const blocked: { task: PlanTask; log: BuildLog }[] = []
+  let failure: { error: unknown } | undefined
+  for (;;) {
+    // After an error or a blocked task, no task starts, and all running tasks end before finish checks or deletes their branches.
+    for (const task of failure || blocked.length > 0 ? [] : [...waiting]) {
+      if (running.length >= limit) break
+      if (!task.depends_on.every((id) => mergedTasks.has(id)) || running.some((other) => overlap(other.task.files, task.files))) continue
+      waiting.splice(waiting.indexOf(task), 1)
+      const from = await step(ledger, `from.${task.id}`, () => dev.head())
+      running.push({ task, ended: buildTask(task, from).then((log): Ended => ({ task, log }), (error: unknown): Ended => ({ task, error })) })
     }
+    if (running.length === 0) break
+    const ended = await Promise.race(running.map((entry) => entry.ended))
+    running.splice(running.findIndex((entry) => entry.task === ended.task), 1)
+    if ('error' in ended) {
+      failure = keepFailure(failure, ended.error)
+      continue
+    }
+    state.built.push(ended)
+    if (ended.log.blocked.trim()) blocked.push(ended)
+    if (failure || blocked.length > 0) continue
+    const { task } = ended
+    await step(ledger, `merge.${task.id}`, async () => {
+      await dev.merge(taskBranch(task), `agent-factory: merge task ${task.id} (${input.runId})`)
+      return dev.head()
+    })
+    mergedTasks.add(task.id)
+    // A delete is safe to repeat on a resume. When it fails, the prune at the end tries again and reports it.
+    await branches.deleteLocal(taskBranch(task)).catch((error: unknown) => deps.log(`task branch ${taskBranch(task)} not deleted: ${reasonOf(error)}`))
   }
+  if (failure) throw failure.error
+  state.built.sort((a, b) => planned.tasks.indexOf(a.task) - planned.tasks.indexOf(b.task))
+  if (blocked.length > 0) return finish('blocked', [], blocked.map((entry) => `Task ${entry.task.id} is blocked: ${entry.log.blocked}`).join('\n'))
+  if (waiting.length > 0) throw new Error(`tasks that never became ready: ${waiting.map((task) => task.id).join(', ')}`)
 
   // Draft PR and CI. CI and the review loop see the pushed commit.
   // `point` names the push in the run. A resume gets the head of each push from the ledger, not the local head, which a
@@ -391,10 +413,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     return review
   }
 
-  // The repair loop (D14, G6). CI failures and failed review passes share one repair budget. CI runs after each round,
-  // and no review pass runs while CI is red. Before a round and after a blocked fixer, the failed checks run again one time.
-  // The fixes of a repair always go through a new review pass. All control comes from ledger steps, so a resumed run
-  // replays the loop and repeats no round.
+  // The repair loop (D14, G6). CI failures and failed review passes share one repair budget. No review pass waits for CI:
+  // the host reads the CI of the head when no pass is due, and a red CI is the cause of a round. Before a round and after
+  // a blocked fixer, the failed checks run again one time. The fixes of a repair always go through a new review pass. All
+  // control comes from ledger steps, so a resumed run replays the loop and repeats no round.
   // A ledger from before D14 has review passes after its CI-fix rounds. The repair rounds make new commits that those
   // passes did not review.
   if (!ledger.get('repair-workflow')) {
@@ -404,8 +426,9 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     ledger.put('repair-workflow', true)
   }
   let head = pushed
-  // The CI of the last checked commit. It checks the head only when its sha is the head.
-  let ci = await waitCi('ci.build.0', head)
+  // The CI of the last checked commit, or null before the first. Only the CI of the head counts. The first pass does not
+  // wait for the CI of the build. A ledger from before that has the CI of the build, and keeps it.
+  let ci: Ci | null = ledger.get('ci:ci.build.0') !== undefined ? await waitCi('ci.build.0', head) : null
   // Why the head needs a new review pass, or null: a repair or a base merge with conflicts after the last pass. A clean
   // base merge needs no pass, because CI tests it (D22).
   let unreviewed: string | null = null
@@ -484,6 +507,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   // A red CI of Actions runs only, without a rerun on its commit: one rerun request for each failed run, then the CI of
   // a newer attempt of each started run. It replaces `ci` and gives true, or gives false when no run started.
   const rerunCi = async (): Promise<boolean> => {
+    if (!ci) return false
     const sha = ci.sha
     const failed = ci.jobs.filter((job) => !job.ok)
     const runs = failed.flatMap((job) => (job.run === null ? [] : [{ job, run: job.run }]))
@@ -509,8 +533,9 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
       else state.reruns.push({ check: entry.job.name, head: sha, result: 'refused', reason: start.reason })
     }
     if (started.length === 0) return false
-    ci = await waitCi(`ci.rerun.${sha}`, sha, new Map(started.map(({ job, run }) => [run, job.attempt ?? 1])))
-    for (const { job, run } of started) state.reruns.push({ check: job.name, head: sha, result: ci.jobs.some((now) => now.run === run && now.ok) ? 'flaky' : 'failed' })
+    const again = await waitCi(`ci.rerun.${sha}`, sha, new Map(started.map(({ job, run }) => [run, job.attempt ?? 1])))
+    ci = again
+    for (const { job, run } of started) state.reruns.push({ check: job.name, head: sha, result: again.jobs.some((now) => now.run === run && now.ok) ? 'flaky' : 'failed' })
     return true
   }
   // The failed final checks of a review pass without a rerun on `at`: each runs again one time on the development
@@ -543,7 +568,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     })
     if (!untouched) return undefined
     // `ci` is still the CI of the cause, because nothing changed the head.
-    if ('ci' in source) return (await rerunCi()) && ci.state === 'pass' ? null : undefined
+    if ('ci' in source) return (await rerunCi()) && ci?.state === 'pass' ? null : undefined
     const rest = await rerunChecks(source.review, source.head)
     if (!rest || (rest.failedChecks ?? []).length > 0) return undefined
     if (!rest.pass) return reviewCause(source.pass, rest, source.head)
@@ -566,19 +591,22 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     // The cause that a rerun after a blocked fixer leaves for the next round.
     let carried: Cause | null = null
     for (;;) {
-      if (ci.state === 'none') return finish('blocked', [], noCi(ci.sha), true)
+      // A push leaves the CI of the commit before it behind.
+      const current = ci?.sha === head ? ci : null
+      if (current?.state === 'none') return finish('blocked', [], noCi(current.sha), true)
       let cause: Cause
       let red = false
       if (carried) {
         cause = carried
         carried = null
-      } else if (ci.state === 'fail') {
+      } else if (current?.state === 'fail') {
         // The rerun comes before the check of the budget, so a flaky job uses no round.
         if (await rerunCi()) continue
-        cause = ciCause(ci)
+        cause = ciCause(current)
         red = true
-      } else if (state.reviews.length < routed.passes || state.reviews.at(-1)?.pass !== true || unreviewed !== null || ledger.get(`step:review.${state.reviews.length + 1}`) !== undefined) {
-        // A ledger from before D22 can have a pass after a clean base merge. The replay runs it again from the ledger.
+      } else if (state.reviews.length < routed.passes || state.reviews.at(-1)?.pass !== true || unreviewed !== null || (current && ledger.get(`step:review.${state.reviews.length + 1}`) !== undefined)) {
+        // A ledger from before D22 can have a pass after a clean base merge and its CI. The replay runs it again from the
+        // ledger, after that CI, so that a replay keeps the order of the run.
         const pass = state.reviews.length + 1
         // A planned pass reviews the whole change. A pass after a repair reviews only the changes after the last pass (D22).
         const review = await reviewPass(pass, head, mergeBase, pass > routed.passes && reviewedAt !== head ? reviewedAt : null)
@@ -599,9 +627,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
           continue
         }
         cause = reviewCause(pass, rest ?? review, head)
-      } else if (ci.sha !== head) {
-        // 7 and 8. CI on the head after the last PASS.
-        ci = await waitCi(`ci.final.${state.reviews.length}`, head)
+      } else if (!current) {
+        // 7 and 8. CI on the head after the last PASS. Its name has the head, because a head without a pass, for example
+        // after a clean base merge, also gets CI here.
+        ci = await waitCi(`ci.head.${head}`, head)
         continue
       } else return null
       if (state.repairs.length === repairRounds) {
@@ -641,7 +670,6 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
           if (!untouched) return finish('blocked', [], `The repair is blocked: ${log.blocked}`)
           head = await publish(`repair.${round}`)
           afterCleanMerge()
-          ci = await waitCi(`ci.repair.${round}`, head)
           continue
         }
         // After a base merge, the tree of the round is not the tree that CI tested, so no rerun.
@@ -659,14 +687,13 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
       head = await publish(`repair.${state.repairs.length}`)
       if (merge) reviewedAt = null
       unreviewed = 'a repair after the last pass'
-      ci = await waitCi(`ci.repair.${state.repairs.length}`, head)
     }
   }
 
   // Hygiene and the criteria of the head.
   const judge = async (): Promise<Criterion[]> => {
     const reviewed = state.reviews.length >= routed.passes && state.reviews.at(-1)?.pass === true && unreviewed === null
-    const finalCi = ci.sha === head ? ci : null
+    const finalCi = ci?.sha === head ? ci : null
     const changed = await dev.changedFiles(mergeBase, head)
     const forbidden = forbiddenPaths(changed, active)
     const solidity = active.find((profile) => profile.id === 'solidity')
@@ -682,7 +709,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
             ? 'you answered the intake questions'
             : 'the run took the recommendations of the intake agent (D11)',
       },
-      { name: 'Plan with its four parts', ok: true, detail: `${planned.tasks.length} tasks in ${scheduled.length} waves` },
+      { name: 'Plan with its four parts', ok: true, detail: `${planned.tasks.length} tasks, at most ${limit} at the same time` },
       { name: 'Every task built', ok: true, detail: state.built.map((entry) => entry.task.id).join(', ') },
       {
         name: `Review loop PASS on the head, at least ${routed.passes} ${routed.passes === 1 ? 'pass' : 'passes'}`,
@@ -752,7 +779,6 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         reviewedAt = null
         unreviewed = 'a base merge with conflicts after the last pass'
       } else afterCleanMerge()
-      ci = await waitCi(`ci.base.${n}`, head)
       const ended = await repairLoop(point)
       if (ended) return ended
       criteria = await judge()

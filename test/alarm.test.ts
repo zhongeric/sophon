@@ -29,6 +29,9 @@ test('a pause and other errors keep their behavior', () => {
   assert.equal(afterError(ledger, new PausedError('waiting'), options).next, 61_000)
   assert.deepEqual(afterError(ledger, new Error('flaky'), options), { state: 'queued', note: 'attempt 1 failed: flaky', next: 61_000, attempts: 1, restart: null })
   ledger.put('attempts', 0)
+  // RETRY_SECONDS sets the wait before the next attempt.
+  assert.equal(afterError(ledger, new Error('flaky'), { ...options, retrySeconds: '2' }).next, 3_000)
+  ledger.put('attempts', 0)
   assert.deepEqual(afterError(ledger, new StopError('no token'), options), { state: 'error', note: 'no token', next: null, attempts: 1, restart: null })
   assert.deepEqual(afterError(ledger, new GitHubError(403, 'Resource not accessible by integration'), options), {
     state: 'error',

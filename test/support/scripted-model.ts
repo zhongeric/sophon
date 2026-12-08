@@ -44,8 +44,12 @@ export async function requestBytes(body: Uint8Array | ReadableStream<Uint8Array>
   return body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer())
 }
 
+/** The dispatches of this process. Each one has its own IDs, so that the turns of a resumed run reuse no ID of its session. */
+let dispatches = 0
+
 /** A dispatch that answers Claude and Codex requests from a script, with no network. */
 export function scriptedDispatch(script: Script, turns: Turn[]): Contracts.RuntimeOptions['dispatch'] {
+  const instance = dispatches++
   let calls = 0
   return async (request) => {
     const body = JSON.parse(new TextDecoder().decode(await requestBytes(request.body))) as Record<string, any>
@@ -54,7 +58,7 @@ export function scriptedDispatch(script: Script, turns: Turn[]): Contracts.Runti
     const role = /Agent role: ([a-z-]+)/.exec(text)?.[1] ?? 'unknown'
     const turn: Turn = { provider, role, output: provider === 'claude' ? claudeOutput(body) : codexOutput(body), request: text, subagent: request.subagent }
     turns.push(turn)
-    const call = calls++
+    const call = `${instance}_${calls++}`
     const reply = await script(turn)
     return provider === 'claude' ? claudeReply(body.model, reply, call) : codexReply(body.model, reply, call)
   }
@@ -73,7 +77,7 @@ function codexOutput(body: Record<string, any>): string | null {
   return result ? JSON.stringify(result.output) : null
 }
 
-function claudeReply(model: string, reply: Reply, call: number): Response {
+function claudeReply(model: string, reply: Reply, call: string): Response {
   const block =
     'cell' in reply
       ? [{ type: 'tool_use', id: `toolu_${call}`, name: 'exec', input: {} }, { type: 'input_json_delta', partial_json: JSON.stringify({ code: reply.cell }) }]
@@ -94,7 +98,7 @@ function claudeReply(model: string, reply: Reply, call: number): Response {
   ])
 }
 
-function codexReply(model: string, reply: Reply, call: number): Response {
+function codexReply(model: string, reply: Reply, call: string): Response {
   const id = `resp_${call}`
   const item =
     'cell' in reply

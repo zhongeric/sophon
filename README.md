@@ -8,7 +8,7 @@ each PR or issue. Designs and decisions: [docs/specs](docs/specs).
 | Workflow | What it does | Status |
 | --- | --- | --- |
 | Code review loop | Context-free reviewers at the same time, a gate, patch agents, and a second pass on another model family | Built |
-| Development workflow | From an issue to a reviewed PR: intake, plan, builders, CI, then the review loop | Built |
+| Development workflow | From an issue to a reviewed PR: intake, plan, builders, then the review loop while CI runs | Built |
 | Research workflow | Hypotheses and tests on public data, with preregistration and blinding | In progress |
 | Swarm workflow | Units at the same time, each checked by an oracle that it cannot change, then one draft PR | In progress, locally |
 
