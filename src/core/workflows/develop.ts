@@ -7,7 +7,7 @@ import { step, type Ledger } from '../ledger.ts'
 import { alarmLines, keepFailure } from '../planned-stop.ts'
 import { frozenAsk, inScope, overlap, renderPlan, route, routeQuestions, type Intake, type Plan, type PlanTask, type Route } from '../plan.ts'
 import type { AgentStore, Branch, Branches, Checker, Files, Guides, MergeRefusal, PullRequests, RerunStart, Signing } from '../platform.ts'
-import { forbiddenPaths, presentProfiles, profilesById, triage } from '../profiles.ts'
+import { forbiddenPaths, presentProfiles, profilesById } from '../profiles.ts'
 import { branchesSection, pruneBranches, reasonOf, type BranchFacts, type BranchRun, type PruneResult } from '../prune.ts'
 import type { Credentials, Provider } from '../providers.ts'
 import { asker, commentLimit, decisionLists, decisions, PausedError, type Answer, type Channel, type Question } from '../questions.ts'
@@ -164,11 +164,11 @@ type Finish = (status: DevelopStatus, criteria: Criterion[], note: string, resum
 /**
  * The development workflow, steps 0 to 9, with its order and hard rules in code: the intake turn of the planner session
  * and the confirmation of the ask, a spec with the spec option, the plan turn of the same session (D19), builders for
- * the plan's tasks (in parallel when their files do not overlap, each on its own branch), a draft PR, CI, the code
- * review loop, CI again, and a ready PR only when every criterion holds. A red CI or a failed review pass gets a repair
- * round inside one budget, and a new review pass reviews the fixes (D14). Before the ready step and the merge, the host
- * merges a base that moved (D16). Every step is in the ledger, so the same run ID resumes after a pause or a crash
- * without repeating finished steps. The cost budget is a guideline (D23): it gives notices, and never stops the run.
+ * the plan's tasks (in parallel when their files do not overlap, each on its own branch), a draft PR, the code review
+ * loop while CI runs, CI on the reviewed head, and a ready PR only when every criterion holds. A red CI or a failed
+ * review pass gets a repair round inside one budget, and a new review pass reviews the fixes (D14). Before the ready step
+ * and the merge, the host merges a base that moved (D16). Every step is in the ledger, so the same run ID resumes after
+ * a pause or a crash without repeating finished steps. The cost budget is a guideline (D23): it gives notices, and never stops the run.
  */
 export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<DevelopResult> {
   checkAllowedModels(input.models.review, input.allowedModels)
@@ -413,10 +413,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     return review
   }
 
-  // The repair loop (D14, G6). CI failures and failed review passes share one repair budget. CI runs after each round,
-  // and no review pass runs while CI is red. Before a round and after a blocked fixer, the failed checks run again one time.
-  // The fixes of a repair always go through a new review pass. All control comes from ledger steps, so a resumed run
-  // replays the loop and repeats no round.
+  // The repair loop (D14, G6). CI failures and failed review passes share one repair budget. No review pass waits for CI:
+  // the host reads the CI of the head when no pass is due, and a red CI is the cause of a round. Before a round and after
+  // a blocked fixer, the failed checks run again one time. The fixes of a repair always go through a new review pass. All
+  // control comes from ledger steps, so a resumed run replays the loop and repeats no round.
   // A ledger from before D14 has review passes after its CI-fix rounds. The repair rounds make new commits that those
   // passes did not review.
   if (!ledger.get('repair-workflow')) {
@@ -426,13 +426,9 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     ledger.put('repair-workflow', true)
   }
   let head = pushed
-  // D14. A docs or tests only change gets its first pass while GitHub CI runs on the build, and CI then checks the head
-  // after the pass. Another change waits for the CI of the build, so that its long passes do not review a build that CI
-  // fails. A ledger that has the CI of the build keeps that order.
-  const lightChange = async () => !input.full && (await triage(await dev.touchedFiles(input.base, head), async (path) => (await dev.tree.stat(`/${path}`)) !== null, false)).path === 'light'
-  const early = ledger.get('ci:ci.build.0') === undefined && (await step(ledger, 'early-pass', lightChange))
-  // The CI of the last checked commit, or null before the first. It checks the head only when its sha is the head.
-  let ci: Ci | null = early ? null : await waitCi('ci.build.0', head)
+  // The CI of the last checked commit, or null before the first. Only the CI of the head counts. The first pass does not
+  // wait for the CI of the build. A ledger from before that has the CI of the build, and keeps it.
+  let ci: Ci | null = ledger.get('ci:ci.build.0') !== undefined ? await waitCi('ci.build.0', head) : null
   // Why the head needs a new review pass, or null: a repair or a base merge with conflicts after the last pass. A clean
   // base merge needs no pass, because CI tests it (D22).
   let unreviewed: string | null = null
@@ -595,19 +591,22 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     // The cause that a rerun after a blocked fixer leaves for the next round.
     let carried: Cause | null = null
     for (;;) {
-      if (ci?.state === 'none') return finish('blocked', [], noCi(ci.sha), true)
+      // A push leaves the CI of the commit before it behind.
+      const current = ci?.sha === head ? ci : null
+      if (current?.state === 'none') return finish('blocked', [], noCi(current.sha), true)
       let cause: Cause
       let red = false
       if (carried) {
         cause = carried
         carried = null
-      } else if (ci?.state === 'fail') {
+      } else if (current?.state === 'fail') {
         // The rerun comes before the check of the budget, so a flaky job uses no round.
         if (await rerunCi()) continue
-        cause = ciCause(ci)
+        cause = ciCause(current)
         red = true
-      } else if (state.reviews.length < routed.passes || state.reviews.at(-1)?.pass !== true || unreviewed !== null || ledger.get(`step:review.${state.reviews.length + 1}`) !== undefined) {
-        // A ledger from before D22 can have a pass after a clean base merge. The replay runs it again from the ledger.
+      } else if (state.reviews.length < routed.passes || state.reviews.at(-1)?.pass !== true || unreviewed !== null || (current && ledger.get(`step:review.${state.reviews.length + 1}`) !== undefined)) {
+        // A ledger from before D22 can have a pass after a clean base merge and its CI. The replay runs it again from the
+        // ledger, after that CI, so that a replay keeps the order of the run.
         const pass = state.reviews.length + 1
         // A planned pass reviews the whole change. A pass after a repair reviews only the changes after the last pass (D22).
         const review = await reviewPass(pass, head, mergeBase, pass > routed.passes && reviewedAt !== head ? reviewedAt : null)
@@ -628,9 +627,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
           continue
         }
         cause = reviewCause(pass, rest ?? review, head)
-      } else if (ci?.sha !== head) {
-        // 7 and 8. CI on the head after the last PASS.
-        ci = await waitCi(`ci.final.${state.reviews.length}`, head)
+      } else if (!current) {
+        // 7 and 8. CI on the head after the last PASS. Its name has the head, because a head without a pass, for example
+        // after a clean base merge, also gets CI here.
+        ci = await waitCi(`ci.head.${head}`, head)
         continue
       } else return null
       if (state.repairs.length === repairRounds) {
@@ -670,7 +670,6 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
           if (!untouched) return finish('blocked', [], `The repair is blocked: ${log.blocked}`)
           head = await publish(`repair.${round}`)
           afterCleanMerge()
-          ci = await waitCi(`ci.repair.${round}`, head)
           continue
         }
         // After a base merge, the tree of the round is not the tree that CI tested, so no rerun.
@@ -688,7 +687,6 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
       head = await publish(`repair.${state.repairs.length}`)
       if (merge) reviewedAt = null
       unreviewed = 'a repair after the last pass'
-      ci = await waitCi(`ci.repair.${state.repairs.length}`, head)
     }
   }
 
@@ -781,7 +779,6 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         reviewedAt = null
         unreviewed = 'a base merge with conflicts after the last pass'
       } else afterCleanMerge()
-      ci = await waitCi(`ci.base.${n}`, head)
       const ended = await repairLoop(point)
       if (ended) return ended
       criteria = await judge()

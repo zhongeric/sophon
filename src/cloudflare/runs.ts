@@ -334,12 +334,13 @@ export abstract class Runs<Request extends RunRequest> extends DurableObject<Env
       // A paused run that polls keeps its view, so that the poll edits nothing.
       await status.update(row.state === 'paused' ? { cause: row.note, state: 'paused' } : { state: 'running' })
       const result = await this.execute(row.run, request, ledger, access.gh, posts, call)
-      this.setState(row.run, result.passed ? 'passed' : 'failed', '')
       await this.killJobs(row.run, ledger, call)
       const state = result.passed ? 'passed' : 'failed'
       if (result.needsUser) {
         await status.update({ state, link: await postSummary(ledger, posts, result.summary) })
       } else await status.update({ details: result.summary, state })
+      // The run ends after its status comment, so that a reset before the edit runs the end again from the ledger.
+      this.setState(row.run, state, '')
     } catch (error) {
       if (error instanceof PreflightFailed) {
         // A failed prerequisite does not fix itself, so the run waits for the admin resume without a D13 restart (D17).

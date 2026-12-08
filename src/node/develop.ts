@@ -32,7 +32,7 @@ const pausedExitCode = 3
 const usage = `Usage: npm run develop -- --ask <text> [options]
 
 Develops an ask into a ready PR: intake and your confirmation, a spec with --spec, a plan, builders for its
-tasks, a draft PR, CI, the code review loop, and up to 5 repair rounds for a red CI or a failed pass.
+tasks, a draft PR, the code review loop, CI, and up to 5 repair rounds for a red CI or a failed pass.
 The PR becomes ready only when every criterion holds. When ${repoConfigFile} has "merge", the host then merges
 the PR. Else you merge.
 

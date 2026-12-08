@@ -45,7 +45,7 @@ test('develop: a base that moves without a conflict, also on a file of the chang
   assert.deepEqual(requests.map((request) => [request.head, request.base]), [[built, input.base]])
   const ledger = fileLedger(join(dir, 'base-clean', 'state.json'))
   assert.deepEqual(ledger.get('step:base-check.1'), { result: { point: 'ready', base, moved: true, merge: { files: ['docs/base.md', 'src/sub.ts'], conflicts: [] } } })
-  for (const key of ['step:base-check.2', 'step:base-check.3', 'ci:ci.base.1']) assert.ok(ledger.get(key), key)
+  for (const key of ['step:base-check.2', 'step:base-check.3', `ci:ci.head.${head}`]) assert.ok(ledger.get(key), key)
   assert.equal(ledger.get('step:base-check.4'), undefined)
   assert.match(result.report, new RegExp(`^## Base merges\\n\\n- Before ready: ${base.slice(0, 12)}, clean\\. Files: docs/base\\.md, src/sub\\.ts\\n`, 'm'))
   assert.match(result.report, new RegExp(`^## Merge tries\\n\\n- Try 1: merged as ${mergeCommit}\\n`, 'm'))
@@ -133,12 +133,12 @@ test('develop: CI red only on the merge with a moved base gets the base merge be
   const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
-  const review = scriptedReview([[]], requests)
+  const review = scriptedReview([[], []], requests)
   const input = await developInput(repo, 'base-repair')
   // The base test imports src/sub.ts, which only the branch has, so the failure exists only on the merge with the base.
   const base = pushBase(origin, { 'test/base.test.ts': sources.baseTest })
   const script = developScript({ reproduce: { test: 'test/base.test.ts', fix: sources.subOfOne } })
-  // The run pauses at the CI of the repair. The resume replays the base check and the round.
+  // The run pauses at the CI of the repair, after its review pass. The resume replays the base check and the round.
   const first: Turn[] = []
   await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(script, first), input, pulls: pauseAtCi(github.pulls, 2), review, runId: 'base-repair' }), PausedError)
   const second: Turn[] = []
@@ -170,8 +170,8 @@ test('develop: CI red only on the merge with a moved base gets the base merge be
   assert.deepEqual(github.state.merges, [{ pr: 9, method: 'squash', sha: head }])
   execFileSync('git', ['--git-dir', origin, 'merge-base', '--is-ancestor', baseMerge, head])
   assert.equal(execFileSync('git', ['--git-dir', origin, 'show', `${head}:src/sub.ts`]).toString(), sources.subOfOne)
-  // The review pass reviewed the head from the new merge base.
-  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[head, base]])
+  // The first pass reviewed the built head from the old base, and the pass of the repair the head from the new merge base.
+  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[built, input.base], [head, base]])
 
   const ledger = fileLedger(join(dir, 'base-repair', 'state.json'))
   assert.deepEqual(ledger.get('step:base-check.repair.1'), {
@@ -187,7 +187,7 @@ test('develop: a conflict of the base merge before a CI repair round joins that 
   const { repo, origin } = developRepo(undefined, { merge: 'squash' })
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
-  const review = scriptedReview([[]], requests)
+  const review = scriptedReview([[], []], requests)
   const input = await developInput(repo, 'base-repair-conflict')
   const base = pushBase(origin, { 'src/sub.ts': 'export function sub(a: number, b: number): number {\n  return -(b - a)\n}\n', 'docs/base.md': '# Base\n' })
   const turns: Turn[] = []
@@ -218,7 +218,7 @@ test('develop: a conflict of the base merge before a CI repair round joins that 
   assert.equal(show('src/sub.ts'), sources.sub)
   assert.equal(hasConflictMarkers(show('src/sub.ts')), false)
   assert.equal(show('docs/base.md'), '# Base\n')
-  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[head, base]])
+  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[built, input.base], [head, base]])
   assert.deepEqual(github.state.merges, [{ pr: 9, method: 'squash', sha: head }])
   assert.deepEqual(fileLedger(join(dir, 'base-repair-conflict', 'state.json')).get('step:finish-merge.repair.1'), { result: [] })
   assert.match(result.report, new RegExp(`^- Round 1, CI: CI \\(pull_request\\) failed on ${built.slice(0, 12)}\\. repair 1: the conflicts of the base merge are resolved$`, 'm'))
@@ -247,7 +247,8 @@ test('develop: when the base merge before a CI repair round fixes the failure an
   assert.deepEqual(parents(origin, head), [built, base])
   // The rerun of the red CI comes before the round and fails.
   assert.deepEqual(github.state.reruns, [1])
-  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[head, base]])
+  // The pass reviewed the built head. The clean base merge of the round needs no pass (D22).
+  assert.deepEqual(requests.map((request) => [request.head, request.base]), [[built, input.base]])
   assert.deepEqual(github.state.merges, [{ pr: 9, method: 'squash', sha: head }])
   assert.deepEqual(fileLedger(join(dir, 'base-fixes', 'state.json')).get('step:blocked.1'), { result: true })
   assert.match(result.report, /^- Round 1, CI: CI \(pull_request\) failed on [0-9a-f]{12}\. Blocked: the failure does not occur here$/m)
@@ -272,7 +273,7 @@ test('develop: a conflicted CI repair skips unchanged task-scoped base files but
   const turns: Turn[] = []
   const script = developScript()
   const result = await runDevelop(repo, runsDir(t), {
-    input, pulls: github.pulls, review: scriptedReview([[]], []), runId: 'base-repair-rules',
+    input, pulls: github.pulls, review: scriptedReview([[], []], []), runId: 'base-repair-rules',
     dispatch: scriptedDispatch((turn) => {
       if (turn.role !== 'builder' || turn.output !== null || !/Repair round 1 of/.test(turn.request)) return script(turn)
       return {
@@ -310,7 +311,7 @@ test('develop: a resumed ledger with a repair round from before the base check o
   const { repo, origin } = developRepo()
   const dir = runsDir(t)
   const github = fakePulls([false, true])
-  const review = scriptedReview([[]], [])
+  const review = scriptedReview([[], []], [])
   const input = await developInput(repo, 'old-repair')
   await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), []), input, pulls: pauseAtCi(github.pulls, 2), review, runId: 'old-repair' }), PausedError)
   const path = join(dir, 'old-repair', 'state.json')
@@ -353,7 +354,7 @@ test('develop: a merge that GitHub refuses as stale gets a base check, CI again 
   assert.deepEqual(github.state.merges.map((call) => call.sha), [built, head])
   assert.equal(requests.length, 1)
   const ledger = fileLedger(join(dir, 'stale', 'state.json'))
-  for (const key of ['step:merge', 'step:merge.2', 'ci:ci.base.1']) assert.ok(ledger.get(key), key)
+  for (const key of ['step:merge', 'step:merge.2', `ci:ci.head.${head}`]) assert.ok(ledger.get(key), key)
   assert.equal((ledger.get<{ result: { point: string } }>('step:base-check.3'))?.result.point, 'merge')
   assert.match(result.report, new RegExp(`^- Before the merge: ${base.slice(0, 12)}, clean\\. Files: docs/base\\.md$`, 'm'))
   assert.match(result.report, new RegExp(`^## Merge tries\\n\\n- Try 1: refused \\(stale\\): ${stale.replace(/\./g, '\\.')}\\n- Try 2: merged as ${mergeCommit}\\n`, 'm'))
@@ -369,7 +370,7 @@ test('develop: a resume after a review pass with fixes and a base merge replays 
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const scripted = scriptedReview([[]], requests)
-  // The review pass makes a fix commit on the head, so that ci.final.1 records the head before the base merge.
+  // The review pass makes a fix commit on the head, so that CI checks the fixed head before the base merge.
   const review: typeof scripted = async (request) => {
     const result = await scripted(request)
     const fixed = execFileSync('git', ['commit-tree', '--no-gpg-sign', '-m', 'review fix', '-p', request.head, `${request.head}^{tree}`], {
@@ -380,8 +381,8 @@ test('develop: a resume after a review pass with fixes and a base merge replays 
   }
   const input = await developInput(repo, 'base-resume')
   const base = pushBase(origin, { 'docs/base.md': '# Base\n' })
-  // The run pauses at the CI of the base merge, the third commit with CI.
-  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), []), input, pulls: pauseAtCi(github.pulls, 3), review, runId: 'base-resume' }), PausedError)
+  // The run pauses at the CI of the base merge, the second commit with CI. The pass of the built head did not wait for CI.
+  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), []), input, pulls: pauseAtCi(github.pulls, 2), review, runId: 'base-resume' }), PausedError)
   const turns: Turn[] = []
   const result = await runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), turns), input, pulls: github.pulls, review, runId: 'base-resume' })
   assert.equal(result.status, 'ready', result.report)
@@ -389,8 +390,9 @@ test('develop: a resume after a review pass with fixes and a base merge replays 
 
   // The resume ran no second review pass and no second base merge. The head is the merge of the fixed head and the base.
   assert.equal(requests.length, 1)
-  assert.equal(github.state.shas.length, 3)
-  const [built, fixed, head] = github.state.shas as [string, string, string]
+  assert.equal(github.state.shas.length, 2)
+  const built = requests[0]!.head
+  const [fixed, head] = github.state.shas as [string, string]
   assert.deepEqual(parents(origin, fixed), [built])
   assert.deepEqual(parents(origin, head), [fixed, base])
   const ledger = fileLedger(join(dir, 'base-resume', 'state.json'))
@@ -432,7 +434,7 @@ test('develop: a pre-D14 CI-fix without a review enters the repair loop and resu
   const dir = runsDir(t)
   const github = fakePulls([false, true])
   const requests: ReviewRequest[] = []
-  const review = scriptedReview([[{ name: 'Checks green', ok: false, detail: 'no test checks mul(2, 3)' }], []], requests)
+  const review = scriptedReview([[{ name: 'Checks green', ok: false, detail: 'no test checks mul(2, 3)' }], [], []], requests)
   const pulls = { ...github.pulls, open: async () => { throw new PausedError('before the repair loop') } }
   await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), []), pulls, review, runId: 'old-ci-fix' }), PausedError)
   const path = join(dir, 'old-ci-fix', 'state.json')
@@ -441,23 +443,24 @@ test('develop: a pre-D14 CI-fix without a review enters the repair loop and resu
   assert.equal(ledger.get('repair-workflow'), undefined)
   assert.equal(ledger.get('step:review.1'), undefined)
 
-  // The new loop repairs CI, records review pass 1, and pauses at the CI of repair round 2.
+  // The new loop repairs the failed pass 1, records pass 2 of the repair, and pauses at the first CI, which is red.
   const first: Turn[] = []
-  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 3), review, runId: 'old-ci-fix' }), PausedError)
-  assert.deepEqual(repairRounds(first), ['1', '2'])
+  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 1), review, runId: 'old-ci-fix' }), PausedError)
+  assert.deepEqual(repairRounds(first), ['1'])
   const paused = fileLedger(path)
   assert.equal(paused.get('repair-workflow'), true)
-  for (const key of ['step:ci-fix.1', 'step:repair.1', 'step:review.1', 'step:repair.2']) assert.ok(paused.get(key), key)
-  assert.deepEqual(requests.map((request) => request.runId), ['old-ci-fix-review-1'])
+  for (const key of ['step:ci-fix.1', 'step:review.1', 'step:repair.1', 'step:review.2']) assert.ok(paused.get(key), key)
+  assert.deepEqual(requests.map((request) => request.runId), ['old-ci-fix-review-1', 'old-ci-fix-review-2'])
 
+  // The resume repairs the red CI, and pass 3 reviews that round.
   const second: Turn[] = []
   const result = await runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), second), pulls: github.pulls, review, runId: 'old-ci-fix' })
   assert.equal(result.status, 'ready', result.report)
-  assert.deepEqual(repairRounds(second), [])
+  assert.deepEqual(repairRounds(second), ['2'])
   assert.ok(!second.some((turn) => /Build task/.test(turn.request)))
-  assert.deepEqual(requests.map((request) => request.runId), ['old-ci-fix-review-1', 'old-ci-fix-review-2'])
+  assert.deepEqual(requests.map((request) => request.runId), ['old-ci-fix-review-1', 'old-ci-fix-review-2', 'old-ci-fix-review-3'])
   assert.notEqual(requests[1]!.head, requests[0]!.head)
-  assert.equal(requests[1]!.head, github.state.shas.at(-1))
+  assert.equal(requests[2]!.head, github.state.shas.at(-1))
   assert.equal(fileLedger(path).get('step:repair.3'), undefined)
   assert.deepEqual(github.state.ready, [9])
 })

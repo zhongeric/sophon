@@ -11,6 +11,8 @@ import { failureMessage, kindOf, schedule, simulate, violations, type Trace } fr
 const bugSeeds: number[] = [
   // A reset between the post of the status comment and the put of its ID posted a second status comment (D21).
   27,
+  // A reset between the end of a review run and the last edit of its status comment left the comment at running.
+  36,
 ]
 
 /** A positive integer from the environment, or the default when the variable is not set. */

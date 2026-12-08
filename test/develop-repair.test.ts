@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { PausedError } from '../src/core/questions.ts'
-import { develop, type ReviewRequest } from '../src/core/workflows/develop.ts'
+import { develop, type DevelopDeps, type ReviewRequest } from '../src/core/workflows/develop.ts'
 import { fileLedger } from '../src/node/ledger.ts'
 import { developScript, developRepo, fakePulls, mergeCommit, pauseAtCi, runDevelop, scriptedReview } from './support/develop.ts'
 import { scriptedDispatch, type Turn } from './support/scripted-model.ts'
@@ -19,15 +19,17 @@ const repairTexts = (turns: Turn[]) => turns.filter((turn) => turn.role === 'bui
 /** A box check that failed in the final checks of a review pass. The config runs it again with a command that passes. */
 const flakySmoke = { name: 'smoke', command: 'node -e "process.exit(0)"', output: 'EADDRINUSE: address already in use' }
 
-test('develop: CI red two times gets two repair rounds, then a review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
+test('develop: CI red two times gets two repair rounds, each with a review pass before its CI, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
   const dir = runsDir(t)
   const github = fakePulls([false, false, true])
-  // The run pauses at the CI of the first repair.
+  // The run pauses at the CI of the first repair, after the pass of the build, round 1 and the pass of round 1.
   const first: Turn[] = []
   await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 2), runId: 'red-ci' }), PausedError)
   assert.deepEqual(repairRounds(first), ['1'])
-  assert.ok(!first.some((turn) => turn.role === 'intent'))
+  // No pass waited for CI: the passes of the build and of round 1 ran before the host read their CI.
+  const paused = fileLedger(join(dir, 'red-ci', 'state.json'))
+  assert.deepEqual([paused.get('step:review.1') !== undefined, paused.get('step:review.2') !== undefined, paused.get('step:review.3')], [true, true, undefined])
   assert.match(repairTexts(first)[0] ?? '', /# CI failed on [0-9a-f]{12}.*- CI \(pull_request\): https:\/\/ci\.example\//s)
   // A CI cause has no failed checks of a review pass, so the fixer gets no /review/check-failure.txt.
   assert.doesNotMatch(repairTexts(first)[0] ?? '', /check-failure/)
@@ -36,32 +38,32 @@ test('develop: CI red two times gets two repair rounds, then a review pass, and 
   const second: Turn[] = []
   const result = await runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), second), pulls: github.pulls, runId: 'red-ci' })
   assert.equal(result.status, 'ready', result.report)
-  // The resumed run did not repeat the build or round 1. No review pass ran while CI was red.
+  // The resumed run did not repeat the build, round 1 or a pass. Only round 2 got a new pass.
   assert.deepEqual(repairRounds(second), ['2'])
   assert.ok(!second.some((turn) => /Build task/.test(turn.request)))
   assert.ok(second.some((turn) => turn.role === 'intent'))
   assert.equal(github.state.shas.length, 3)
   const ledger = fileLedger(join(dir, 'red-ci', 'state.json'))
-  for (const key of ['step:repair.1', 'step:repair.2', 'ci:ci.repair.1', 'ci:ci.repair.2', 'step:review.1']) assert.ok(ledger.get(key), key)
-  for (const key of ['step:repair.3', 'step:review.2']) assert.equal(ledger.get(key), undefined, key)
+  for (const key of ['step:repair.1', 'step:repair.2', 'step:review.1', 'step:review.2', 'step:review.3', ...github.state.shas.map((sha) => `ci:ci.head.${sha}`)]) assert.ok(ledger.get(key), key)
+  for (const key of ['step:repair.3', 'step:review.4']) assert.equal(ledger.get(key), undefined, key)
   assert.match(result.report, /^- Round 1, CI: CI \(pull_request\) failed on [0-9a-f]{12}\. repair 1: mul\(2, 3\) is 6$/m)
   assert.match(result.report, /^- Round 2, CI: CI \(pull_request\) failed on [0-9a-f]{12}\. repair 2: mul\(2, 3\) is 6$/m)
-  assert.match(result.report, /^- \[x\] Review loop PASS on the head, at least 1 pass: pass 1: PASS$/m)
+  assert.match(result.report, /^- \[x\] Review loop PASS on the head, at least 1 pass: pass 1: PASS, pass 2: PASS, pass 3: PASS$/m)
   assert.ok(visibleLines(result.report).length <= 10, result.report)
 })
 
-test('develop: a failed intent check gets a repair round and a second review pass, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
+test('develop: a failed intent check gets a repair round and a second review pass before CI, and a resume in the middle repeats no round', { timeout: 240_000 }, async (t) => {
   const { repo } = developRepo()
   const dir = runsDir(t)
   const github = fakePulls([true])
   const requests: ReviewRequest[] = []
   const intentGap = { name: 'Intent reviewer affirms the original ask', ok: false, detail: 'no test checks mul(2, 3)' }
   const review = scriptedReview([[intentGap], []], requests)
-  // The run pauses at the CI of the repair, after review pass 1 and repair round 1.
+  // The run pauses at the first CI that it reads: the CI of the repair, after review pass 1, repair round 1 and review pass 2.
   const first: Turn[] = []
-  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 2), review, runId: 'intent' }), PausedError)
+  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 1), review, runId: 'intent' }), PausedError)
   assert.deepEqual(repairRounds(first), ['1'])
-  assert.deepEqual(requests.map((request) => request.runId), ['intent-review-1'])
+  assert.deepEqual(requests.map((request) => request.runId), ['intent-review-1', 'intent-review-2'])
   const read = repairTexts(first)[0] ?? ''
   assert.match(read, /# Review pass 1 failed on [0-9a-f]{12}.*- Intent reviewer affirms the original ask: no test checks mul\(2, 3\)/s)
   assert.doesNotMatch(read, /Checks green/)
@@ -78,8 +80,8 @@ test('develop: a failed intent check gets a repair round and a second review pas
   assert.deepEqual(requests.map((request) => request.from), [undefined, requests[0]!.head])
   assert.match(result.report, new RegExp(`^- Pass 2: PASS, \`TRIAGE path=full\`, the changes after ${requests[0]!.head.slice(0, 12)}, no fixes$`, 'm'))
   const ledger = fileLedger(join(dir, 'intent', 'state.json'))
-  for (const key of ['step:repair.1', 'ci:ci.repair.1', 'step:review.2']) assert.ok(ledger.get(key), key)
-  for (const key of ['step:repair.2', 'ci:ci.repair.2']) assert.equal(ledger.get(key), undefined, key)
+  for (const key of ['step:repair.1', 'step:review.2', `ci:ci.head.${requests[1]!.head}`]) assert.ok(ledger.get(key), key)
+  for (const key of ['step:repair.2', 'step:review.3']) assert.equal(ledger.get(key), undefined, key)
   assert.match(result.report, /^- \[x\] Review loop PASS on the head, at least 1 pass: pass 1: FAIL, pass 2: PASS$/m)
   assert.match(result.report, /^- Round 1, review pass 1: failed: Intent reviewer affirms the original ask\. repair 1: mul\(2, 3\) is 6$/m)
   assert.deepEqual(github.state.ready, [9])
@@ -168,7 +170,8 @@ test('develop: a fixer that blocks gets a rerun of the failed box check, and the
   const second = turns.find((turn) => turn.role === 'builder' && turn.output === null && /Repair round 2 of/.test(turn.request))?.request ?? ''
   assert.doesNotMatch(second.slice(second.lastIndexOf('Repair round')), /check-failure/)
   assert.equal(requests.length, 2)
-  const head = (github.state.shas[0] ?? '').slice(0, 12)
+  // The box check ran again on the head of pass 1, which CI never read.
+  const head = requests[0]!.head.slice(0, 12)
   assert.match(result.report, new RegExp(`^## Reruns\n\n- smoke on ${head}: flaky$`, 'm'))
   assert.match(result.report, /^- Round 1, review pass 1: failed: Checks green, Intent reviewer affirms the original ask\. Blocked: the failure does not occur here$/m)
   assert.match(result.report, /^- Round 2, review pass 1: failed: Intent reviewer affirms the original ask\. repair 2: mul\(2, 3\) is 6$/m)
@@ -178,7 +181,8 @@ test('develop: a rerun that GitHub refuses with 403 is in the report, and the re
   const { repo } = developRepo()
   const github = fakePulls([false, true], { rerun: [403] })
   const turns: Turn[] = []
-  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[]], []), runId: 'refused-rerun' })
+  // The pass of the build, then the pass of the repair.
+  const result = await runDevelop(repo, runsDir(t), { dispatch: scriptedDispatch(developScript(), turns), pulls: github.pulls, review: scriptedReview([[], []], []), runId: 'refused-rerun' })
 
   assert.equal(result.status, 'ready', result.report)
   assert.deepEqual(github.state.reruns, [1])
@@ -218,9 +222,17 @@ test('develop: a review that fails 6 times ends failed after 5 repair rounds, do
   const requests: ReviewRequest[] = []
   const failing = (pass: number) => [{ name: 'Checks green', ok: false, detail: `failed: tests (pass ${pass})` }]
   const review = scriptedReview([1, 2, 3, 4, 5, 6].map(failing), requests)
-  // The run pauses at the CI of repair round 3.
+  // No pass passes, so the run reads no CI. It pauses at review pass 4, after repair round 3.
+  let paused = false
+  const pausing: DevelopDeps['review'] = async (request) => {
+    if (!paused && requests.length === 3) {
+      paused = true
+      throw new PausedError('waiting for review pass 4')
+    }
+    return review(request)
+  }
   const first: Turn[] = []
-  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: pauseAtCi(github.pulls, 4), review, runId: 'failing' }), PausedError)
+  await assert.rejects(runDevelop(repo, dir, { dispatch: scriptedDispatch(developScript(), first), pulls: github.pulls, review: pausing, runId: 'failing' }), PausedError)
   assert.deepEqual(repairRounds(first), ['1', '2', '3'])
   assert.equal(requests.length, 3)
 
@@ -231,8 +243,9 @@ test('develop: a review that fails 6 times ends failed after 5 repair rounds, do
   assert.deepEqual(requests.map((request) => request.runId), [1, 2, 3, 4, 5, 6].map((pass) => `failing-review-${pass}`))
   assert.match(repairTexts(second)[1] ?? '', /- Checks green: failed: tests \(pass 5\)/)
   const ledger = fileLedger(join(dir, 'failing', 'state.json'))
-  for (const key of ['step:repair.5', 'ci:ci.repair.5', 'step:review.6']) assert.ok(ledger.get(key), key)
-  for (const key of ['step:repair.6', 'ci:ci.repair.6', 'step:review.7']) assert.equal(ledger.get(key), undefined, key)
+  for (const key of ['step:repair.5', 'step:review.6']) assert.ok(ledger.get(key), key)
+  for (const key of ['step:repair.6', 'step:review.7']) assert.equal(ledger.get(key), undefined, key)
+  assert.deepEqual(github.state.shas, [])
   assert.match(result.report, /^The run used its 5 repair rounds\. The last cause: review pass 6, failed: Checks green\. The PR stays draft\.$/m)
   assert.match(result.report, /^- Round 5, review pass 5: failed: Checks green\. repair 5: mul\(2, 3\) is 6$/m)
   assert.doesNotMatch(result.report, /^- Round 6/m)
