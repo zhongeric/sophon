@@ -33,7 +33,7 @@ Status: phases 1 and 2 are built. With its secrets set, the Worker acts as the A
 
 ## Rollout
 
-1. Token provider, `GITHUB_TOKEN` fallback without App secrets. Check if GitHub marks bot commits verified. Exit:
+1. Token provider, `GITHUB_TOKEN` fallback without App secrets. Check whether GitHub marks bot commits verified. Exit:
    a sophon development run posts only as the bot.
 2. Questions mention the answerers. Exit: a posted question notifies the owner.
 3. App webhook and secret. Exit: `/develop` on an issue starts a run without a repository webhook.

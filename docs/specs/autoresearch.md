@@ -103,7 +103,7 @@ interval between moves of the best.
    the number of tries.
 3. An independent run with new seeds agrees, on other machines of the same type if the score depends on hardware.
 4. A skeptic fails to find an evaluator hole.
-5. A tag records if the gain transfers to other bases or held-out cases.
+5. A tag records whether the gain transfers to other bases or held-out cases.
 
 ### 5.2 For agent-factory
 
@@ -146,7 +146,7 @@ These principles of the current workflows hold without exception:
 
 ## 8. Open questions
 
-1. What budget share goes to tools versus direct attempts? Tool life depends on how fast the reference moves.
+1. What budget share goes to tools or to direct attempts? Tool life depends on how fast the reference moves.
 2. How can a campaign estimate the value of a technique on a new base before a try?
 3. Which tier accepts when the official evaluator is outside our control and rate-limited?
 4. How does the scheduler keep diversity without budget on weak lines?
