@@ -1,13 +1,10 @@
 # Spec: the campaign workflow
 
-Status: C0 is built: the machine prices, the bounds and the pass rules of the ladder, and the `campaign` config. The
-rest is a design. Section 17 is the build plan.
+Status: phase C0 of the build plan (section 17) is built. The rest is a design.
 
-This spec defines the campaign workflow: the layer above runs that [the autoresearch vision](autoresearch.md) asks
-for. The vision gives the case, the lessons and the criteria. This spec gives the design. The design rules of
-`AGENTS.md` and section 6 of the vision stay.
-
-The terms of the vision hold. These terms are new:
+This spec gives the design of the campaign workflow: the layer above runs that [the autoresearch vision](autoresearch.md)
+asks for. The vision gives the case, the lessons and the criteria. The design rules of `AGENTS.md`, section 6 of the
+vision and the terms of the vision apply. New terms:
 
 - **A candidate** is one version of the artifact in the archive, with its tree, its parent and its scores.
 - **The base** of a step is the candidate that the step starts from.
@@ -20,16 +17,13 @@ The terms of the vision hold. These terms are new:
 
 ## 1. Principles
 
-1. **The campaign is code.** The host selects each step with a formula, and records the inputs of each selection. No
-   agent selects a step (SD1, RD1).
+1. **The campaign is code.** The host selects each step with a formula, and records its inputs (CD1, SD1, RD1).
 2. **Code first, also between runs.** The ladder, the feed, replays, leases and delivery are jobs and host steps.
    Agents build ideas, techniques and tools, and look for holes in the evaluator (SD2).
-3. **An agent cannot reach the evaluator of its work.** The contract is frozen, its files are protected, and each tier
-   job puts them over the candidate (SD3).
-4. **Tries are short.** Each try gets the same budget as a guideline, and the host compares tries by their gain for
-   each USD. Agents do better on short budgets (section 3 of the vision).
-5. **Good work finishes.** A budget or a deadline stops only the start of new steps. It never stops a step that runs,
-   the ladder of its candidate, or a delivery (CD10).
+3. **An agent cannot reach the evaluator of its work** (CD2, SD3).
+4. **Tries are short.** Each try gets the same budget, and the scheduler compares tries by their gain for each USD
+   (CD5, section 7.1). Agents do better on short budgets (section 3 of the vision).
+5. **Good work finishes.** A budget or a deadline stops only the start of new steps (CD10).
 6. **No machine outlives its host.** A lease ends at its provider when the host stops.
 7. **The log is the truth.** The archive, the scheduler state and the report are views of the log of the campaign
    (SD5). A replay of the log gives the same selections.
@@ -49,8 +43,7 @@ start ─▶ freeze the contract ─▶ the first reference and the first base
 - The campaign object starts each step as a child object. The step object does its swarm run, its jobs or its lease,
   and sends one report to the campaign. Thus the campaign object never waits for a step, and steps run at the same
   time (SD1).
-- The campaign object wakes for a report and for an answer of the user. It also wakes at the times that it sets: the
-  next feed and the end of each lease.
+- The campaign object wakes for a report, for an answer of the user, for the next feed and for the end of each lease.
 - The first base is the tree of the base commit. With a feed, the import of the outside best is also a base
   (section 8).
 
@@ -103,7 +96,7 @@ repository, as in RD6.
 | `budget`, `deadline` | The guidelines of the campaign (section 7.3). `--budget` replaces `budget`, as in the other workflows. `deadline` is a date, or a time with a zone | None |
 | `timeouts` | The timeout in ms of each command, by tier or command name | 30 minutes |
 
-The last line of a command output that is not empty is a JSON object, as in a research config:
+As in a research config, the last line of a command output that is not empty is a JSON object:
 
 | Command | Placeholders | Last line |
 | --- | --- | --- |
@@ -119,7 +112,7 @@ The last line of a command output that is not empty is a JSON object, as in a re
 - `{seed}` is a random integer that the host makes and records. No agent gives a seed.
 - `{holdout}` is the quoted path of the holdout of the tier in the checkout of the job (section 5.4).
 - `prepare`, `check` and `submit` run on the tree of the candidate for delivery.
-- A non-zero exit, a timeout, or a last line that does not have this shape fails the command, as in a research run.
+- A non-zero exit, a timeout, or a last line with a different shape fails the command.
 
 ## 4. The archive
 
@@ -190,7 +183,7 @@ type Lease = { id: string; machine: string; started: number; ends: number; ended
 - Each tier job runs on the base commit, then the overlay of the candidate, then the frozen `evaluator` files. A later
   layer wins (`job-keys.ts`), so a candidate cannot change its evaluator.
 - A change of the contract or of the evaluator files is a new version. It needs a reason, and a `user` question with
-  rule `decision` (D11).
+  rule `decision` (D11, CD2).
 
 ### 5.3 Pass rules
 
@@ -255,9 +248,8 @@ A value beats another value when it is lower for the goal `min`, and higher for 
   of its root is `artifact`, and its root oracle is `gates`.
 - The units of a try can call `run_screen`: the screen tier on the tree of the unit, with a host seed. It gives the
   values and the estimate. No other tier is a tool, so the data of the other tiers stays out of reach.
-- `try_budget` is a guideline, and the run of a try has no G6 budget. When the spend of a try gets to `try_budget`, its
-  root gets one message with the spend. The try continues to its end (CD10).
-- At two times `try_budget`, the host also posts a notice to the user, who can end the try with
+- The run of a try has no G6 budget. At `try_budget`, its root gets one message with the spend, and the try continues
+  (CD10). At two times `try_budget`, the host posts a notice to the user, who can end the try with
   `npm run campaign -- cancel <step>`.
 - The union of the root goes to the archive as a candidate, not to a PR. The summary of the root is its first note.
 
@@ -273,7 +265,7 @@ steps run, and while no stop of section 7.3 applies. The value is `P × G × L /
 | P | The chance of a gain | A draw from a Beta posterior of the earlier steps of the same operator on the same lineage, with the prior Beta(1, 1). A success is a pass at the next tier: the screen tier after a try or a replay, and the tier that a `promote` runs. A replay uses the record of its technique. This draw is Thompson sampling. |
 | G | The expected gain | The mean gain of the earlier successes of the same operator. Before the first success, the margin, or the estimate of a proposal. |
 | L | The part of the gain that has value at delivery, from 0 to 1 | The interval between moves of the reference, divided by the expected time of the step and of delivery, at most 1. With a fixed reference, 1. |
-| C | The expected cost in USD | The mean real cost of the earlier steps of the same operator, or `try_budget` before the first, plus the machine cost of its tiers. A try that spends more than its budget thus lowers the value of the next tries of its operator. |
+| C | The expected cost in USD | The mean real cost of the earlier steps of the same operator, or `try_budget` before the first, plus the machine cost of its tiers. |
 
 - `promote`, `replay` and `import` are jobs with a low cost, so they usually have the highest value (principle 2).
 - At least 20% of the tries go to lineages other than the best one (CG4). At most 20% of the spend goes to `tool`
@@ -287,14 +279,13 @@ steps run, and while no stop of section 7.3 applies. The value is `P × G × L /
 
 1. The scheduler selects no more steps from an older base.
 2. The host cancels a try that runs when its base does not beat the new reference by more than the expected gain of
-   the try. Such a try cannot give a gain over the new reference.
+   the try.
 3. Each accepted candidate that does not beat the new reference by the margin gets the state `stale`.
 4. The scheduler adds a `replay` of each technique on the new base.
 
 ### 7.3 The stop
 
-A stop ends only the start of new steps. The steps that run continue to their end, and their candidates go up the
-ladder and to delivery (CD10).
+Each stop applies only to new steps (CD10).
 
 - At the deadline, the host posts a notice. When no step runs, the campaign ends.
 - At the budget, the host posts a notice. When no step runs, the host asks the user to raise the budget or to end the
@@ -333,9 +324,8 @@ ladder and to delivery (CD10).
 - The machine of a lease runs only jobs. It pulls the manifest and the blobs of each job by hash, as in section 8.2 of
   the swarm spec. It gets no secret, and no network other than the blob pulls.
 - A lease writes its result to the archive: the outputs of its jobs, its seconds, its idle seconds and its USD.
-- `MACHINE_PRICES` gives the USD for each hour of each instance type, as `MODEL_PRICES` does for models (CD5).
-- The spend of a campaign is the cost of the models plus the cost of the machines. The host compares it with the budget
-  only before it starts a new step (section 7.3).
+- `MACHINE_PRICES` gives the USD for each hour of each instance type, as `MODEL_PRICES` does for models. The spend of
+  a campaign is the sum of the two (CD5). The host compares it with the budget only before it starts a new step (CD10).
 - When a campaign has a budget and a machine kind has no price, the preflight fails, as it does for a model.
 
 ## 10. Delivery
@@ -350,8 +340,7 @@ best accepted candidate ─▶ prepare (on a lease) ─▶ official check ─▶
   tier.
 - `check` sends the candidate to the official evaluator, one time for each candidate. A refusal gives the state
   `refused`, with its reason. Each check is a data point of the precision (section 12).
-- Only a `/go` from an allowed login starts `submit`, also with standing answers (CD7). With `"submit": "standing"` in
-  the contract, the host submits with no `/go`.
+- Only a `/go` from an allowed login, or `"submit": "standing"` in the contract, starts `submit` (CD7).
 - The post that asks for the `/go` gives the candidate, its scores and its margin. It also gives the credits: the prior
   work in the notes of its steps (lesson 8 of the vision).
 - The host submits one time for each candidate, also across a restart (`postOnce`). The receipt goes to the log.
@@ -362,8 +351,7 @@ best accepted candidate ─▶ prepare (on a lease) ─▶ official check ─▶
 - **Start.** `npm run campaign -- --repo <path> [--base <branch>] [--budget <usd>]`. `--campaign <id>` resumes a
   campaign. `status` and `report` read it. `import --branch <branch>` adds a candidate that a person or another run
   made.
-- **Platform (CD8).** Node first, on a server that does not sleep. Later, Cloudflare hosts the same logic in a Durable
-  Object (`UnitLogicObject`), with its alarm as `wakeAt`.
+- **Platform (CD8).** Later, a Durable Object (`UnitLogicObject`) hosts the same logic, with its alarm as `wakeAt`.
 - **Preflight (D17).** At the start and at each restart, the host checks Docker, the egress origins and each provider
   key, with one small request. It refuses each credential that can ask a person for input, for example `--claude-plan`
   or a signing key with a passphrase.
@@ -441,17 +429,17 @@ Each measure of section 5.2 of the vision is a view of the log:
 
 | # | Conflict | Decision |
 | --- | --- | --- |
-| CD1 | The host selects each step of a campaign, or an agent plans the campaign | The host. The campaign object selects each step with the formula of section 7, and records its inputs. Agents give ideas, and the formula selects. The campaign is the manager of its steps, as in SD1. |
-| CD2 | The evaluator in the tree of the candidate, or over it | Over it. The contract and the evaluator files are frozen at the start, with a hash, and protected. Each tier job puts them over the candidate as the last layer. A change is a new version that the user approves (D11, rule `decision`). |
-| CD3 | The official evaluator as the acceptance tier, or our own last tier | Our own last tier. It runs two times with new host seeds on two machines of one kind. Its bound has a correction for the count of tries. The official check comes only before submission, one time for each candidate, and its result measures the precision. |
+| CD1 | The host selects each step of a campaign, or an agent plans the campaign | The host, with the formula of section 7, and it records the inputs. Agents give ideas, and the formula selects. The campaign is the manager of its steps, as in SD1. |
+| CD2 | The evaluator in the tree of the candidate, or over it | Over it. The contract and the evaluator files are frozen at the start with a hash, protected, and the last layer of each tier job. A change is a new version that the user approves (D11, rule `decision`). |
+| CD3 | The official evaluator as the acceptance tier, or our own last tier | Our own last tier: two runs with new host seeds on two machines of one kind, and a bound with a correction for the count of tries (section 5.3). The official check comes only before submission, one time for each candidate, and its result measures the precision. |
 | CD4 | A technique as a diff, or as a script that reads the artifact | A script. The `distill` step writes it, and the host accepts it only when it makes the gain again on its own base. A replay is a job, not an agent (SD2, lesson 4 of the vision). |
 | CD5 | A budget for models only, or one cost | One cost. `MACHINE_PRICES` is next to `MODEL_PRICES`, and the spend of a campaign is the sum of the two. Each try gets the same budget, as a guideline (CD10). |
-| CD6 | Leases that the host ends, or leases that end by themselves | By themselves, when the host stops. The provider gets an end time 30 minutes later, and the host moves it later while a job runs. Thus a lease never stops a job of a live host. |
+| CD6 | Leases that the host ends, or leases that end by themselves | By themselves, when the host stops: an end time at the provider that the host moves later while a job runs (section 9). Thus a lease never stops a job of a live host. |
 | CD7 | Submission by the host, or by the user | Only a `/go` from an allowed login starts `submit`, also with standing answers (principle 4 of the development workflow). `"submit": "standing"` in the contract on the base branch is the standing permission, as `merge` is. |
 | CD8 | Cloudflare first, or Node on a server first | Node first, on a server that does not sleep, because tries on Cloudflare wait for the exit of S2. The campaign object is a `UnitLogic`, so Cloudflare hosts it later with no change to the logic. |
 | CD9 | A lower tier passes on a bound, or on an estimate | On an estimate. Only the acceptance tier uses a bound with a correction. A strict bound at a tier with a low cost loses real gains. |
-| CD10 | A budget that stops work, or a budget as a guideline | A guideline, as D23 is for the other workflows. Finished good work has more value than a budget that the host obeys exactly. A budget or a deadline stops only the start of new steps. No budget stops a step that runs, the ladder of its candidate, or a delivery. At `try_budget`, the root of the try gets a message. The scheduler uses the real spend in C, and the report gives the spend against each guideline. |
-| CD11 | The first provider of leases: a cloud with its own end time, or vast.ai | vast.ai. It rents consumer GPUs for less than other clouds, bills by the second, and the ECDSA.fail notebook already rents there (\`deploy/cluster.sh\`). Its end time is in the label of the instance, and a watchdog on the machine enforces it (section 9). |
+| CD10 | A budget that stops work, or a budget as a guideline | A guideline, as D23 is for the other workflows. Finished good work has more value than a budget that the host obeys exactly. A budget or a deadline stops only the start of new steps, never a step that runs, the ladder of its candidate, or a delivery. At `try_budget`, the root of the try gets a message. The scheduler uses the real spend in C, so a try that spends more lowers the value of the next tries of its operator. The report gives the spend against each guideline. |
+| CD11 | The first provider of leases: a cloud with its own end time, or vast.ai | vast.ai. It rents consumer GPUs for less than other clouds, bills by the second, and the ECDSA.fail notebook already rents there (`deploy/cluster.sh`). Its end time is in the label of the instance, and a watchdog on the machine enforces it (section 9). |
 
 ## 16. Gaps
 
@@ -483,7 +471,7 @@ Each measure of section 5.2 of the vision is a view of the log:
 | C4 | Tries, proposals, surveys, `distill`, the skeptic, the transfer tag, tools and the scheduler. | A campaign on a fixed target runs for 24 hours with no person. It gets verified gains with 0 manual steps, and a replay of its log gives the same selections. |
 | C5 | The campaign object on Cloudflare, and replay benchmarks with models. | A replay with models of 7 days of the ECDSA.fail board, with the measurements of section 12. |
 
-Each step is a PR of its own. Node comes first.
+Each step is a PR of its own.
 
 | Step | Scope |
 | --- | --- |
