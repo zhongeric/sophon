@@ -1,47 +1,40 @@
 # Spec: the GitHub App
 
-Status: phases 1 and 2 are built. The Worker calls GitHub as the App `sophon-factory` when its secrets are set.
+Status: phases 1 and 2 are built. With its secrets set, the Worker acts as the App.
 
 ## Why
 
-- The Worker posts with the owner's token. GitHub does not notify a person about their own comments, so a question
-  that the Worker posts is silent, and each post looks as if the owner wrote it.
-- With D11, a posted question always needs a person. It must notify them.
-- An installation token lasts one hour and covers only the installed repositories. A personal token lasts longer and
-  covers more. An App can also read the Checks API, which fine-grained personal tokens cannot.
+- GitHub does not notify people about their own comments, so owner-token questions are silent and look like the
+  owner's.
+- D11 questions always need a person, so they must notify.
+- Installation tokens last one hour and cover only installed repositories. Apps, unlike fine-grained personal tokens,
+  can read the Checks API.
 
 ## The App
 
-| | |
-| --- | --- |
-| Name | `sophon-factory`, private to `zhongeric` |
-| Installed on | `zhongeric/sophon` and `zhongeric/droplet` |
-| Permissions | Contents, Pull requests, Issues and Actions: read and write (rerun-failed-jobs needs Actions write). Commit statuses and Checks: read. |
-| Events | Issue comments, Issues, Pull requests, Workflow runs, Statuses, Check suites. The webhook is off until phase 3. |
-| Secrets | `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` on the Worker. The key is PKCS#8, as Web Crypto needs. |
+- **Name:** `sophon-factory`, private to `zhongeric`, installed on `zhongeric/sophon` and `zhongeric/droplet`.
+- **Permissions:** read and write: Contents, Pull requests, Issues, Actions (for rerun-failed-jobs). Read: Commit
+  statuses, Checks.
+- **Events:** Issue comments, Issues, Pull requests, Workflow runs, Statuses, Check suites. Webhook off until phase 3.
+- **Worker secrets:** `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (PKCS#8, for Web Crypto).
 
 ## Design
 
-- **Tokens.** `runs.ts` builds the GitHub client from a token provider, not from `GITHUB_TOKEN`. The provider signs
-  a JWT with the App key (RS256, Web Crypto), finds the installation of the repository, and gets an installation
-  token. It keeps the token until 5 minutes before it expires. For a repository without the App, the run stops
-  before any work and gives the install link.
-- **Posts.** Comments, PRs and commits come from `sophon-factory[bot]`. A posted question mentions the answerers
-  (`@login`), so GitHub notifies them. Only questions of the user level post (D11).
-- **Answers.** No change: only unedited `/answer` comments from `ALLOWED_USERS` count. The bot's comments never count.
-- **Webhook.** One App webhook replaces the webhook of each repository: one URL and one secret,
-  `GITHUB_APP_WEBHOOK_SECRET`. The handler checks each delivery with that secret.
-- **CI.** Pushes with an installation token start workflows, as pushes with a personal token do. The run can also
-  read CI from the Checks API.
-- **Local runs** keep the `gh` login of the user.
+- **Tokens.** `runs.ts` gets GitHub clients from a token provider, not `GITHUB_TOKEN`. It signs a JWT with the App
+  key (RS256, Web Crypto), finds the repository installation, and keeps its installation token until 5 minutes before
+  expiry. Without the App, a run stops before work, with the install link.
+- **Posts.** Comments, PRs and commits come from `sophon-factory[bot]`. Only user-level questions post (D11), with
+  `@login` mentions of the answerers.
+- **Answers.** Only unedited `/answer` comments from `ALLOWED_USERS` count, never bot comments.
+- **Webhook.** One App webhook (one URL, secret `GITHUB_APP_WEBHOOK_SECRET`, checked on each delivery) replaces
+  each repository webhook.
+- **CI.** Installation token pushes start workflows, and runs can read the Checks API.
+- **Local runs** keep the user's `gh` login.
 
 ## Rollout
 
-| Phase | Change | Exit |
-| --- | --- | --- |
-| 1 | The token provider. `GITHUB_TOKEN` stays as the fallback when the App secrets are not set. | A development run on sophon where each post comes from the bot. |
-| 2 | Questions mention the answerers. | A posted question notifies the owner. |
-| 3 | The App webhook, with its own secret. | `/develop` on an issue starts a run without a webhook on the repository. |
-| 4 | Remove `GITHUB_TOKEN` and the docs of the webhook for each repository. | The Worker has no personal token. |
-
-Phase 1 also checks whether GitHub marks the bot's commits as verified.
+1. Token provider, `GITHUB_TOKEN` fallback without App secrets. Check if GitHub marks bot commits verified. Exit:
+   a sophon development run posts only as the bot.
+2. Questions mention the answerers. Exit: a posted question notifies the owner.
+3. App webhook and secret. Exit: `/develop` on an issue starts a run without a repository webhook.
+4. Remove `GITHUB_TOKEN` and repository webhook docs. Exit: the Worker has no personal token.
