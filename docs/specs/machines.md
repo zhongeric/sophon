@@ -33,7 +33,7 @@ Terms:
 {
   "research": {
     "machines": {
-      "gpu": { "provider": "vast", "type": "RTX_4090", "gpus": 1, "count": 4, "image": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime", "disk_gb": 40, "max_usd_per_hour": 0.6, "setup": "pip install transitleastsquares==1.32", "expected_hours": 2 }
+      "gpu": { "provider": "vast", "type": "RTX_4090", "gpus": 1, "count": 4, "image": "nvidia/cuda:12.9.1-runtime-ubuntu24.04", "cuda": 13, "disk_gb": 40, "max_usd_per_hour": 0.6, "setup": "apt-get update -qq && apt-get install -y -qq python3 python3-venv && python3 -m venv /opt/venv && /opt/venv/bin/pip install -q 'transitleastsquares[gpu]==2.3.0'", "expected_hours": 2 }
     },
     "placement": { "sweep": "gpu" }
   }
@@ -133,8 +133,9 @@ The design of a search on GPUs: the lowest cost for each target, with the rails 
 
 - `plan` and the sweep `plan` get `AGENT_FACTORY_MACHINE`, the JSON of the machine of their units, for example
   `{"pool": "lease", "provider": "vast", "type": "RTX_4090", "gpus": 1, "slots": 1}`, or `{"pool": "platform",
-  "type": "standard-4"}`. Thus the plan sizes its units for the machine: a GPU unit holds a batch of targets, and its
-  `expected_seconds` are seconds on that machine.
+  "type": "standard-4"}`. Thus the plan sizes its units for the machine, and its `expected_seconds` are seconds on
+  that machine. A GPU unit holds a batch of targets only when one target does not fill the GPU: in G1 of droplet, one
+  TLS target kept an RTX 4090 at 100%, so its units hold one target each.
 - A unit gets the same variable, and `CUDA_VISIBLE_DEVICES` with the GPUs of its slot.
 
 ### 6.2 Slots
@@ -143,6 +144,9 @@ The design of a search on GPUs: the lowest cost for each target, with the rails 
   runs as the user `job-<k>`, with `gpus / slots` GPUs in `CUDA_VISIBLE_DEVICES`. The kill of a slot stops only the
   processes of its user. Thus an 8-GPU box runs 8 units of one GPU each.
 - A unit on a slot meters at the lease price divided by `slots`.
+- `cpu_slots` (default 0) adds slots with no GPU, which share the CPUs of the box. In G1 of droplet, the 23 CPUs of an
+  RTX 4090 box did almost nothing while the GPU search ran, and the CPU search cost less for sparse targets. A CPU slot
+  runs the units of another placement, for example a prereg that keeps a CPU backend.
 
 ### 6.3 Data one time for each lease
 
@@ -156,8 +160,8 @@ The design of a search on GPUs: the lowest cost for each target, with the rails 
 
 - A research placement needs an image pinned by digest (`<name>@sha256:<hex>`), because the reproduction needs the
   same image.
-- Two new offer filters: `cuda`, the lowest CUDA version that the driver of the offer supports (`cuda_max_good` of
-  vast.ai), and `gpu_ram_gb`, the least memory of one GPU.
+- Two offer filters: `cuda`, the lowest CUDA version that the driver of the offer supports (`cuda_max_good` of
+  vast.ai, built in #240), and `gpu_ram_gb` (new), the least memory of one GPU.
 
 ### 6.5 One machine for the calibration and the sweep
 
@@ -194,6 +198,9 @@ The design of a search on GPUs: the lowest cost for each target, with the rails 
 
 - For each pool, the report gives the units, the seconds, the USD and the USD for each target of the done units. Thus
   one plan on the platform pool and on a lease kind gives the cost of each, for the placement of the next run.
+- The first measurement (G1 of droplet, `docs/gpu-search.md` there, 2026-12-09): on vast.ai RTX 4090 leases at $0.37
+  an hour, the TLS `events-gpu` backend searched each known target in 100 to 150 seconds ($0.010 to $0.015), found the
+  same planets as the exact CPU search with SDE values within 2.2%, and gave the same bytes in two runs on one GPU.
 
 ## 7. Decisions
 
@@ -230,8 +237,9 @@ The design of a search on GPUs: the lowest cost for each target, with the rails 
   local machine. Open: one sweep of the droplet example on one RTX 4090 lease, after the user approves its cost.
 - **M3**: campaign tier jobs on the pools, with C2.2 of the campaign spec.
 - **M4**: an agent on the lease for Cloudflare hosts (MG1).
-- **M5**: `AGENT_FACTORY_MACHINE`, slots with their users and GPUs, the `cuda` and `gpu_ram_gb` filters, and images
-  pinned by digest. Exit: an 8-GPU lease runs 8 units, and the kill of one stops no other.
+- **M5**: `AGENT_FACTORY_MACHINE`, slots with their users and GPUs, CPU slots, the `gpu_ram_gb` filter, and images
+  pinned by digest. The `cuda` filter is built (#240). Exit: an 8-GPU lease runs 8 units, and the kill of one stops no
+  other.
 - **M6**: the blobs of a lease. Exit: a fan-out of 100 units sends the commit files one time to each lease.
 - **M7**: the rails of sections 6.5 to 6.7: one machine for the calibration and the sweep, the machine in the frozen
   prereg, the sample reproduction on a lease, the lease cost in the research budget, and `max_usd`. Exit: a config that
