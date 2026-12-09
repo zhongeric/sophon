@@ -28,6 +28,11 @@ export type ResearchConfig = {
   machines?: Record<string, MachineSpec>
   /** The machine of the stage 6 units and of the stage 7 units. Without it, they run on the platform pool. */
   placement?: ResearchPlacement
+  /**
+   * The directory of the run records (RD10): at its end, each run writes <records>/<run>.md on the base branch, and the
+   * agents of later runs read the records before they work.
+   */
+  records?: string
   credentials?: Record<string, ResearchCredential>
   /** The timeout in ms of each domain command. A missing key takes the timeout of the checks. */
   timeouts?: ResearchTimeouts
@@ -124,7 +129,7 @@ function timeouts(value: unknown, key: string, fail: Fail): ResearchTimeouts {
   return parsed
 }
 
-const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'credentials', 'timeouts', 'feeds']
+const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'credentials', 'timeouts', 'feeds']
 
 const fanOutPlaceholders: Record<FanOutCommand, string[]> = { plan: ['prereg'], fetch: ['prereg', 'target'], unit: ['prereg', 'unit'], merge: ['prereg', 'units'] }
 const fanOutRequired: Partial<Record<FanOutCommand, string>> = { fetch: 'target', unit: 'unit', merge: 'units' }
@@ -182,6 +187,7 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
     const has = { unit: fansOut(config), sweep: config.sweep !== undefined }
     config.placement = parsePlacement(research.placement, 'research.placement', { machines: config.machines ?? {}, has }, fail)
   }
+  if (research.records !== undefined) config.records = relativePath(research.records, 'research.records', fail)
   if (research.credentials !== undefined) config.credentials = credentials(research.credentials, 'research.credentials', egress, fail)
   if (research.timeouts !== undefined) config.timeouts = timeouts(research.timeouts, 'research.timeouts', fail)
   if (research.feeds !== undefined) config.feeds = feedList(research.feeds, 'research.feeds', fail)

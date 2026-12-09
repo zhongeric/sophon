@@ -132,8 +132,8 @@ test('research: intake with a cap, surveys through the egress, two generators, t
   assert.equal(gitIn(repo, 'rev-parse', 'factory/research-r1'), `${result.frozen[1]!.commit}\n`)
   assert.deepEqual(deps.ledger.get('frozen'), result.frozen)
 
-  // No push, and the working copy stays on main with its uncommitted holdout.
-  assert.equal(execFileSync('git', ['--git-dir', origin, 'for-each-ref', '--format=%(refname)']).toString(), 'refs/heads/main\n')
+  // The blocked run pushes its branch for a later run (RD10), and the working copy stays on main with its uncommitted holdout.
+  assert.equal(execFileSync('git', ['--git-dir', origin, 'for-each-ref', '--format=%(refname)']).toString(), 'refs/heads/factory/research-r1\nrefs/heads/main\n')
   assert.equal(gitIn(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main\n')
   assert.equal(gitIn(repo, 'rev-parse', 'HEAD'), `${base}\n`)
   assert.equal(gitIn(repo, 'status', '--porcelain'), ' M research/holdout.json\n')
@@ -142,7 +142,7 @@ test('research: intake with a cap, surveys through the egress, two generators, t
   assert.deepEqual([...new Set(turns.map((turn) => turn.role))].sort(), ['builder', 'generator', 'intake', 'preregistrar', 'surveyor'])
   assert.equal(turns.at(-1)!.role, 'builder')
   assert.match(result.report, /The analysis of hyp-001 is blocked: the analysis needs a catalog/)
-  assert.match(result.report, /factory\/research-r1 \(local, not pushed\)/)
+  assert.match(result.report, /factory\/research-r1 \(pushed at [0-9a-f]{12}\)/)
   assert.match(result.report, /prereg\/hyp-001-v2\.md: SHA-256 [0-9a-f]{64}/)
   assert.equal(readFileSync(join(deps.dir, 'report.md'), 'utf8'), result.report)
 

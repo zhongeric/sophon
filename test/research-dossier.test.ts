@@ -199,7 +199,8 @@ for (const phase of ['analyst', 'dossier'] as const) {
       ? /After the analyst round 1 of hyp-002, changes outside analysis\/hyp-002\/ are uncommitted: analysis\/hyp-001\/unexpected\.md/
       : /Before the dossier of hyp-002, the run branch has uncommitted changes: analysis\/hyp-001\/unexpected\.md/)
     assert.equal(deps.ledger.get(commitKey('hyp-002')), undefined)
-    assert.deepEqual(pulls.state.opened, [])
+    // The blocked end opens the draft PR, and the ready end of the resume keeps it.
+    assert.equal(pulls.state.opened.length, 1)
     rmSync(outside)
 
     const result = await research(input, deps)
@@ -210,17 +211,19 @@ for (const phase of ['analyst', 'dossier'] as const) {
     assert.equal(firstTurns(turns, 'writer').length, 2)
     assert.deepEqual(await branch.pending(), { diff: '', changed: [], removed: [] })
     assert.deepEqual(pulls.state.ready, [9])
+    assert.equal(pulls.state.opened.length, 1)
   })
 }
 
-test('research: a second failed calibration blocks the run before the push', { timeout: 120_000 }, async (t) => {
+test('research: a second failed calibration blocks the run, which pushes its branch and opens a draft PR', { timeout: 120_000 }, async (t) => {
   const { result, origin, pulls, turns } = await dossierRun(t, 'd2', { lowRecall: true })
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /Calibration round 2 of hyp-001 failed \(known recall 0\.6, threshold 0\.9\)/)
-  assert.match(result.report, /\(local, not pushed\)/)
+  assert.match(result.report, /\(pushed at [0-9a-f]{12}\)/)
   assert.ok(!turns.some((turn) => turn.role === 'skeptic'))
-  assert.equal(refs(origin), 'refs/heads/main\n')
-  assert.deepEqual(pulls.opened, [])
+  assert.equal(refs(origin), 'refs/heads/factory/research-d2\nrefs/heads/main\n')
+  assert.equal(pulls.opened.length, 1)
+  assert.deepEqual(pulls.ready, [])
 })
 
 test('research: a reproduction that gives other hashes blocks the run before the push', { timeout: 120_000 }, async (t) => {
@@ -228,8 +231,9 @@ test('research: a reproduction that gives other hashes blocks the run before the
   assert.equal(result.status, 'blocked', result.report)
   assert.match(result.report, /The reproduction on a clean checkout of [0-9a-f]{12} failed/)
   assert.match(result.report, /out\/hyp-001\/known\.txt: expected [0-9a-f]{64}, reproduce gave [0-9a-f]{64}/)
-  assert.equal(refs(origin), 'refs/heads/main\n')
-  assert.deepEqual(pulls.opened, [])
+  assert.equal(refs(origin), 'refs/heads/factory/research-d3\nrefs/heads/main\n')
+  assert.equal(pulls.opened.length, 1)
+  assert.deepEqual(pulls.ready, [])
 })
 
 test('research: the user stops the run at a conceded objection, so no dossier exists', { timeout: 120_000 }, async (t) => {
@@ -237,7 +241,8 @@ test('research: the user stops the run at a conceded objection, so no dossier ex
   assert.equal(result.status, 'stopped', result.report)
   assert.match(result.report, /You stopped the run at the conceded objections obj-001 of hyp-001, before the dossier\./)
   assert.ok(!turns.some((turn) => turn.role === 'writer'))
-  assert.equal(refs(origin), 'refs/heads/main\n')
+  // A stopped run with a frozen prereg also keeps its work for a later run.
+  assert.equal(refs(origin), 'refs/heads/factory/research-d4\nrefs/heads/main\n')
 })
 
 test('research: the host asks again when the answer to a held objection chooses no option', { timeout: 120_000 }, async (t) => {
@@ -269,7 +274,8 @@ for (const [name, replies, retries] of heldStopCases) {
     assert.equal(result.status, 'stopped', result.report)
     assert.deepEqual(channel.posted.filter(({ batch }) => batch.startsWith('held.hyp-001.1.')).map(({ batch }) => batch), retries)
     assert.ok(!turns.some((turn) => turn.role === 'writer'))
-    assert.deepEqual(pulls.opened, [])
+    assert.equal(pulls.opened.length, 1)
+    assert.deepEqual(pulls.ready, [])
   })
 }
 
@@ -289,8 +295,8 @@ for (const change of ['remove', 'replace'] as const) {
     assert.match(result.report, /Calibration round 2 of hyp-001 failed/)
     assert.match(result.report, /inject output out\/hyp-001\/inject\.txt:/)
     assert.match(result.report, change === 'remove' ? /No such file or directory/ : /the file does not match SHA-256/)
-    assert.deepEqual(pulls.opened, [])
-    assert.equal(refs(origin), 'refs/heads/main\n')
+    assert.equal(pulls.opened.length, 1)
+    assert.equal(refs(origin), `refs/heads/factory/research-output-${change}\nrefs/heads/main\n`)
   })
 }
 

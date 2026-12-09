@@ -19,6 +19,8 @@ The principles of the development workflow apply. Also:
 3. **Research rules are rails** (section 4).
 4. **A calibrated result passes** (RD5), so no agent has a reason to overclaim.
 5. **Evidence is an artifact** (RD4).
+6. **No run is a dead end** (RD10). Each run that ends leaves a record that later runs read, with its results, the
+   reason of its end and the next step. A run that stops after a freeze also keeps its work in a pushed branch.
 
 ## 2. A research run, next to a development run
 
@@ -56,6 +58,12 @@ The principles of the development workflow apply. Also:
 - **11 Dossier** (a writer, then the code review loop on the analysis code): each number cites an artifact. After
   review fixes, the analysis runs again. A failed analysis or a changed analysis hash fails the run, and the PR stays
   a draft. `reproduce` runs on a clean box.
+- **End** (the host, at each end: ready, blocked, failed or stopped): a run with a frozen prereg pushes its branch and
+  opens a draft PR, also when it did not get to the dossier. With `records`, the host writes `<records>/<run>.md` on a
+  branch of the current base: the report without the usage, the next step, and the text of each frozen prereg. It
+  opens a PR, and merges it with the `merge` permission of the config, else the PR stays open. The intake, the
+  surveyors, the generators and the preregistrar read the records of earlier runs first (RD10). A failure of the push
+  or the record goes into the report, and a resume tries again. A resume that ends the same way writes no second record.
 
 A fan-out uses the commands of section 6.3:
 
@@ -186,6 +194,7 @@ reads it from the base branch, so a run cannot change its own rails.
 - `timeouts`: the timeout in ms of each command. A missing key takes `timeout_ms`, or 30 minutes. A unit does not use
   these two. Its limit is the smallest of 3 times its `expected_seconds`, `timeouts.unit`, and the 60-minute box limit.
 - `feeds`: the sources of scout (section 3).
+- `records`: the directory of the run records (section 3, End, and RD10), for example `research/runs`. Optional.
 - The domain guides add to the generic guides of the roles (`agents/research/*.md`), as profile guides do.
 
 The last line of a command output that is not empty is a JSON object:
@@ -269,6 +278,7 @@ The last line of a command output that is not empty is a JSON object:
 | RD7 | Local or Cloudflare first | Cloudflare. Local for tests and development. |
 | RD8 | One model tier, or tiers | One allowed list for all workflows (SD10 of the swarm spec). The family swap applies to skeptics. |
 | RD9 | Web search for research roles: off under the holdout lock, or open | Open. Web search runs at the provider, outside the egress and the lock. The user accepts that it can reach holdout data (RG10). |
+| RD10 | A blocked run keeps its work local, or publishes it | Publishes it. The progress of each run is visible to later runs: a record on the base branch, and the branch and a draft PR of a run with a frozen prereg. A later run builds on it, and does not repeat a dead end. |
 
 ## 10. Gaps
 
@@ -285,6 +295,7 @@ The last line of a command output that is not empty is a JSON object:
 | RG9 | Programs in one notebook share the holdout | After the first outcome, the holdout is not blind to later programs. The dossier reports the count of holdout tests across the notebook. |
 | RG10 | Web search and the holdout | The lock cannot refuse the holdout to web search, and the egress does not log it (RD9). The report says so. |
 | RG11 | Sweep egress on Cloudflare | The installed Worker types have no outbound HTTP interception of Containers, so the scan slots have no egress. Until they have it, a sweep config stops at the start on Cloudflare. |
+| RG12 | A run that never reaches an end: a lost host, a kill, or a stop error | It has no record. A resume that ends the run writes it. The owner writes the record of a run that is not resumed. |
 
 ## 11. Build plan
 
