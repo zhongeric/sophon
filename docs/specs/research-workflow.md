@@ -241,6 +241,9 @@ The last line of a command output that is not empty is a JSON object:
   - The compute meter counts a unit from its start to the end of its job. After its last unit, a box stays on for its
     inactivity timeout (the unit time limit plus 10 minutes), which the meter does not count.
   - The TLS pass time on a scan box (the droplet example) is not measured yet.
+- **Placement** ([machines spec](machines.md)): `research.placement` puts the stage 6 or the stage 7 units on the
+  leases of a kind of machine in `research.machines`, for example vast.ai GPUs from a Node host. The fetches stay on
+  the scan boxes.
 
 ## 8. Trust boundary
 
@@ -278,7 +281,7 @@ The last line of a command output that is not empty is a JSON object:
 | RG5 | Many trials in one program | The host counts the sweep trials: the targets and the `tls_passes` of each done unit. The dossier shows this count, not the count of the writer. |
 | RG6 | Submission to outside bodies | A later workflow with a `/go` for an exact scope. |
 | RG7 | New developments: papers, alerts and data releases | Scout (section 3), in phase R4. |
-| RG8 | Large sweeps on a rented machine | The sweep runs on scan boxes (section 7). A remote box for a rented machine is a later change. |
+| RG8 | Large sweeps on a rented machine | `research.placement.sweep` puts the sweep units on leases from a Node host (section 7, machines spec). A Cloudflare host has no leases (MG1). |
 | RG9 | Programs in one notebook share the holdout | After the first outcome, the holdout is not blind to later programs. The dossier reports the count of holdout tests across the notebook. |
 | RG10 | Web search and the holdout | The lock cannot refuse the holdout to web search, and the egress does not log it (RD9). The report says so. |
 | RG11 | Sweep egress on Cloudflare | The installed Worker types have no outbound HTTP interception of Containers, so the scan slots have no egress. Until they have it, a sweep config stops at the start on Cloudflare. |

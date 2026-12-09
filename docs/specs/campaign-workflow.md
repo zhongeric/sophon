@@ -59,7 +59,7 @@ evaluator files hash at the start. The domain stays in the repository (RD6).
     ],
     "reference": { "feed": "python -m board.best", "import": "python -m board.fetch {id}", "every_minutes": 30 },
     "deliver": { "prepare": "python -m submit.nonce", "check": "python -m submit.check", "submit": "python -m submit.post" },
-    "machines": { "gpu": { "provider": "<provider>", "type": "<offer>", "expected_hours": 2 } },
+    "machines": { "gpu": { "provider": "vast", "type": "RTX_4090", "gpus": 8, "count": 2, "image": "nvidia/cuda:12.9.1-devel-ubuntu24.04", "disk_gb": 80, "max_usd_per_hour": 4, "expected_hours": 2 } },
     "egress": ["ecdsa.fail"],
     "try_budget": 10,
     "budget": 300,
@@ -80,7 +80,8 @@ Fields:
   candidate.
 - `deliver`: `prepare`, `check` and `submit`, each optional (section 10).
 - `submit`: `"standing"` submits with no `/go` (CD7).
-- `machines`: `provider`, `type` and `expected_hours` of each kind (section 9). Default: the job pool only.
+- `machines`: the kinds of machine, in the shape of the [machines spec](machines.md) (section 9). Default: the job
+  pool only.
 - `egress`: origins for `feed`, `import`, `check` and `submit`, as in a research config.
 - `try_budget` (default 5 USD), `budget` and `deadline` (a date, or a time with a zone) are guidelines (CD10).
   `--budget` replaces `budget`.
@@ -257,17 +258,17 @@ A stop ends only new steps. Running steps, their ladder and delivery finish (CD1
 
 ## 9. Leases and cost
 
-- A platform adapter gets, polls and releases a machine of one provider. Each provider key is a host secret.
-- **A lease ends by itself (CD6).** At the start, the provider gets an end time 30 minutes later, and the machine a
-  shutdown timer for the same time. While a lease job runs, the host moves the end time later each 10 minutes.
+- Leases are the lease pools of the [machines spec](machines.md), which research runs also use: a tier job on a
+  machine of `machines` runs on the pool of that kind, and the other jobs run on the job pool.
+- **A lease ends by itself (CD6).** While a lease job runs, the host moves the end time later each 10 minutes.
 - A lease ends after its last job. Past `expected_hours`, it gets one notice.
 - **vast.ai** (CD11) has no end time, so:
-  - The instance label holds the end time, for example `af-lease <campaign> end=<epoch s>`.
+  - The instance label holds the end time, for example `af-lease <run> <machine> end=<epoch s>`.
   - Each minute, a watchdog on the machine reads the label with the instance key that vast.ai gives the container,
     as `deploy/autohunt.sh` of the ECDSA.fail notebook does. After the end time, it destroys the instance.
-  - At each start, the host destroys each campaign instance with a past end time.
+  - At each start, the host destroys each lease with a past end time.
   - Jobs run as a user that cannot read the instance key (CG14).
-- A lease machine runs only jobs. It pulls their blobs by hash (section 8.2 of the swarm spec), with no secret.
+- A lease machine runs only jobs. It gets their inputs from the host, with no secret.
 - A lease writes its job outputs, seconds, idle seconds and USD to the archive.
 - `MACHINE_PRICES` gives USD for each hour of each instance type (CD5). With a budget, a machine kind with no price
   fails the preflight, as a model does.
@@ -341,8 +342,8 @@ Sections 2 to 11 name each part that a campaign uses again, for example `swarm()
 ### 14.3 New code
 
 `src/core/ladder.ts`, `src/core/workflows/campaign.ts` with `src/core/workflows/campaign/`, `src/node/campaign.ts`
-(the CLI), `src/node/leases.ts` (the provider adapters), `agents/campaign/` (the guides of the try root, `propose`,
-`distill` and the skeptic) and `scripts/replay.ts`.
+(the CLI), `agents/campaign/` (the guides of the try root, `propose`, `distill` and the skeptic) and
+`scripts/replay.ts`. The lease pools are in `src/node/leases.ts` (machines spec).
 
 ## 15. Decisions
 
@@ -377,7 +378,7 @@ Sections 2 to 11 name each part that a campaign uses again, for example `swarm()
 | CG11 | The holdout with `--host-machine` | Commands can read each machine file, so the holdout lock does not bind them. The report says so, as in RG1. |
 | CG12 | The feed on Cloudflare | It waits for RG11, as the sweep does. |
 | CG13 | The correction for many tries | Bonferroni over the tries against one reference. It loses some real gains. Alpha-investing or a reusable holdout comes later. |
-| CG14 | The vast.ai instance key on a lease machine | It can change and destroy its own instance, so jobs run as a user that cannot read it. C2.1 checks what else it can do. |
+| CG14 | The vast.ai instance key on a lease machine | It can change and destroy its own instance, so jobs run as the user `job`, who cannot read it (MG4 of the machines spec). C2.1 checks what else it can do. |
 
 ## 17. Build plan
 
@@ -388,7 +389,7 @@ Each step is a PR of its own. Node comes first.
   records, step objects, `npm run campaign`. C1.2: the ladder (section 5). C1.3: `import --branch` and the report.
   Exit: the ladder refuses the ECDSA.fail candidate of section 1 of the vision against 880,540,172, as the official
   evaluator did.
-- **C2**, leases and delivery. C2.1: the lease record, the vast.ai adapter, its label and watchdog. C2.2: jobs on a
+- **C2**, leases and delivery. C2.1: the lease record, and the vast.ai pool of M2 of the machines spec. C2.2: jobs on a
   lease. C2.3: delivery. C2.4: the host on a server, with the preflight and a systemd unit. Exit: a nonce search on a
   lease runs past its `expected_hours` to its end. In a second search, a host kill ends the lease in 30 minutes, the
   report gives the waste, and a new host continues.

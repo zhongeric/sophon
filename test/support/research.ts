@@ -7,6 +7,7 @@ import type { DataStore } from '../../src/core/platform.ts'
 import { coreSections } from '../../src/core/prereg.ts'
 import type { Channel } from '../../src/core/questions.ts'
 import type { ScanBoxes } from '../../src/core/fanout.ts'
+import type { LeaseProviders } from '../../src/core/machines.ts'
 import type { Prices } from '../../src/core/usage.ts'
 import { defaultResearchModels, research, type ResearchDeps, type ResearchInput } from '../../src/core/workflows/research.ts'
 import { nodeResearch } from '../../src/node/platform.ts'
@@ -428,6 +429,8 @@ export async function runResearch(
     review?: ResearchDeps['review']
     /** Wraps the local scan boxes, for example to lose a unit. */
     scanBoxes?: (local: ScanBoxes) => ScanBoxes
+    /** The lease providers of the run, which can use the local scan boxes. */
+    leases?: (local: ScanBoxes) => LeaseProviders
     log?: (line: string) => void
   },
 ) {
@@ -448,6 +451,7 @@ export async function runResearch(
     runsDir,
   })
   if (options.review) deps.review = options.review
+  if (options.leases && deps.scanBoxes) deps.leases = options.leases(deps.scanBoxes)
   if (options.scanBoxes && deps.scanBoxes) deps.scanBoxes = options.scanBoxes(deps.scanBoxes)
   return { deps, pulls: pulls.state, result: await research(input, deps) }
 }

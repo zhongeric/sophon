@@ -31,8 +31,11 @@ type ModelAgents = { model: string; agents: number }[]
 
 type BudgetState = { limit?: number; given?: number; round: number }
 
-/** The size of one container instance, as the platform rents it. */
-export type InstanceSpec = { type: string; vcpu: number; gib: number; disk_gb?: number }
+/**
+ * The size of one machine, as the platform rents it. A lease has no vcpu and gib before it starts, and its
+ * `usd_per_hour` is its highest price (machineInstance in machines.ts).
+ */
+export type InstanceSpec = { type: string; vcpu?: number; gib?: number; disk_gb?: number; gpus?: number; usd_per_hour?: number }
 
 /** One metered command. A null instance is the local machine. Times are epoch milliseconds. */
 type ComputeEntry = { step: string; instance: InstanceSpec | null; startedAt: number; endedAt?: number }
@@ -103,13 +106,16 @@ export function parseMachinePrices(setting: string | undefined): MachinePrices {
   return prices
 }
 
-/** The USD of the compute rows, and the instance types without a price. A row on the local machine costs nothing. */
+/**
+ * The USD of the compute rows, and the instance types without a price. A row on the local machine costs nothing. A
+ * type that MACHINE_PRICES does not have takes the `usd_per_hour` of its instance, when it has one.
+ */
 export function machineCostOf(rows: ComputeRow[], prices: MachinePrices): { usd: number; unpriced: string[] } {
   let usd = 0
   const unpriced = new Set<string>()
   for (const row of rows) {
     if (row.instance === null) continue
-    const price = Object.hasOwn(prices, row.instance.type) ? prices[row.instance.type] : undefined
+    const price = Object.hasOwn(prices, row.instance.type) ? prices[row.instance.type] : row.instance.usd_per_hour
     if (price === undefined) unpriced.add(row.instance.type)
     else usd += (row.seconds / 3600) * price
   }
@@ -326,7 +332,7 @@ export function usageSection(
 
 function computeTable(rows: ComputeRow[], prices: MachinePrices): string[] {
   const seconds = Math.round(rows.reduce((sum, row) => sum + row.seconds, 0))
-  if (Object.keys(prices).length === 0) {
+  if (Object.keys(prices).length === 0 && !rows.some((row) => row.instance?.usd_per_hour !== undefined)) {
     const lines = rows.map((row) => `| ${row.step} | ${row.instance?.type ?? 'local'} | ${Math.round(row.seconds)} |`)
     return ['', '| Step | Instance | Seconds |', '| --- | --- | ---: |', ...lines, `| **Total** |  | ${seconds} |`]
   }
