@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseRepoConfig } from '../src/core/checks.ts'
 import type { ScanBoxes } from '../src/core/fanout.ts'
-import { machineInstance, researchPools, type LeasePool, type MachineSpec } from '../src/core/machines.ts'
+import { describeMachine, machineInstance, researchPools, type LeasePool, type MachineSpec } from '../src/core/machines.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
 import { StopError } from '../src/core/stop.ts'
 import { machineCostOf } from '../src/core/usage.ts'
@@ -51,7 +51,7 @@ test('research.machines refuses an unknown provider, a bad GPU name, a bad image
   rejects({ machines: { gpu: { ...gpu, type: 'RTX 4090; rm -rf /' } } }, 'research.machines["gpu"].type', /GPU name of an offer/)
   rejects({ machines: { gpu: { ...gpu, image: 'my image' } } }, 'research.machines["gpu"].image', /without spaces/)
   rejects({ machines: { gpu: { ...gpu, max_usd_per_hour: undefined } } }, 'research.machines["gpu"].max_usd_per_hour', /more than 0/)
-  rejects({ machines: { gpu: { ...gpu, gpus: 0 } } }, 'research.machines["gpu"].gpus', /integer of 1 or more/)
+  rejects({ machines: { gpu: { ...gpu, gpus: 1.5 } } }, 'research.machines["gpu"].gpus', /integer of 0 or more/)
   rejects({ machines: { gpu: { ...gpu, setup: 'pip install {pkg}' } } }, 'research.machines["gpu"].setup', /permits no placeholder/)
   rejects({ machines: { gpu: { ...gpu, region: 'eu' } } }, 'research.machines["gpu"].region', /not a known key/)
   rejects({ machines: { gpu: { ...gpu, cuda: 0 } } }, 'research.machines["gpu"].cuda', /more than 0/)
@@ -92,12 +92,34 @@ test('the pools of a research run: the platform pool by default, and one lease p
   assert.deepEqual(made, ['gpu'])
   assert.equal(placed.unit, placed.sweep)
   assert.equal(placed.unit?.instance?.type, 'gpu 1')
-  assert.deepEqual(placed.leases, [placed.unit])
+  assert.deepEqual(placed.leases(), [placed.unit])
+  // A plan can name a machine that the placement does not: the pool comes at that call, one time.
+  const big = placed.machine('big')
+  assert.equal(typeof big === 'string' ? big : big.instance?.type, 'big 8')
+  assert.equal(placed.machine('big'), big)
+  assert.deepEqual(made, ['gpu', 'big'])
+  assert.equal(placed.machine('tpu'), 'the plan names no machine of research.machines: tpu')
   const plain = researchPools(research({}) as ResearchConfig, platform, { vast })
   assert.equal(plain.unit, platform)
   assert.equal(plain.sweep, platform)
-  assert.deepEqual(plain.leases, [])
+  assert.deepEqual(plain.leases(), [])
+  assert.match(String(researchPools(research({ machines: { gpu } }) as ResearchConfig, platform, {}).machine('gpu')), /a vast lease, but this platform has no vast leases/)
   assert.throws(() => researchPools(config, platform, {}), (error: unknown) => error instanceof StopError && /a vast lease, but this platform has no vast leases/.test(error.message))
+})
+
+test('a CPU machine has gpus 0 and cpus, and no GPU name or CUDA version', () => {
+  const cpu = { provider: 'vast', gpus: 0, cpus: 32, image: 'ubuntu:24.04', max_usd_per_hour: 0.15 }
+  const parsed = research({ machines: { cpu: { ...cpu, ram_gb: 32 } } })?.machines?.cpu
+  assert.deepEqual(parsed, { provider: 'vast', gpus: 0, cpus: 32, ram_gb: 32, count: 1, image: 'ubuntu:24.04', disk_gb: 40, max_usd_per_hour: 0.15 })
+  assert.ok(parsed)
+  assert.equal(machineInstance(parsed).type, 'vast:cpu32')
+  assert.equal(machineInstance(parsed).vcpu, 32)
+  assert.equal(describeMachine(parsed), 'a CPU machine of 32 or more cores')
+  rejects({ machines: { cpu: { ...cpu, cpus: undefined } } }, 'research.machines["cpu"].cpus', /necessary for a machine with gpus 0/)
+  rejects({ machines: { cpu: { ...cpu, type: 'RTX_4090' } } }, 'research.machines["cpu"].type', /a machine with gpus 0 has no GPU/)
+  rejects({ machines: { cpu: { ...cpu, cuda: 13 } } }, 'research.machines["cpu"].cuda', /needs a GPU/)
+  rejects({ machines: { cpu: { ...cpu, gpus: -1 } } }, 'research.machines["cpu"].gpus', /0 or more/)
+  rejects({ machines: { gpu: { ...gpu, type: undefined } } }, 'research.machines["gpu"].type', /non-empty string/)
 })
 
 test('a lease meters as provider:GPUsxGPU, at MACHINE_PRICES or else at its highest price', () => {

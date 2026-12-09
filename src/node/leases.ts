@@ -5,10 +5,10 @@ import { promisify } from 'node:util'
 import { boxEnv, type Box } from '../core/box.ts'
 import { errorMessage } from '../core/errors.ts'
 import type { ScanBoxes } from '../core/fanout.ts'
-import { machineInstance, type LeasePool, type MachineSpec } from '../core/machines.ts'
+import { describeMachine, machineInstance, type LeasePool, type MachineSpec } from '../core/machines.ts'
 import { scanSlot, type SlotState } from '../core/scan-slot.ts'
 import { sshBox, sshRun, type SshIdentity, type SshTarget } from './ssh.ts'
-import type { VastApi, VastInstance } from './vast.ts'
+import { VastRefused, type VastApi, type VastInstance, type VastOffer } from './vast.ts'
 
 /** The end time of a lease is at most this far after its last move (CD6). */
 export const leaseEndMs = 30 * 60_000
@@ -23,6 +23,8 @@ const showMs = 15_000
 const rentRetryMs = 5 * 60_000
 /** The offers that one rent tries before it fails. */
 const rentTries = 3
+/** The offers that one rent asks for at most. vast.ai refuses an offer that someone rented after the search. */
+const offerTries = 8
 /** After this many failed calls in a row to a lease, the pool ends it, and its jobs are missing. */
 const errorLimit = 3
 const setupTimeoutMs = 60 * 60_000
@@ -83,24 +85,43 @@ export function parseLeaseLabel(label: string | null | undefined): { runId: stri
   return match ? { runId: match[1] ?? '', name: match[2] ?? '', endMs: Number(match[3]) * 1000 } : null
 }
 
-/** The query of the cheapest offers of a kind of machine, as `vastai search offers` makes it. */
+/**
+ * The query of the cheapest offers of a kind of machine, as `vastai search offers` makes it. vast.ai has no compute
+ * offer without a GPU (an offer with 0 GPUs is a disk), so a CPU machine asks for 1 or more GPUs of any name, and
+ * rankOffers puts the lowest price for each core first.
+ */
 export function offerQuery(machine: MachineSpec): Record<string, unknown> {
+  const cpu = machine.gpus === 0
   return {
     verified: { eq: true },
     external: { eq: false },
     rentable: { eq: true },
     rented: { eq: false },
-    gpu_name: { eq: machine.type.replaceAll('_', ' ') },
-    num_gpus: { eq: machine.gpus },
+    num_gpus: cpu ? { gte: 1 } : { eq: machine.gpus },
+    ...(machine.type === undefined ? {} : { gpu_name: { eq: machine.type.replaceAll('_', ' ') } }),
+    ...(machine.cpus === undefined ? {} : { cpu_cores_effective: { gte: machine.cpus } }),
+    ...(machine.ram_gb === undefined ? {} : { cpu_ram: { gte: machine.ram_gb * 1024 } }),
     disk_space: { gte: machine.disk_gb },
     dph_total: { lte: machine.max_usd_per_hour },
     reliability: { gte: minReliability },
     ...(machine.cuda === undefined ? {} : { cuda_max_good: { gte: machine.cuda } }),
     order: [['dph_total', 'asc']],
     type: 'on-demand',
-    limit: 10,
+    limit: cpu ? 200 : 10,
     allocated_storage: machine.disk_gb,
   }
+}
+
+/**
+ * The offers that a lease of the machine can rent, the first one first: compute offers only, at most the price of the
+ * machine, and for a CPU machine the lowest price for each core first, then the most cores.
+ */
+export function rankOffers(machine: MachineSpec, offers: VastOffer[]): VastOffer[] {
+  const usable = offers.filter((offer) => offer.resource_type !== 'disk' && (offer.num_gpus ?? 1) >= 1 && offer.dph_total <= machine.max_usd_per_hour)
+  if (machine.gpus !== 0) return usable
+  const cores = (offer: VastOffer) => offer.cpu_cores_effective ?? 0
+  const perCore = (offer: VastOffer) => (cores(offer) > 0 ? offer.dph_total / cores(offer) : Number.POSITIVE_INFINITY)
+  return usable.filter((offer) => cores(offer) >= (machine.cpus ?? 1)).sort((a, b) => perCore(a) - perCore(b) || cores(b) - cores(a))
 }
 
 /** The SSH addresses of a running instance: the direct port first, then the vast.ai proxy, as deploy/cluster.sh of ECDSA.fail. */
@@ -199,6 +220,13 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
   const now = options.now ?? Date.now
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const leases: Lease[] = []
+  /** The offers that the rents of this fan-out asked for, so that two rents do not ask for the same offer. */
+  const claimed = new Set<number>()
+  /**
+   * The slots that wait for a lease. A start rents only while fewer leases start than slots wait, because the fan-out
+   * starts a waiting slot again at each poll, and each of those starts is the same need.
+   */
+  const waiting = new Set<string>()
   const slots = new Map<string, Lease>()
   const states = new Map<string, SlotState | null>()
   let rented = 0
@@ -328,7 +356,9 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
     if (prepared.exit_code !== 0) throw new Error(`the preparation of the machine failed: ${prepared.output.slice(-2000)}`)
     const image = (variable: string) => new RegExp(`^${variable}=(.*)$`, 'm').exec(prepared.output)?.[1]
     const library = image('LD_LIBRARY_PATH')
-    lease.env = { HOME: `/home/${jobUser}`, LANG: 'C.UTF-8', PATH: image('PATH') ?? defaultPath, ...(library ? { LD_LIBRARY_PATH: library } : {}) }
+    // A CPU machine has a GPU that its jobs do not pay for: CUDA sees no device, so a job cannot use it by mistake.
+    const hidden: Record<string, string> = machine.gpus === 0 ? { CUDA_VISIBLE_DEVICES: '' } : {}
+    lease.env = { HOME: `/home/${jobUser}`, LANG: 'C.UTF-8', PATH: image('PATH') ?? defaultPath, ...(library ? { LD_LIBRARY_PATH: library } : {}), ...hidden }
     if (machine.setup === undefined) return
     checkReleased(lease)
     const started = now()
@@ -347,20 +377,33 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       const identity = await options.identity()
       const tried = new Set<number>()
       let last = ''
-      for (let attempt = 1; attempt <= rentTries; attempt++) {
+      let boots = 0
+      for (let attempt = 1; attempt <= offerTries && boots < rentTries; attempt++) {
         checkReleased(lease)
-        const offer = (await options.api.offers(offerQuery(machine))).find((item) => !tried.has(item.id) && item.dph_total <= machine.max_usd_per_hour)
-        if (offer === undefined) throw new Error(`vast.ai has no offer of ${machine.gpus} x ${machine.type} at most $${machine.max_usd_per_hour} for each hour${last ? `. ${last}` : ''}`)
+        const offer = rankOffers(machine, await options.api.offers(offerQuery(machine))).find((item) => !tried.has(item.id) && !claimed.has(item.id))
+        if (offer === undefined) throw new Error(`vast.ai has no offer of ${describeMachine(machine)} at most $${machine.max_usd_per_hour} for each hour${last ? `. ${last}` : ''}`)
         tried.add(offer.id)
+        claimed.add(offer.id)
         const endAt = now() + leaseEndMs
-        lease.id = await options.api.create(offer.id, {
-          image: machine.image,
-          disk: machine.disk_gb,
-          label: leaseLabel(options.runId, name, endAt),
-          onstart: watchdogScript(leaseEndMs / 1000),
-          runtype: 'ssh_direc ssh_proxy',
-          env: {},
-        })
+        try {
+          lease.id = await options.api.create(offer.id, {
+            image: machine.image,
+            disk: machine.disk_gb,
+            label: leaseLabel(options.runId, name, endAt),
+            onstart: watchdogScript(leaseEndMs / 1000),
+            runtype: 'ssh_direc ssh_proxy',
+            env: {},
+          })
+        } catch (error) {
+          // Someone else can rent the offer between the search and the create. Then the next offer goes. Any other
+          // failure can come after vast.ai rented, so the lease fails, and the watchdog ends what vast.ai rented.
+          if (!(error instanceof VastRefused)) throw error
+          claimed.delete(offer.id)
+          last = `The offer ${offer.id} was refused: ${errorMessage(error)}`
+          options.log(`lease ${lease.tag}: ${last}`)
+          continue
+        }
+        boots += 1
         lease.movedAt = now()
         lease.endsAt = endAt
         // Half the move time, so that a tick that comes a little early does not skip a move.
@@ -385,7 +428,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         options.log(`lease ${lease.tag}: ready`)
         return
       }
-      throw new Error(`${rentTries} offers did not start. ${last}`)
+      throw new Error(`no offer started after ${boots} boots and ${tried.size} offers. ${last}`)
     } catch (error) {
       if (error instanceof ReleasedError) return void (await end(lease, 'because the pool was released while it started'))
       const reason = `the lease ${lease.tag} failed: ${errorMessage(error)}`
@@ -406,7 +449,10 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       const bound = slots.get(slot)
       const lease = bound?.state === 'ready' && (bound.job === undefined || bound.job === slot) ? bound : leases.find((item) => item.state === 'ready' && item.job === undefined)
       if (lease === undefined) {
-        if (leases.length < machine.count && now() >= retryAt) {
+        waiting.add(slot)
+        // A lease that starts for an earlier fan-out ends at its next step, so it serves no slot of this one.
+        const renting = leases.filter((item) => item.state === 'renting' && item.generation === generation).length
+        if (renting < waiting.size && leases.length < machine.count && now() >= retryAt) {
           rented += 1
           const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, endsAt: 0, generation }
           leases.push(fresh)
@@ -414,6 +460,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         }
         return { full: true }
       }
+      waiting.delete(slot)
       slots.set(slot, lease)
       bind(lease, slot)
       try {
@@ -471,6 +518,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
     },
     /** A lease that cannot stop its job ends, so that no second job shares its GPUs (MD6). */
     async kill(slot) {
+      waiting.delete(slot)
       const lease = slots.get(slot)
       if (lease?.state !== 'ready') return
       try {
@@ -497,6 +545,9 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       generation += 1
       broken = undefined
       retryAt = 0
+      waiting.clear()
+      // The offers of this fan-out can be rentable again after their leases end.
+      claimed.clear()
       for (const lease of [...leases]) if (lease.state === 'ready') await end(lease, 'after the jobs of its fan-out')
     },
   }

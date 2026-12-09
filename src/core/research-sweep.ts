@@ -30,8 +30,11 @@ export type SweepContext = {
   config: RepoConfig
   /** The pool of the fetches, with the host egress. */
   boxes: ScanBoxes
-  /** The pool of the units: the platform pool or a lease pool (research.placement.sweep). */
-  unitBoxes: ScanBoxes
+  /**
+   * The pool of the units: the machine that the plan names, else the platform pool or the lease pool of
+   * research.placement.sweep. A string is the reason that the platform cannot give the machine.
+   */
+  unitPool(machine: string | undefined): ScanBoxes | string
   store: DataStore
   artifacts: Artifacts
   runId: string
@@ -47,7 +50,8 @@ export type SweepContext = {
   cleanBox(key: string, files?: InputFile[]): Promise<SweepBox>
   files(): Promise<InputFile[]>
   check(): Promise<void>
-  notice(seconds: number, units: number): Promise<void>
+  /** Posts the size of the plan. `machine` is the machine that the plan names. */
+  notice(seconds: number, units: number, machine?: string): Promise<void>
   meter<T>(step: string, box: SweepBox, run: () => Promise<T>): Promise<T>
   log(line: string): void
   wait?: (ms: number) => Promise<void>
@@ -69,7 +73,7 @@ export type SweepResult = {
   reason: string
 }
 
-type Planned = { plan: string; command: string; targets: string[]; units: PlanUnit[]; reason: string }
+type Planned = { plan: string; command: string; targets: string[]; units: PlanUnit[]; machine?: string; reason: string }
 
 /**
  * Stage 7 (section 2 of docs/specs/research-workflow.md). A scan box never gets the holdout file or a holdout target
@@ -90,8 +94,11 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
     if (run.problem !== null) return { plan, command: run.command, targets: [], units: [], reason: `sweep plan: ${run.problem}` }
     const refused = holdoutRefusal(run.json.targets, context.holdoutTargets)
     if (refused !== null) return { plan, command: run.command, targets: [], units: [], reason: `sweep plan: ${refused}` }
-    await context.notice(run.json.units.reduce((sum, unit) => sum + unit.expected_seconds, 0), run.json.units.length)
-    return { plan, command: run.command, targets: run.json.targets, units: run.json.units, reason: '' }
+    const { machine } = run.json
+    const pool = context.unitPool(machine)
+    if (typeof pool === 'string') return { plan, command: run.command, targets: [], units: [], reason: `sweep plan: ${pool}` }
+    await context.notice(run.json.units.reduce((sum, unit) => sum + unit.expected_seconds, 0), run.json.units.length, machine)
+    return { plan, command: run.command, targets: run.json.targets, units: run.json.units, ...(machine === undefined ? {} : { machine }), reason: '' }
   })
   const result: SweepResult = { plan: planned.plan, units: planned.units.length, retries: 0, failedUnits: [], failedTargets: [], trials: 0, table: null, reason: planned.reason }
   if (planned.reason) return result
@@ -120,11 +127,14 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
     if (failed) blocked.set(unit.id, { id: unit.id, status: 'failed', attempts: 0, reason: `the fetch of ${failed.target} failed: ${failed.reason}`, outputs: {} })
   }
   const runnable = planned.units.filter((unit) => !blocked.has(unit.id))
+  const unitBoxes = context.unitPool(planned.machine)
+  // The plan step refused a machine that the platform cannot give, and a resume has the same platform.
+  if (typeof unitBoxes === 'string') return { ...result, reason: `sweep plan: ${unitBoxes}` }
   let ran: UnitResult[]
   try {
-    ran = await runSweepUnits(runnable, context.parallel, unitInputs(context.files, fetched, context.store), { ...jobs, boxes: context.unitBoxes })
+    ran = await runSweepUnits(runnable, context.parallel, unitInputs(context.files, fetched, context.store), { ...jobs, boxes: unitBoxes })
   } finally {
-    await context.unitBoxes.release?.()
+    await unitBoxes.release?.()
   }
   const results = [...ran, ...blocked.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const targetCount = new Map(planned.units.map((unit) => [unit.id, unit.targets.length]))

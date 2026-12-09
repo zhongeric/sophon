@@ -33,9 +33,10 @@ Terms:
 {
   "research": {
     "machines": {
-      "gpu": { "provider": "vast", "type": "RTX_4090", "gpus": 1, "count": 4, "image": "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime", "disk_gb": 40, "max_usd_per_hour": 0.6, "setup": "pip install transitleastsquares==1.32", "expected_hours": 2 }
+      "gpu": { "provider": "vast", "type": "RTX_4090", "gpus": 1, "count": 4, "image": "nvidia/cuda:12.9.1-runtime-ubuntu24.04", "cuda": 13, "disk_gb": 40, "max_usd_per_hour": 0.6, "expected_hours": 2 },
+      "cpu": { "provider": "vast", "gpus": 0, "cpus": 32, "ram_gb": 32, "count": 8, "image": "ubuntu:24.04", "max_usd_per_hour": 0.15 }
     },
-    "placement": { "sweep": "gpu" }
+    "placement": { "sweep": "cpu" }
   }
 }
 ```
@@ -43,6 +44,12 @@ Terms:
 - `provider`: `vast`.
 - `type`: the GPU name of the offer. An underscore is a space, as in the vastai CLI.
 - `gpus` (default 1) and `count` (default 1): the GPUs of one lease, and the most leases of the kind at one time.
+- `gpus` 0 is a **CPU machine**: its jobs use no GPU. It has no `type` and no `cuda`, and needs `cpus`. vast.ai rents
+  no compute without a GPU: each offer with 0 GPUs is a disk, and the API refuses to rent it as compute. Thus a CPU
+  machine takes the compute offer with the lowest price for each core, of any GPU, and the jobs get
+  `CUDA_VISIBLE_DEVICES` empty, so they cannot use the GPU. On 2026-12-09, the lowest prices were $0.002 to $0.004 for
+  each core and hour (a GTX 1070 or an RTX 3070 with 28 to 36 cores), against $0.024 on an RTX 4090 box with 16 cores.
+- `cpus` and `ram_gb`: the least cores (`cpu_cores_effective`) and memory of a lease.
 - `image`: the Docker image of the lease. The SSH launch of vast.ai installs openssh with apt-get, and in practice
   works only on Ubuntu images, for example `nvidia/cuda:12.9.1-runtime-ubuntu24.04`. It fails on Debian images such
   as `python:3.11-slim`. `disk_gb` (default 40).
@@ -62,6 +69,15 @@ Terms:
 The plan, the merge and the domain commands stay on the run box. The sweep fetches stay on the platform pool, because
 they use the host egress and its holdout lock (MD5). A campaign tier names its machine with `machine`, as now.
 
+### 2.1 The machine of a plan
+
+The last line of `plan` and of the sweep `plan` can have `machine`, a key of `research.machines`. Then the units of
+that plan run on the leases of that machine, in place of the placement (MD11). Thus one notebook sends the units of a
+prereg with a CPU method to CPU machines, and the units of a prereg with a GPU method to GPU machines. The notice of the
+plan names the machine. A name that `research.machines` does not have fails the round before a fetch. Because any
+plan can name any machine of the config, a machine whose provider the platform does not have stops the run at the
+start.
+
 ## 3. Platforms
 
 | Platform | Platform pool | Lease providers |
@@ -76,9 +92,14 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 `src/node/leases.ts` and `src/node/vast.ts`.
 
 - **Rent.** A start with no free lease, and fewer than `count` leases, rents one in the background, and the fan-out
-  waits (a `full` start). The pool searches the offers of `type` and `gpus` under `max_usd_per_hour`, verified,
-  with a reliability of 0.98 or more, and takes the lowest price. An instance that does not answer over SSH in 20
-  minutes goes back, and the pool tries the next offer, 3 offers at most.
+  waits (a `full` start). The pool rents one lease for each slot that waits, so a slot that starts again at each poll
+  does not rent more (the first version of the pool rented up to `count` for one slot). The pool searches the offers of `type` and `gpus` under `max_usd_per_hour`, verified,
+  with a reliability of 0.98 or more, and takes the lowest price (for a CPU machine, the lowest price for each core).
+  An offer that vast.ai refuses at the create (a 4xx answer, or `success: false`), because someone rented it after the
+  search, goes to the next offer, 8 offers at most. A lost answer, a timeout or a 5xx of a create fails the lease,
+  because vast.ai can have rented: the watchdog of that instance ends it. The rents of one fan-out never ask for the
+  same offer. An instance that does not answer over SSH in 20
+  minutes goes back, and the pool tries the next offer, 3 boots at most.
 - **A failed rent.** The lease ends. With no other lease, each later start fails with the reason, so the units fail
   and do not wait. A release lets the pool try again.
 - **Reach.** The host makes an SSH key for the run (`runs/<id>/lease-ssh/`) and attaches it to the instance. It
@@ -133,6 +154,7 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 | MD4 | Leases end by the host, or by themselves | By themselves (CD6), with the label watchdog of CD11 and a file that the host also moves. |
 | MD5 | Sweep fetches on a lease | No: the host egress and the holdout lock are on the platform pool (RG1). |
 | MD6 | One job on a lease at a time, or many | One, as on a scan box. `gpus` gives one job more GPUs. |
+| MD11 | The machine of a group of jobs: only the placement of the config, or also the plan | Also the plan (section 2.1): the frozen prereg decides if a search uses a GPU, and the plan reads it. The plan chooses only among the machines of the config on the base branch, each with its price limit and count. |
 
 ## 7. Gaps
 

@@ -7,9 +7,9 @@ import { containerBox } from '../src/cloudflare/box.ts'
 import type { Box, BoxResult } from '../src/core/box.ts'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { MachineSpec } from '../src/core/machines.ts'
-import { leaseEndMs, leaseIdleMs, offerQuery, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
+import { leaseEndMs, leaseIdleMs, offerQuery, parseLeaseLabel, rankOffers, vastLeases, watchdogScript } from '../src/node/leases.ts'
 import { sshBox } from '../src/node/ssh.ts'
-import type { VastApi, VastCreate, VastInstance, VastOffer } from '../src/node/vast.ts'
+import { VastRefused, type VastApi, type VastCreate, type VastInstance, type VastOffer } from '../src/node/vast.ts'
 import { localContainer } from './support/container.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
@@ -22,7 +22,7 @@ const offer = (id: number, usd: number): VastOffer => ({ id, dph_total: usd, gpu
  * answer of each search, and the last one again. With `network.offline`, each call of an instance fails, as when the
  * host has lost its network.
  */
-function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[] } = {}) {
+function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[]; refuse?: number[]; lose?: number[] } = {}) {
   const instances = new Map<number, VastInstance & { looks: number }>((options.instances ?? []).map((item) => [item.id, { ...item, looks: 0 }]))
   const searches = [...(options.offers ?? [[offer(7, 0.31), offer(8, 0.45)]])]
   const record = { queries: [] as Record<string, unknown>[], created: [] as { offer: number; body: VastCreate }[], labels: [] as [number, string][], destroyed: [] as number[], keys: [] as string[] }
@@ -37,9 +37,12 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
       return (searches.length > 1 ? searches.shift() : searches[0]) ?? []
     },
     async create(offerId, body) {
+      if (options.refuse?.includes(offerId)) throw new VastRefused(`vast.ai PUT /api/v0/asks/${offerId}/ answered HTTP 400: no_such_ask`)
       const id = next++
       instances.set(id, { id, label: body.label, actual_status: 'loading', looks: 0 })
       record.created.push({ offer: offerId, body })
+      // A lost answer: vast.ai rented, and the host does not know it.
+      if (options.lose?.includes(offerId)) throw new Error(`vast.ai PUT /api/v0/asks/${offerId}/ failed: fetch failed`)
       return id
     },
     async show(id) {
@@ -73,7 +76,7 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
 }
 
 /** What the test changes on the machines of its leases. */
-type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean; skewMs?: number }
+type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean; skewMs?: number; envs?: Record<string, string>[] }
 
 /**
  * The machine of a lease in a local directory: the commands of the box run here. The preparation needs root, so this
@@ -98,6 +101,7 @@ function localLease(root: string, state: LeaseState, now: () => number): Box {
     },
     async startJob(id, argv, { cwd, env }) {
       check()
+      state.envs?.push(env)
       const result = spawnSync(argv[0] ?? '', argv.slice(1), { cwd: join(root, cwd), env, encoding: 'utf8' })
       jobs.set(id, { exit_code: result.status, output: `${result.stdout}${result.stderr}` })
     },
@@ -185,6 +189,87 @@ test('leases: a pool rents the cheapest offer under its price, with the watchdog
   await boxes.release?.()
   assert.deepEqual(vast.record.destroyed, [100])
   assert.deepEqual(await boxes.start('run-1-sweep/lane_0', unit('true')), { full: true })
+})
+
+test('leases: a slot that waits rents one lease, however often it starts, and two slots rent two', async (t) => {
+  const vast = fakeVast({ boot: 'never' })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', { ...gpu, count: 8 })
+  for (let start = 0; start < 5; start++) assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 1)
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 2)
+  await boxes.release?.()
+})
+
+test('leases: a create whose answer is lost fails the lease, and asks for no second offer', async (t) => {
+  const vast = fakeVast({ lose: [7] })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  let error: unknown
+  for (let tries = 0; tries < 2_000 && error === undefined; tries++) {
+    await boxes.start('p/lane_0', unit('true')).then(
+      () => new Promise((resolve) => setImmediate(resolve)),
+      (caught: unknown) => void (error = caught),
+    )
+  }
+  assert.match(String(error), /the lease gpu-1 failed: .*fetch failed/)
+  // The instance of the lost answer has the label and the watchdog of the run, so it ends at its end time.
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [7])
+})
+
+test('leases: two slots that wait at one time ask for two offers, and a lease of an earlier fan-out serves no new slot', async (t) => {
+  const vast = fakeVast({ boot: 'never' })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', { ...gpu, count: 3 })
+  assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [7, 8])
+  // After a release, the two leases still boot, and the first slot of the next fan-out rents its own.
+  await boxes.release?.()
+  assert.deepEqual(await boxes.start('q/lane_0', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 3; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 3)
+})
+
+test('leases: an offer that vast.ai refuses at the create goes to the next offer', async (t) => {
+  const vast = fakeVast({ refuse: [7] })
+  const { pool, lines } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('true'))
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [8])
+  assert.ok(lines.some((line) => /The offer 7 was refused: .*no_such_ask/.test(line)), lines.join('\n'))
+})
+
+test('leases: a CPU machine rents the lowest price for each core of any GPU, never a disk, and its jobs see no GPU', async (t) => {
+  const cpu: MachineSpec = { provider: 'vast', gpus: 0, cpus: 16, ram_gb: 16, count: 1, image: 'ubuntu:24.04', disk_gb: 40, max_usd_per_hour: 0.2 }
+  const query = offerQuery(cpu)
+  assert.deepEqual(query.num_gpus, { gte: 1 })
+  assert.equal(query.gpu_name, undefined)
+  assert.deepEqual(query.cpu_cores_effective, { gte: 16 })
+  assert.deepEqual(query.cpu_ram, { gte: 16 * 1024 })
+  const offers: VastOffer[] = [
+    { id: 1, dph_total: 0.011, num_gpus: 0, resource_type: 'disk', cpu_cores_effective: 256 },
+    { id: 2, dph_total: 0.38, num_gpus: 1, gpu_name: 'RTX 4090', resource_type: 'gpu', cpu_cores_effective: 16 },
+    { id: 3, dph_total: 0.11, num_gpus: 1, gpu_name: 'RTX 3070', resource_type: 'gpu', cpu_cores_effective: 36 },
+    { id: 4, dph_total: 0.057, num_gpus: 1, gpu_name: 'GTX 1070', resource_type: 'gpu', cpu_cores_effective: 28 },
+    { id: 5, dph_total: 0.022, num_gpus: 1, gpu_name: 'GTX 1060', resource_type: 'gpu', cpu_cores_effective: 12 },
+    { id: 6, dph_total: 0.114, num_gpus: 1, gpu_name: 'Tesla T4', resource_type: 'gpu', cpu_cores_effective: 36 },
+  ]
+  // Per core: 4 ($0.0020), 3 ($0.0031), 6 ($0.0032), 2 ($0.0238). The disk and the offer of 12 cores do not count.
+  assert.deepEqual(rankOffers(cpu, offers).map((item) => item.id), [4, 3, 6])
+  assert.deepEqual(rankOffers(gpu, offers.filter((item) => item.id !== 2)).map((item) => item.id), [3, 4, 5, 6])
+  const vast = fakeVast({ offers: [offers] })
+  const state: LeaseState = { envs: [] }
+  const boxes = leases(t, vast, state).pool('cpu', cpu)
+  assert.equal(boxes.instance?.type, 'vast:cpu16')
+  await started(boxes, 'p/lane_0', unit('true'))
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [4])
+  assert.equal(state.envs?.[0]?.CUDA_VISIBLE_DEVICES, '')
 })
 
 test('leases: a pool with no offer fails each start with the reason, and a release lets it rent again', async (t) => {

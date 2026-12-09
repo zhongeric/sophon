@@ -195,7 +195,7 @@ The last line of a command output that is not empty is a JSON object:
 | `known` | `{"recall": <number 0..1>, "outputs": {"<path>": "<sha256 hex>"}, "reads": ["<path prefix>"]}` |
 | `inject` | `{"outputs": {"<path>": "<sha256 hex>"}, "reads": ["<path prefix>"]}` |
 | `analyze`, `reproduce`, `fetch`, `unit`, sweep `fetch` | `{"outputs": {"<path>": "<sha256 hex>"}}` |
-| `plan` | `{"targets": ["<name>"], "units": [{"id": "<id>", "targets": ["<name>"], "expected_seconds": <number more than 0>}]}` |
+| `plan` | `{"targets": ["<name>"], "units": [{"id": "<id>", "targets": ["<name>"], "expected_seconds": <number more than 0>}], "machine": "<key of research.machines>"}`. `machine` is optional (section 2.1 of the machines spec). |
 | `merge` | `{"known": <last line of known>, "inject": <last line of inject>}` |
 | sweep `unit` | `{"outputs": {"<path>": "<sha256 hex>"}, "tls_passes": <integer 0 or more>}` |
 | sweep `merge` | `{"candidates": [<JSON object>]}` |
@@ -242,8 +242,8 @@ The last line of a command output that is not empty is a JSON object:
     inactivity timeout (the unit time limit plus 10 minutes), which the meter does not count.
   - The TLS pass time on a scan box (the droplet example) is not measured yet.
 - **Placement** ([machines spec](machines.md)): `research.placement` puts the stage 6 or the stage 7 units on the
-  leases of a kind of machine in `research.machines`, for example vast.ai GPUs from a Node host. The fetches stay on
-  the scan boxes.
+  leases of a kind of machine in `research.machines`, for example vast.ai GPUs from a Node host. A plan can name the
+  machine of its units, for example a CPU machine for a prereg with a CPU method. The fetches stay on the scan boxes.
 
 ## 8. Trust boundary
 

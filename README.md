@@ -74,7 +74,7 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
 | `answerers` | Who can answer questions. |
 | `questions` | `"recommended"`: the host takes the recommendation for every question, asks nobody, and lists the answers in the report. `--hotfix` does the same for one run. |
 | `merge` | `"squash"`, `"merge"` or `"rebase"`: the host merges a ready development PR with that method. Without it, the host does not merge. |
-| `research` | The research notebook. Its commands print a JSON last line. `research.timeouts` are in ms. `plan`, `fetch`, `unit` and `merge` fan out stage 6 to `--parallel` units (default 32). `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11). `research.placement` puts the units on vast.ai leases of `research.machines`, locally with `VAST_API_KEY` ([machines spec](docs/specs/machines.md)). |
+| `research` | The research notebook. Its commands print a JSON last line. `research.timeouts` are in ms. `plan`, `fetch`, `unit` and `merge` fan out stage 6 to `--parallel` units (default 32). `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11). `research.placement`, or the `machine` of a plan, puts the units on vast.ai leases of `research.machines` (GPU, or CPU with `gpus: 0`), locally with `VAST_API_KEY` ([machines spec](docs/specs/machines.md)). |
 
 ## Run locally
 
