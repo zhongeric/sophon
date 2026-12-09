@@ -28,7 +28,10 @@ export type SweepBox = Machine & { id: string }
 export type SweepContext = {
   ledger: Ledger
   config: RepoConfig
+  /** The pool of the fetches, with the host egress. */
   boxes: ScanBoxes
+  /** The pool of the units: the platform pool or a lease pool (research.placement.sweep). */
+  unitBoxes: ScanBoxes
   store: DataStore
   artifacts: Artifacts
   runId: string
@@ -117,7 +120,12 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
     if (failed) blocked.set(unit.id, { id: unit.id, status: 'failed', attempts: 0, reason: `the fetch of ${failed.target} failed: ${failed.reason}`, outputs: {} })
   }
   const runnable = planned.units.filter((unit) => !blocked.has(unit.id))
-  const ran = await runSweepUnits(runnable, context.parallel, unitInputs(context.files, fetched, context.store), jobs)
+  let ran: UnitResult[]
+  try {
+    ran = await runSweepUnits(runnable, context.parallel, unitInputs(context.files, fetched, context.store), { ...jobs, boxes: context.unitBoxes })
+  } finally {
+    await context.unitBoxes.release?.()
+  }
   const results = [...ran, ...blocked.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const targetCount = new Map(planned.units.map((unit) => [unit.id, unit.targets.length]))
   result.retries = [...fetches, ...ran].reduce((sum, job) => sum + Math.max(0, job.attempts - 1), 0)
