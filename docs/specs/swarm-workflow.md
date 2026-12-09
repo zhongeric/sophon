@@ -235,7 +235,13 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
 
 ### 9.2 Review
 
-- **The oracle chain.** Each plan sets the oracles of its children, and each union runs the oracle of the unit.
+- Each plan assigns one observable promise and an oracle to each child. A manager owns checks that span its children.
+  The host records the oracle result on the unit's start tree, including a file filter that matched nothing.
+- When the root reports done, the host runs every active unit's oracle on the assembled tree. Each manager sends its
+  parent a blob ID for its children's checks. The host runs identical commands on that tree once and attributes the
+  result to every owner. A missing result or a failure refuses the root report and gives the affected unit IDs.
+- The **Plan evidence** section lists each unit's task, oracle, baseline and assembled result. The tree digest identifies
+  the base and overlay before Git export. Cancelled and replaced work stays visible in the report.
 - **The strict review loop** reads each program, and the interfaces and oracle files of each plan (section 5).
 - **Samples.** After a union, a context-free bugs reviewer reads a random 2% of the passed build units, and at least
   one. The manager answers each finding with evidence (section 5). A finding also doubles the sample rate of that

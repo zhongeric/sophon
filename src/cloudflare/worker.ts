@@ -1,3 +1,4 @@
+import { parseAcceptance } from '../core/acceptance.ts'
 import { DevelopmentRuns, type DevelopRequest } from './develop.ts'
 import { ResearchRuns } from './research.ts'
 import { ScanBoxes } from './scan.ts'
@@ -170,7 +171,13 @@ export default {
       if (options instanceof Response) return options
       const budget = budgetOf(options)
       if (budget instanceof Response) return budget
-      return accepted(await issue(env, owner, repo, Number(number)).start({ by, issue: Number(number), owner, repo, ...developOptions(options), ...budget }))
+      let acceptance
+      try {
+        acceptance = options.acceptance === undefined ? undefined : parseAcceptance(options.acceptance)
+      } catch (error) {
+        return new Response(String(error), { status: 400 })
+      }
+      return accepted(await issue(env, owner, repo, Number(number)).start({ by, issue: Number(number), owner, repo, ...developOptions(options), ...(acceptance ? { acceptance } : {}), ...budget }))
     }
     if (kind === 'research') {
       if (request.method !== 'POST' || action) return new Response('method not allowed', { status: 405 })
