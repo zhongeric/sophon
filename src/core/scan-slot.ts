@@ -10,21 +10,10 @@ export type SlotState = { name: string; job: string; timeoutMs: number }
 /** The state of one slot, kept outside the machine. */
 export type SlotStore = { read(): SlotState | null; save(state: SlotState): void }
 
-/** At most the rollout grace period of the scan boxes in wrangler.jsonc, so that a deploy does not stop a running unit. */
-export const maxUnitMs = 60 * 60_000
-
-/** The margin of the inactivity timeout after the time limit of the last job. */
-const idleMs = 10 * 60_000
+/** The machine of a slot: the environment of its unit commands, and the longest time limit of one unit. */
+export type SlotOptions = { env: Record<string, string>; maxUnitMs: number }
 
 const copyTimeoutMs = 10 * 60_000
-
-/** The environment of a unit command: boxEnv and the cache settings of the warm numba cache (containers/scan/Dockerfile). */
-const scanEnv = { ...boxEnv, NUMBA_CACHE_DIR: '/opt/numba-cache', NUMBA_CPU_NAME: 'generic' }
-
-/** The timeout covers the job time limit and a margin because no command renews it between polls. */
-export function slotInactivityMs(state: SlotState | null): number {
-  return (state?.timeoutMs ?? 0) + idleMs
-}
 
 // The name parts have no dot, so that the job ID `scan.<pool>.<slot>.<uuid>` of one slot is never the ID of another.
 const slotName = /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/
@@ -40,7 +29,7 @@ function checkPath(path: unknown, kind: 'input' | 'output'): void {
 const starting = new Map<string, { killed: boolean; done: Promise<void> }>()
 
 /** Refuses a unit that is not valid. The unit comes over RPC, so the check does not trust its type. */
-function checkUnit(unit: Unit): void {
+function checkUnit(unit: Unit, maxUnitMs: number): void {
   if (!Array.isArray(unit.argv) || unit.argv.length === 0 || !unit.argv.every((arg) => typeof arg === 'string')) throw new Error('the argv of a unit must be a list of strings with at least one item')
   if (!Number.isSafeInteger(unit.timeoutMs) || unit.timeoutMs <= 0 || unit.timeoutMs > maxUnitMs) throw new Error(`the time limit ${unit.timeoutMs} ms of a unit is not an integer from 1 to ${maxUnitMs}`)
   if (!Array.isArray(unit.inputs)) throw new Error('the inputs of a unit must be a list')
@@ -55,7 +44,7 @@ function checkUnit(unit: Unit): void {
  * `scan/<pool>/<slot>`, and keeps only the outputs of its last unit. The directory and the job IDs hold the name,
  * because in local tests all slots share one machine.
  */
-export function scanSlot(box: Box, store: SlotStore, name: string) {
+export function scanSlot(box: Box, store: SlotStore, name: string, options: SlotOptions) {
   if (!slotName.test(name)) throw new Error(`the slot name ${JSON.stringify(name)} is not <pool>/<slot> with only the characters A-Z, a-z, 0-9, _ and -`)
   const dir = `scan/${name}`
   const current = (): SlotState | null => {
@@ -66,7 +55,7 @@ export function scanSlot(box: Box, store: SlotStore, name: string) {
   return {
     /** Starts a unit in a clean unit directory, and refuses it while the job of the last unit runs. */
     async start(unit: Unit): Promise<{ job: string }> {
-      checkUnit(unit)
+      checkUnit(unit, options.maxUnitMs)
       if (starting.has(name)) throw new Error(`the slot ${name} already starts a unit`)
       let complete = () => {}
       let fail = (_error: unknown) => {}
@@ -90,7 +79,7 @@ export function scanSlot(box: Box, store: SlotStore, name: string) {
         const copied = await box.exec(['bash', '-c', 'rm -rf -- "$1" && mkdir -p -- "$1" && tar -x -f - -C "$1"', 'bash', dir], { cwd: '', env: boxEnv, stdin: archive, timeoutMs: copyTimeoutMs })
         if (copied.exit_code !== 0) throw new Error(`the copy of the inputs to ${dir} failed: ${copied.output.slice(-2000)}`)
         if (start.killed) throw new Error(`the slot ${name} got a kill before the start of the job ${job}`)
-        await box.startJob(job, unit.argv, { cwd: dir, env: scanEnv, timeoutMs: unit.timeoutMs })
+        await box.startJob(job, unit.argv, { cwd: dir, env: options.env, timeoutMs: unit.timeoutMs })
         return { job }
       } finally {
         try {

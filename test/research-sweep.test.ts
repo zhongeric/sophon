@@ -80,8 +80,11 @@ function fakeBoxes(kinds: Record<string, Kind[]> = {}, data = (target: string) =
   return { boxes, started }
 }
 
-/** A sweep context over the boxes. Its clean box answers plan with the plan, and merge with the done units of units.json. */
-function context(plan: Plan, boxes: ScanBoxes) {
+/**
+ * A sweep context over the boxes, with the units on `unitBoxes`. Its clean box answers plan with the plan, and merge
+ * with the done units of units.json.
+ */
+function context(plan: Plan, boxes: ScanBoxes, unitBoxes = boxes) {
   const store = memoryData()
   const artifacts = memoryArtifacts()
   const merges: { files: string[]; units: string[] }[] = []
@@ -103,6 +106,7 @@ function context(plan: Plan, boxes: ScanBoxes) {
     ledger: memoryLedger(),
     config,
     boxes,
+    unitBoxes,
     store,
     artifacts,
     runId: 'run-1',
@@ -170,6 +174,21 @@ test('sweep: the trial count adds the targets and tls_passes of done units only,
   assert.match(result.failedUnits[0]?.reason ?? '', /tls_passes/)
   // u-ab has 2 targets and 1 TLS pass. u-c failed, so it adds nothing.
   assert.equal(result.trials, 3)
+})
+
+test('sweep: the units run on the unit pool and the fetches on the platform pool, and the unit pool is released after the units', async () => {
+  const fetches = fakeBoxes()
+  const units = fakeBoxes({ 'u-b': ['exit', 'exit', 'exit', 'exit'] })
+  let releases = 0
+  const lease: ScanBoxes = { ...units.boxes, egress: false, release: async () => void (releases += 1) }
+  const plan = { targets: threeTargets, units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])] }
+  const result = await runSweep(context(plan, fetches.boxes, lease).sweep)
+  assert.equal(result.reason, '')
+  assert.deepEqual(new Set(fetches.started.map((job) => job.name)), new Set(threeTargets))
+  assert.deepEqual(new Set(units.started.map((job) => job.name)), new Set(['u-a', 'u-b']))
+  assert.ok(units.started.every((job) => !job.egress))
+  assert.deepEqual(result.failedUnits.map((unit) => unit.id), ['u-b'])
+  assert.equal(releases, 1)
 })
 
 test('sweep: zero units give an empty table and 0 trials without a fetch or a merge', async () => {
@@ -296,8 +315,8 @@ test('sweep: a second call does not run a finished fetch or unit again', async (
 type Deps = Awaited<ReturnType<typeof nodeResearch>>
 
 /** Runs the research workflow on a sweep notebook after change(deps), and gives the error and the model turns. */
-async function stopsWith(t: TempOwner, runId: string, change: (deps: Deps) => void): Promise<{ error: unknown; turns: Turn[] }> {
-  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: sweepConfig() } })
+async function stopsWith(t: TempOwner, runId: string, change: (deps: Deps) => void, config: object = sweepConfig()): Promise<{ error: unknown; turns: Turn[] }> {
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: config } })
   const turns: Turn[] = []
   const input = researchInput(base, runId)
   const deps = await nodeResearch({
@@ -336,4 +355,32 @@ test('sweep: a sweep config stops at the start without scan boxes, without egres
     assert.match(error.message, message)
     assert.equal(turns.length, 0)
   }
+})
+
+test('sweep: the Node platform has vast.ai leases only with VAST_API_KEY', { timeout: 120_000 }, async (t) => {
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: sweepConfig() } })
+  const platform = (env: Record<string, string>) =>
+    nodeResearch({
+      channel: memoryChannel().channel,
+      credentials,
+      env,
+      input: researchInput(base, 's5'),
+      log: () => {},
+      module,
+      prices,
+      pulls: fakePulls().pulls,
+      repo,
+      reviewChannel: async () => memoryChannel().channel,
+      runsDir: tempDir(t, 'factory-sweep-runs-'),
+    })
+  assert.deepEqual((await platform({ ARCHIVE_TOKEN: 'token-1' })).leases, {})
+  assert.equal(typeof (await platform({ ARCHIVE_TOKEN: 'token-1', VAST_API_KEY: 'key-1' })).leases?.vast, 'function')
+})
+
+test('sweep: a placement on a lease that the platform does not have stops the run at the start', { timeout: 120_000 }, async (t) => {
+  const machines = { gpu: { provider: 'vast', type: 'RTX_4090', image: 'pytorch/pytorch', max_usd_per_hour: 0.6 } }
+  const { error, turns } = await stopsWith(t, 's4', () => {}, { ...sweepConfig(), machines, placement: { sweep: 'gpu' } })
+  assert.ok(error instanceof StopError, String(error))
+  assert.match(error.message, /research.placement.sweep puts jobs on gpu, a vast lease, but this platform has no vast leases/)
+  assert.equal(turns.length, 0)
 })

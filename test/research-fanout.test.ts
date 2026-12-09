@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
+import { machineInstance } from '../src/core/machines.ts'
 import { runDomainCommand } from '../src/core/research-commands.ts'
 import { research } from '../src/core/workflows/research.ts'
 import { git } from '../src/node/git.ts'
@@ -71,6 +72,45 @@ test('research fan-out: a lost unit starts again, and merge gets the fetch outpu
   assert.match(result.report, /\| calibrate\.hyp-001\.1\.merge \| local \|/)
   assert.match(result.report, /\| unit\.hyp-001\.1\.inject-2\.2 \| local \|/)
   assert.ok(notices.some((text) => /, has 3 units of 180 expected seconds\.$/.test(text)), notices.join('\n'))
+})
+
+test('research fan-out: research.placement.unit runs the units on the lease pool, meters them at its price and releases it after each round', { timeout: 300_000 }, async (t) => {
+  const machines = { gpu: { provider: 'vast', type: 'RTX_4090', image: 'pytorch/pytorch', max_usd_per_hour: 0.72 } }
+  const { repo, base } = notebook({ config: { ...config, research: { ...fanOutConfig, machines, placement: { unit: 'gpu' } } } })
+  const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const leased: string[] = []
+  const platform: string[] = []
+  let releases = 0
+  const { result, deps } = await runResearch(repo, runsDir(t), researchInput(base, 'f5'), {
+    channel,
+    dispatch: scriptedDispatch(researchScript(), []),
+    // The lease pool runs its units on the local machine, as a lease of the RTX 4090 kind.
+    leases: (local) => ({
+      vast: (name, machine) => ({
+        ...local,
+        instance: machineInstance(machine),
+        start: (slot, unit) => {
+          leased.push(`${name} ${slot}`)
+          return local.start(slot, unit)
+        },
+        release: async () => void (releases += 1),
+      }),
+    }),
+    scanBoxes: (local) => ({
+      ...local,
+      start: (slot, unit) => {
+        platform.push(slot)
+        return local.start(slot, unit)
+      },
+    }),
+  })
+  assert.equal(result.status, 'ready', result.report)
+  const rounds = calibrations(deps.ledger)
+  assert.ok(leased.length >= 3 && leased.every((start) => start.startsWith('gpu ')), leased.join('\n'))
+  assert.deepEqual(platform, [])
+  assert.equal(releases, rounds.length)
+  // 0.72 USD for each hour of the highest price, without MACHINE_PRICES.
+  assert.match(result.report, /\| unit\.hyp-001\.1\.known\.1 \| vast:1xRTX_4090 \| \d+ \| \$\d/)
 })
 
 test('research fan-out: a fetch output at the path of a commit file replaces it at merge', { timeout: 300_000 }, async (t) => {

@@ -28,9 +28,11 @@ import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, removeWorktreesUnder, worktreePath, type GitCommits, type GitSource } from './git.ts'
 import { nodeJobPool } from './job-pool.ts'
+import { leaseIdentity, vastLeases } from './leases.ts'
 import { fileLedger, swarmLedger } from './ledger.ts'
 import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
+import { vastApi } from './vast.ts'
 import { nodeSigning } from './signing.ts'
 import { localHost } from './unit-objects.ts'
 
@@ -362,12 +364,15 @@ export type NodeResearchOptions = {
   module: WebAssembly.Module
   dispatch?: Contracts.RuntimeOptions['dispatch']
   prices?: Prices
-  /** Where the egress finds the secrets of the research config. Default: process.env. */
+  /** Where the egress finds the secrets of the research config, and the host finds VAST_API_KEY. Default: process.env. */
   env?: Record<string, string | undefined>
   /** Replaces the global fetch of the egress, for tests. */
   fetch?: typeof fetch
   log(line: string): void
-  /** Gives the machine of each branch worktree and clean checkout. Default: this machine. The scan units always run on this machine. */
+  /**
+   * Gives the machine of each branch worktree and clean checkout. Default: this machine. The scan units run on this
+   * machine, or on the leases of research.placement.
+   */
   machine?: MachineFactory
 }
 
@@ -375,7 +380,8 @@ export type NodeResearchOptions = {
  * The platform of one research run on this machine: runs/<id>/ holds the ledger, the journals, the artifacts, the
  * report, the branch worktrees, one clean checkout and the scan slots of the units. The config, the holdout, the checklist and
  * the guides come from the base commit, never from the working copy, so an uncommitted change cannot move the holdout.
- * The review loop pass is a run of its own, runs/<id>-review-1/.
+ * The review loop pass is a run of its own, runs/<id>-review-1/. With VAST_API_KEY, research.placement can put units on
+ * vast.ai leases, with the SSH key of the run in runs/<id>/lease-ssh/ (docs/specs/machines.md).
  */
 export async function nodeResearch(options: NodeResearchOptions): Promise<ResearchDeps & { dir: string }> {
   const { input } = options
@@ -391,6 +397,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
   // The number of clean checkouts of this process. A resume starts again at 1 and removes a checkout that is there.
   let cleanCheckouts = 0
   const env = options.env ?? process.env
+  const vastKey = env.VAST_API_KEY
   const host = { credentials: options.credentials, dispatch: options.dispatch, log: options.log, module: options.module, prices: options.prices }
   const machineOf = options.machine ?? localMachine
   const machine = (branch: Branch) => machineOf(worktreePath(branchesDir, branch.name))
@@ -458,6 +465,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
     },
     domain,
     scanBoxes: localScanBoxes(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
+    leases: vastKey ? { vast: vastLeases({ runId: input.runId, api: vastApi(vastKey), identity: leaseIdentity(join(dir, 'lease-ssh')), log: options.log }) } : {},
     data,
     compute: { runBox: null },
     egress,

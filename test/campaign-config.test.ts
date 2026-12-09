@@ -192,6 +192,9 @@ test('the reference is a fixed value or a feed with an optional import', () => {
   rejects(campaign({ reference: { feed: 'f', every_minutes: 0 } }), 'campaign.reference.every_minutes', /integer of 1 or more/)
 })
 
+/** A machine in the shape of docs/specs/machines.md. */
+const gpu = { provider: 'vast', type: 'RTX_4090', image: 'nvidia/cuda:12.9.1-devel-ubuntu24.04', max_usd_per_hour: 4 }
+
 test('deliver, submit, machines and egress', () => {
   assert.deepEqual(parse(campaign({ deliver: { check: 'c' }, submit: 'standing' }))?.deliver, { check: 'c' })
   rejects(campaign({ deliver: {} }), 'campaign.deliver', /at least one of prepare, check and submit/)
@@ -201,7 +204,8 @@ test('deliver, submit, machines and egress', () => {
   rejects(campaign({ machines: [] }), 'campaign.machines', /must be an object/)
   rejects(campaign({ machines: { 'g p u': { provider: 'p', type: 't' } } }), 'campaign.machines["g p u"]', /letters, digits/)
   rejects(campaign({ machines: { gpu: { type: 't' } } }), 'campaign.machines["gpu"].provider', /non-empty string/)
-  rejects(campaign({ machines: { gpu: { provider: 'p', type: 't', expected_hours: 0 } } }), 'campaign.machines["gpu"].expected_hours', /more than 0/)
+  rejects(campaign({ machines: { gpu: { ...gpu, expected_hours: 0 } } }), 'campaign.machines["gpu"].expected_hours', /more than 0/)
+  rejects(campaign({ machines: { gpu: { ...gpu, provider: 'p' } } }), 'campaign.machines["gpu"].provider', /must be one of vast/)
   assert.deepEqual(parse(campaign({ egress: ['Board.Example.org'] }))?.egress, ['board.example.org'])
   rejects(campaign({ egress: ['https://board.example.org'] }), 'campaign.egress[0]', /host name only/)
   rejects(campaign({ egress: ['a.org', 'A.org'] }), 'campaign.egress[1]', /repeats the host a.org/)
@@ -235,7 +239,7 @@ test('campaignProblems resolves the gates and the tier machines from the resolve
     'campaign.gates[1] ci:test names no ci command of the repository config',
     'campaign.gates[2] check:toString names no check of the repository config',
   ])
-  const machines = { gpu: { provider: 'p', type: 't' } }
+  const machines = { gpu }
   assert.deepEqual(campaignProblems(resolved({ gates: ['check:build'], machines, tiers: [{ ...example.tiers[0], machine: 'gpu' }, { ...example.tiers[1], machine: 'tpu' }] })), [
     'campaign.tiers[1].machine tpu is not a key of campaign.machines',
   ])

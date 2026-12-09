@@ -30,6 +30,8 @@ own PRs, and its rules reviewer reads this file first.
   same rule applies to its IDs.
 - `docs/specs/campaign-workflow.md` is the design of the campaign workflow, with its decisions (CD1) and gaps (CG1).
   The same rule applies to its IDs. `docs/specs/autoresearch.md` is its vision.
+- `docs/specs/machines.md` is the design of where the jobs of all workflows run: pools, placement and leases, with its
+  decisions (MD1) and gaps (MG1). The same rule applies to its IDs.
 
 ## Design rules
 

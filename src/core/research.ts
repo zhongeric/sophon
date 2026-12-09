@@ -1,5 +1,6 @@
 import { command, egressList, failAt, isObject, nonEmptyString, object, placeholder, relativePath, stringList, type Fail } from './config-fields.ts'
 import { errorMessage } from './errors.ts'
+import { parseMachines, parsePlacement, type MachineSpec, type ResearchPlacement } from './machines.ts'
 import { hostSecrets } from './secrets.ts'
 
 /** A header that the egress adds for one host. `secret` is the name of a host environment variable, never its value. */
@@ -23,6 +24,10 @@ export type ResearchConfig = {
   commands: { known: string; inject: string; evaluate: string; reproduce: string; analyze?: string } & Partial<Record<FanOutCommand, string>>
   /** The commands of stage 7. With them, the host runs the sweep over scan boxes for each prereg. */
   sweep?: SweepConfig
+  /** The kinds of machine that research.placement can name (docs/specs/machines.md). */
+  machines?: Record<string, MachineSpec>
+  /** The machine of the stage 6 units and of the stage 7 units. Without it, they run on the platform pool. */
+  placement?: ResearchPlacement
   credentials?: Record<string, ResearchCredential>
   /** The timeout in ms of each domain command. A missing key takes the timeout of the checks. */
   timeouts?: ResearchTimeouts
@@ -119,7 +124,7 @@ function timeouts(value: unknown, key: string, fail: Fail): ResearchTimeouts {
   return parsed
 }
 
-const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'credentials', 'timeouts', 'feeds']
+const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'credentials', 'timeouts', 'feeds']
 
 const fanOutPlaceholders: Record<FanOutCommand, string[]> = { plan: ['prereg'], fetch: ['prereg', 'target'], unit: ['prereg', 'unit'], merge: ['prereg', 'units'] }
 const fanOutRequired: Partial<Record<FanOutCommand, string>> = { fetch: 'target', unit: 'unit', merge: 'units' }
@@ -172,6 +177,11 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
   }
   for (const name of present) config.commands[name] = command(commands[name], `research.commands.${name}`, fanOutPlaceholders[name], fail, fanOutRequired[name])
   if (research.sweep !== undefined) config.sweep = sweep(research.sweep, 'research.sweep', fail)
+  if (research.machines !== undefined) config.machines = parseMachines(research.machines, 'research.machines', fail)
+  if (research.placement !== undefined) {
+    const has = { unit: fansOut(config), sweep: config.sweep !== undefined }
+    config.placement = parsePlacement(research.placement, 'research.placement', { machines: config.machines ?? {}, has }, fail)
+  }
   if (research.credentials !== undefined) config.credentials = credentials(research.credentials, 'research.credentials', egress, fail)
   if (research.timeouts !== undefined) config.timeouts = timeouts(research.timeouts, 'research.timeouts', fail)
   if (research.feeds !== undefined) config.feeds = feedList(research.feeds, 'research.feeds', fail)

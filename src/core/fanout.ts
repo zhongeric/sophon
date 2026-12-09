@@ -29,9 +29,10 @@ export type InputFile = { path: string; data: Uint8Array }
 export type ScanPoll = { state: 'running' } | { state: 'missing' } | { state: 'done'; result: { exit_code: number | null; output: string; ended_at?: number } }
 
 /**
- * The scan boxes of a platform. A slot is `<pool>/<slot>`, each part [A-Za-z0-9_-]{1,64}, and runs one unit at a time.
- * `instance` is the size of one box for the compute meter, null for the local machine. `maxUnitMs` is the longest time
- * limit of one unit, and `pollMs` is the wait between two polls.
+ * A pool of machines that run jobs (docs/specs/machines.md): the scan boxes of a platform, or the leases of one kind of
+ * machine. A slot is `<pool>/<slot>`, each part [A-Za-z0-9_-]{1,64}, and runs one unit at a time. `instance` is the
+ * size of one box for the compute meter, null for the local machine. `maxUnitMs` is the longest time limit of one unit,
+ * and `pollMs` is the wait between two polls.
  */
 export type ScanBoxes = {
   instance: InstanceSpec | null
@@ -45,6 +46,8 @@ export type ScanBoxes = {
   kill(slot: string): Promise<void>
   /** The bytes of an output file of the last unit of the slot. */
   read(slot: string, path: string): Promise<Uint8Array>
+  /** Gives back each machine that runs no job, after the jobs of a fan-out. A later start gets a machine again. */
+  release?(): Promise<void>
 }
 
 /** The size of the unit pool when the run gives no `parallel`. */
