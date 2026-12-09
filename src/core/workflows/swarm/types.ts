@@ -22,7 +22,7 @@ import type { Profile } from '../../profiles.ts'
 import type { asker, Question } from '../../questions.ts'
 import { runObject, type UnitFactory, type UnitHost } from '../../unit-host.ts'
 import { objectLedger } from '../../unit-objects.ts'
-import type { Oracle, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
+import type { Oracle, OracleBaseline, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
 import type { SwarmInput } from '../swarm.ts'
 import type { ServiceDeps } from './services.ts'
 
@@ -135,6 +135,7 @@ export type UnitSummary = { units: number; states: [string, number][]; usd: numb
  * - summary: the summary of the subtree of the child from its last report or status, or null.
  */
 export type ChildEntry = {
+  manifest?: string
   unit: Unit
   depth: number
   state: 'running' | 'idle' | 'ended'
@@ -183,6 +184,8 @@ export const keys = {
   script: 'script',
   programRun: 'program-run',
   union: 'union',
+  manifest: 'evidence-manifest',
+  assembled: 'assembled-evidence',
   children: 'children',
   child: (id: string) => `child:${id}`,
   sent: 'sent',
@@ -308,7 +311,7 @@ export type VersionBody = { type: 'version'; plan: string; version: number; inde
  * Child to manager: one report. `index` is its index in the reports of the child. `union`: see ChildEntry.union.
  * `active` and `received` are as in StatusBody, after the report.
  */
-export type ReportBody = { type: 'report'; report: UnitReport; index: number; union: Overlay | null; active: boolean; received: number; summary: UnitSummary }
+export type ReportBody = { manifest?: string; type: 'report'; report: UnitReport; index: number; union: Overlay | null; active: boolean; received: number; summary: UnitSummary }
 /**
  * Child to manager, when `active` changes, or with a new summary at most one time in each summaryMs. Active: the unit
  * can still send a report, because a turn runs or must start, its inbox has text, it waits for a user answer, or a
@@ -395,8 +398,8 @@ export type Checks = {
   doneUnion(children: ChildEntry[]): Overlay
   /** `options.retry` only where a failure refuses a done report or fails a shard (D14, SG3). */
   runOracle(services: SwarmServices, oracle: Oracle, layers: Overlay[], changed: string[], options?: JobOptions): Promise<OracleRun>
-  /** The oracles that do not give their base value on their start trees, one line each. Same command lines on the same tree run one time. */
-  baseProblems(services: SwarmServices, starts: StartTree[]): Promise<string[]>
+  /** Record the actual result for each start. Equal commands on the same start tree share a job. */
+  baselines(services: SwarmServices, starts: StartTree[]): Promise<OracleBaseline[]>
   /** The union of a manager (section 4.4), and why it is not ready. */
   unionFor(host: SwarmUnitHost): { union: Overlay; problems: string[] }
   /**

@@ -16,6 +16,7 @@ import { subagentKey, type SubagentRecord } from '../subagents.ts'
 import type { HostObjects, UnitObjects } from '../unit-objects.ts'
 import { agentUsage, checkPriced, costOf, formatUsd, priceOf, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
+import type { Assembly } from './swarm/evidence.ts'
 import { prompts } from './swarm/prompts.ts'
 import { swarmFactory, swarmServices } from './swarm/services.ts'
 import { isActive, keys, rootId, runKeys, runObject, type ChildEntry, type ProgramRun, type UnitRecord, type UnitReport, type UnitSummary } from './swarm/types.ts'
@@ -137,7 +138,7 @@ type UnitView = { record: UnitRecord; children: ChildEntry[]; files: string[]; o
  * The units of the run, the root first, each manager before its children, and the summary of each subtree. The report
  * reads each object one time, at the end of the run.
  */
-type TreeView = { units: UnitView[]; questions: number; prices: Prices; summaryOf(id: string): UnitSummary | undefined }
+type TreeView = { assembly?: Assembly; units: UnitView[]; questions: number; prices: Prices; summaryOf(id: string): UnitSummary | undefined }
 
 function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeView {
   const units: UnitView[] = []
@@ -192,7 +193,7 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     return summary
   }
   const questions = objects.ledger(runObject).get<unknown[]>(runKeys.questions)?.length ?? 0
-  return { units, questions, prices, summaryOf }
+  return { assembly: objects.ledger(rootId).get<Assembly>(keys.assembled), units, questions, prices, summaryOf }
 }
 
 /** The result of a unit: its last report, or why it ended. The root shows its last report, also after runObject ended it. */
@@ -244,7 +245,7 @@ function prBody(input: SwarmInput, tree: TreeView, end: UnitReport): string {
     '',
     '<details><summary>Run, oracle and units</summary>',
     '',
-    `agent-factory swarm run \`${input.runId}\` (${input.source}) opened this draft PR. The root oracle passed on the union of the units: ${oracleText(root.unit.oracle)}. Each other unit passed its own oracle, which it could not change.`,
+    `agent-factory swarm run \`${input.runId}\` (${input.source}) opened this draft PR. The root oracle passed on the union of the units: ${oracleText(root.unit.oracle)}. Each active unit passed its own oracle.${tree.assembly ? ' The host also checked those oracles on the assembled tree.' : ''}`,
     '',
     ...unitRows(tree.units),
     '',
@@ -330,6 +331,22 @@ function measurements(ledger: Ledger, tree: TreeView, storage: { rows: number; b
   ]
 }
 
+function evidenceLines(tree: TreeView): string[] {
+  const lines = ['## Plan evidence', '']
+  const assembly = tree.assembly
+  if (assembly) lines.push(`Assembled tree \`${assembly.revision}\` (base and overlay digest).`, '')
+  const cell = (value: string) => value.replaceAll('|', '\\|').replace(/\s+/g, ' ')
+  lines.push('| Owner | Promised behavior | Oracle | Observed at start | Assembled |', '| --- | --- | --- | --- | --- |')
+  for (const { record } of tree.units) {
+    const unit = record.unit
+    const observed = unit.baseline
+    const base = observed ? `${observed.outcome}${observed.command ? ` (exit ${observed.exit}, ${observed.command})` : ''} on \`${observed.revision}\`` : 'unrecorded'
+    const status = assembly?.results[unit.id] ?? (record.ended ? `${record.ended}, no passing evidence` : 'missing')
+    lines.push(`| ${unit.id} | ${cell(unit.task)} | ${cell(oracleText(unit.oracle))} | ${cell(base)} | ${cell(status)} |`)
+  }
+  return [...lines, '']
+}
+
 function renderReport(
   input: SwarmInput,
   ledger: Ledger,
@@ -354,6 +371,7 @@ function renderReport(
           `- Frozen files of the root: ${root.frozen?.join(', ') || 'none'}`,
           `- Files of the root: ${tree.units[0]!.overlay}`,
           '',
+          ...evidenceLines(tree),
           '## Units',
           '',
           ...unitRows(tree.units),

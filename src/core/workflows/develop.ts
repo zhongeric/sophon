@@ -1,5 +1,5 @@
 import type { Contracts } from 'nanocode-ts'
-import { acceptanceFile, acceptanceLines, checkAcceptanceConfig, parseAcceptance, type AcceptanceCase, type AcceptanceResult } from '../acceptance.ts'
+import { acceptanceFile, acceptanceLines, checkAcceptanceConfig, parseAcceptance, type AcceptanceCase, type AcceptanceResult, type BaseExpectation } from '../acceptance.ts'
 import type { CiJob } from '../ci.ts'
 import type { FailedFinalCheck, MergeMethod, RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
@@ -66,7 +66,7 @@ export type DevelopInput = {
  * `branch` is the PR head branch. `base` is the current merge base of the change (D16). Default: the base of the input.
  * `from` is the head after the last pass: the pass reviews only the changes after it (D22). Default: the whole change.
  */
-export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; base?: string; from?: string; acceptancePath?: string }
+export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; base?: string; from?: string; acceptancePath?: string; acceptancePaths?: string[] }
 
 /** What the platform supplies. */
 export type DevelopDeps = {
@@ -86,7 +86,7 @@ export type DevelopDeps = {
   signing: Signing
   /** The checks and tests of a branch, run in its worktree. */
   checker(branch: Branch): Checker
-  checkAcceptance(item: AcceptanceCase, phase: AcceptanceResult['phase'], sha: string): Promise<AcceptanceResult>
+  checkAcceptance(item: AcceptanceCase, phase: AcceptanceResult['phase'], sha: string, base?: BaseExpectation, id?: string): Promise<AcceptanceResult>
   /** Runs the code review loop on a commit of the run's branch. */
   review(request: ReviewRequest): Promise<LoopResult>
   /** How long to look for CI before the run pauses, how often, and how long CI can take to start. */
@@ -192,7 +192,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   const clock = deps.clock ?? systemClock
   const models = input.models.develop
   // What the report shows. Each stage fills its part.
-  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, acceptance: [], built: [], repairs: [], cis: [], reviews: [], baseMerges: [], mergeTries: [], reruns: [] }
+  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, acceptance: [], evidence: {}, built: [], repairs: [], cis: [], reviews: [], baseMerges: [], mergeTries: [], reruns: [] }
   // A hotfix, or the standing answers of the repository, takes every recommendation (D11).
   const recommend = input.hotfix === true || input.config.questions === 'recommended'
   // The review passes keep their usage in their own ledgers, so their rows count here as extra spend.
@@ -217,6 +217,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     config: acceptance ? { ...input.config, protect: [...(input.config.protect ?? []), acceptance.path] } : input.config,
     guides: deps.guides,
     stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
+    acceptance,
     ask: acceptance ? `${input.ask}\n\nHost-verified acceptance test: ${acceptance.path}\n\n${acceptance.source}` : input.ask,
   }
   const questions = asker(ledger, deps.channel, input.runId, deps.log, { recommend })
@@ -283,14 +284,17 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     return result
   }
 
-  const checkCase = async (item: AcceptanceCase, phase: AcceptanceResult['phase'], sha: string) => {
-    const previous = state.acceptance.find((row) => row.phase === phase && row.sha === sha)
+  type Case = { id: string; item: AcceptanceCase; base: BaseExpectation; results: AcceptanceResult[] }
+  const cases: Case[] = acceptance ? [{ id: 'supplied', item: acceptance, base: 'fails', results: state.acceptance }] : []
+  const checkCase = async ({ id, item, base, results }: Case, phase: AcceptanceResult['phase'], sha: string) => {
+    const previous = results.find((row) => row.phase === phase && row.sha === sha)
     if (previous) return previous
-    const result = await step(ledger, `acceptance.${phase}.${sha}`, () => deps.checkAcceptance(item, phase, sha))
-    state.acceptance.push(result)
+    const key = id === 'supplied' ? 'acceptance' : `acceptance.${id}`
+    const result = await step(ledger, `${key}.${phase}.${sha}`, () => deps.checkAcceptance(item, phase, sha, base, id))
+    results.push(result)
     return result
   }
-  if (acceptance && !(await checkCase(acceptance, 'base', input.base)).ok)
+  if (cases[0] && !(await checkCase(cases[0], 'base', input.base)).ok)
     return finish('failed', [], 'The acceptance case did not show its expected failure on the base.')
 
   // 0. Intake: the first turn of the planner session (D19). No plan and no code before the ask is confirmed. The route
@@ -319,6 +323,22 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   state.plan = planned
   const planText = `# Plan\n\n${renderPlan(planned, { tasks: true })}`
   deps.files.write('plan.md', planText)
+  for (const [index, { evidence }] of planned.done.entries()) {
+    if (evidence?.kind !== 'case') continue
+    const id = `D${index + 1}`
+    const results: AcceptanceResult[] = []
+    state.evidence[id] = results
+    cases.push({ id, item: evidence.test, base: evidence.base, results })
+  }
+  const paths = cases.map(({ item }) => item.path)
+  context.config = { ...input.config, protect: [...(input.config.protect ?? []), ...paths] }
+  const baselines: string[] = []
+  for (const entry of cases) {
+    if (!(await checkCase(entry, 'base', input.base)).ok) baselines.push(entry.id)
+  }
+  if (baselines.length) return finish('failed', [], `Base evidence did not match the plan for ${baselines.join(', ')}. No builder started.`)
+  const tests = cases.filter(({ id }) => id !== 'supplied').map(({ id, item }) => `Host case ${id} at ${item.path}\n\n${item.source}`)
+  if (tests.length) context.ask += '\n\n' + tests.join('\n\n')
   const frozen = frozenAsk(input.ask, decisions(ledger), planned)
 
   // Build: one builder for each task, each on its own branch.
@@ -413,12 +433,13 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     state.cis.push(result)
     return result
   }
-  if (acceptance) {
-    const problem = await step(ledger, 'install-acceptance', async () => {
-      const error = await acceptanceFile(dev.tree, acceptance, true)
+  for (const { id, item } of cases) {
+    const key = id === 'supplied' ? 'install-acceptance' : `install-acceptance.${id}`
+    const problem = await step(ledger, key, async () => {
+      const error = await acceptanceFile(dev.tree, item, true)
       if (error) return error
-      await dev.commit(`agent-factory: add acceptance case ${acceptance.path}`)
-      if (!(await dev.committedFiles()).includes(acceptance.path)) return `Git did not track ${acceptance.path}`
+      await dev.commit(`agent-factory: add acceptance case ${item.path}`)
+      if (!(await dev.committedFiles()).includes(item.path)) return `Git did not track ${item.path}`
       return null
     })
     if (problem) return finish('failed', [], problem)
@@ -432,7 +453,8 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   const reviewPass = async (pass: number, at: string, base: string, from: string | null): Promise<Review> => {
     const review = await step(ledger, `review.${pass}`, async (): Promise<Review> => {
       const scope = from === null ? {} : { from }
-      const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...(acceptance ? { acceptancePath: acceptance.path } : {}), ...scope })
+      const protectedTests = { ...(acceptance ? { acceptancePath: acceptance.path } : {}), ...(paths.length ? { acceptancePaths: paths } : {}) }
+      const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...protectedTests, ...scope })
       const failed = loop.criteria.filter((criterion) => !criterion.ok)
       return { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage, failed, failedChecks: loop.failedChecks, ...scope }
     })
@@ -621,15 +643,20 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     for (;;) {
       // A push leaves the CI of the commit before it behind.
       const current = ci?.sha === head ? ci : null
-      const observed = acceptance ? await checkCase(acceptance, 'candidate', head) : undefined
+      const failedCases: string[] = []
+      for (const entry of cases) {
+        const observed = await checkCase(entry, 'candidate', head)
+        if (!observed.ok) failedCases.push(`${entry.id} (${entry.item.path}): ${observed.detail}`)
+      }
       if (current?.state === 'none') return finish('blocked', [], noCi(current.sha), true)
       let cause: Cause
       let red = false
       if (carried) {
         cause = carried
         carried = null
-      } else if (acceptance && observed && !observed.ok) {
-        cause = { from: 'acceptance case', short: acceptance.path, text: observed.detail, logs: null, checks: observed.detail, report: null }
+      } else if (failedCases.length) {
+        const details = failedCases.join('\n')
+        cause = { from: 'acceptance case', short: 'failed host cases', text: details, logs: null, checks: details, report: null }
       } else if (current?.state === 'fail') {
         // The rerun comes before the check of the budget, so a flaky job uses no round.
         if (await rerunCi()) continue
@@ -756,7 +783,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         ok: finalCi?.state === 'pass',
         detail: finalCi ? `${head.slice(0, 12)}: ${finalCi.jobs.map((job) => `${job.name}=${job.ok ? 'pass' : 'fail'}`).join(', ')}` : 'not checked: the review loop did not pass',
       },
-      ...(acceptance ? [{ name: 'Acceptance case passed on the head', ok: state.acceptance.some((row) => row.phase === 'candidate' && row.sha === head && row.ok), detail: acceptance.path }] : []),
+      ...cases.map(({ id, results, item }) => ({ name: `Acceptance case ${id} passed on the head`, ok: results.some((row) => row.phase === 'candidate' && row.sha === head && row.ok), detail: item.path })),
       { name: 'No build output, logs or environment files', ok: forbidden.length === 0, detail: forbidden.join(', ') || 'none in the change' },
       ...(audit ? [{ name: 'Auditor for Solidity src/', ok: false, detail: 'required, not built yet. Audit the change before you merge. The PR stays draft.' }] : []),
     ]
@@ -1107,6 +1134,7 @@ type ReportState = {
   head: string | null
   pr: { number: number; url: string } | null
   acceptance: AcceptanceResult[]
+  evidence: Record<string, AcceptanceResult[]>
   built: { task: PlanTask; log: BuildLog }[]
   repairs: Repair[]
   cis: Ci[]
@@ -1128,6 +1156,31 @@ function rerunLine(rerun: Rerun): string {
   return `- ${rerun.check} on ${rerun.head.slice(0, 12)}: ${rerunResults[rerun.result]}${rerun.reason ? ` (${rerun.reason})` : ''}`
 }
 
+function planEvidenceLines(state: ReportState): string[] {
+  if (!state.plan) return []
+  const lines = ['## Plan evidence', '']
+  for (const [index, { check, evidence }] of state.plan.done.entries()) {
+    const id = `D${index + 1}`
+    lines.push(`- **${id}** ${check} (${evidence?.owner ?? 'owner unrecorded'})`)
+    if (!evidence) lines.push('  - Earlier plan. No host evidence recorded.')
+    else if (evidence.kind === 'review') lines.push(`  - Human review required. ${evidence.reason}`)
+    else {
+      const supplied = evidence.kind === 'supplied'
+      const rows = supplied ? state.acceptance : state.evidence[id] ?? []
+      lines.push(`  - Test: \`${supplied ? state.input.acceptance?.path : evidence.test.path}\``)
+      for (const row of rows) {
+        const success = row.phase === 'base' && (supplied || evidence.base === 'fails') ? 'expected failure' : 'pass'
+        lines.push(`  - ${row.phase} \`${row.sha}\` — ${row.ok ? success : 'gate failed'} (exit ${row.exit ?? 'none'})`)
+        if (row.command) lines.push(`    Command: \`${row.command}\``)
+        lines.push(`    ${row.detail.replaceAll('\n', '\n    ')}`)
+      }
+      if (!rows.some((row) => row.phase === 'base')) lines.push('  - Base evidence missing.')
+      if (!rows.some((row) => row.phase === 'candidate' && row.sha === state.head && row.ok)) lines.push('  - Passing evidence missing on the assembled revision.')
+    }
+  }
+  return [...lines, '']
+}
+
 function renderReport(state: ReportState, status: DevelopStatus, criteria: Criterion[], note: string, answers: Answer[], usage: string[], branches: string[], alarms: string[]): string {
   const triage = (report: string) => /^- Triage: (.*)$/m.exec(report)?.[1] ?? ''
   const failed = criteria.filter((criterion) => !criterion.ok)
@@ -1140,6 +1193,7 @@ function renderReport(state: ReportState, status: DevelopStatus, criteria: Crite
     '',
     ...(failed.length > 0 ? [...failed.map(criterionLine), ''] : []),
     ...(state.input.acceptance ? acceptanceLines(state.input.acceptance, state.acceptance) : []),
+    ...planEvidenceLines(state),
     '<details><summary>Run details</summary>',
     '',
     `- Run: ${state.input.runId}`,

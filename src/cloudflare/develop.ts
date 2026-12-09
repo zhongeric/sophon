@@ -71,13 +71,14 @@ export class DevelopmentRuns extends Runs<DevelopRequest> {
       branches: sqlBranches({ clock, gh, ledger, log, owner, repo, run, sql }),
       channel: commentChannel({ answerers: answerersOf(this.env, input.config.answerers), comments, notice: call.notice, pollMs: 0, waitMs: 0 }),
       checker: (branch) => commandChecker(branch, { ...input.config, setup: undefined }, machine(branch.tree, `work/${branch.name.replace(/[^A-Za-z0-9._-]/g, '-')}`)),
-      checkAcceptance: async (item, phase, sha) => {
+      checkAcceptance: async (item, phase, sha, base, id) => {
         // Keep the frozen test out of the base view used to start builders.
-        const scope = `${run}-acceptance-${phase}`
+        const slot = `${phase}-${id ?? 'supplied'}-${sha}`
+        const scope = `${run}-acceptance-${slot}`
         const snapshots = sqlBranches({ clock, gh, ledger: sqlLedger(this.ctx.storage, scope), log, owner, repo, run: scope, sql })
         const tree = await snapshots.view(sha)
-        const commands = checkoutCommands({ ...input.config, setup: undefined }, machine(tree, `acceptance/${phase}-${sha}`))
-        return checkRevision(item, phase, sha, tree, (paths) => settleSetup(() => commands.runTests(paths)))
+        const commands = checkoutCommands({ ...input.config, setup: undefined }, machine(tree, `acceptance/${slot}`))
+        return checkRevision(item, phase, sha, tree, (paths) => settleSetup(() => commands.runTests(paths)), base)
       },
       ci: { pollMs: 0, startMs: Number(this.env.CI_TIMEOUT_MINUTES ?? defaultCiTimeoutMinutes) * 60_000, waitMs: 0 },
       clock,

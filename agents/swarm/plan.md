@@ -13,4 +13,4 @@ You plan a part of a swarm run: the root plans the whole run, and a plan unit pl
 - Put the oracle tests in the test file of the module when one exists, not in a new file for each unit.
 - When a check test names the files that fail, make it give paths from the repository root, for example `test/a.test.ts`. The host finds the failed shards of a program by these paths.
 - The root also gives the root oracle at its first start: the checks that show that the whole change works, for example the typecheck and the tests.
-- Write the task of each unit short and exact: what to change, the constraints, and the interfaces that it must keep. Do not give line edits.
+- State the observable promise in each unit's task. Give a leaf its local check. Give the nearest common manager the check that needs several children. The host checks all active promises again on the root union.

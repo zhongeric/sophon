@@ -128,6 +128,20 @@ Auditor, and "no code review loop" is a waiver that only the user gives.
   does not need (a Minimize finding in the final pass blocks), no force-push on a shared branch.
 - The PR changes from draft to ready only after PASS (D4).
 
+### Evidence for the plan
+
+An ask can name the outcome in product terms. For example, “Deliver one notification for an event even if the sender
+retries. Keep separate events independent.” The planner gives each observable behavior a row in `done`. The host
+numbers these rows in plan order (`D1`, `D2`, …) and checks the owner, either a task ID or `@parent` for joint work.
+
+- For a new behavior, the planner gives `evidence` with `kind: "case"`, the `owner`, `base: "fails"` and a `test` in
+  the four-field format below. An existing guarantee uses `base: "passes"`. Each case has its own test path.
+- To use the operator's case for a row, give `kind: "supplied"` and its owner. For a criterion that needs judgment,
+  give `kind: "review"`, its owner and a `reason`. The report lists it for review.
+- The host checks every planned baseline before the first builder starts. It checks all cases again on each pushed
+  candidate SHA, including repairs and base merges. A pass on an earlier SHA cannot satisfy the gate on a later one.
+  The **Plan evidence** section names missing results, owners, test paths, revisions, exit codes and diagnostics.
+
 ### Optional acceptance case
 
 Give `--acceptance case.json` to local or remote develop. The admin route takes the same object in `acceptance`.

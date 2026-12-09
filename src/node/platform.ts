@@ -241,19 +241,20 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
     },
     pulls: options.pulls,
     checker: (branch) => commandChecker(branch, input.config, machine(worktreePath(branchesDir, branch.name))),
-    async checkAcceptance(item, phase, sha) {
+    async checkAcceptance(item, phase, sha, base) {
       const path = mkdtempSync(join(branchesDir, 'acceptance-'))
       await git(options.repo, 'worktree', 'add', '--detach', path, sha)
       try {
-        return await checkRevision(item, phase, sha, diskFileSystem(path), checkoutCommands(input.config, machine(path)).runTests)
+        return await checkRevision(item, phase, sha, diskFileSystem(path), checkoutCommands(input.config, machine(path)).runTests, base)
       } finally {
         await git(options.repo, 'worktree', 'remove', '--force', path)
       }
     },
-    async review({ runId, ask, head, branch, full, pr, base, from, acceptancePath }) {
+    async review({ runId, ask, head, branch, full, pr, base, from, acceptancePath, acceptancePaths }) {
       // A base merge moves the merge base of the change, so the review gets the current one (D16).
       const source = { repo: options.repo, base: base ?? input.base, head, ...(from === undefined ? {} : { from }) }
-      const config = acceptancePath ? { ...input.config, protect: [...(input.config.protect ?? []), acceptancePath] } : input.config
+      const paths = acceptancePaths ?? (acceptancePath ? [acceptancePath] : [])
+      const config = paths.length ? { ...input.config, protect: [...(input.config.protect ?? []), ...paths] } : input.config
       const run = await nodeRun({ config, machine, runId, runsDir: options.runsDir, source })
       run.ledger.put('git', source)
       const loopInput = { allowedModels: input.allowedModels, ask, config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}) }
