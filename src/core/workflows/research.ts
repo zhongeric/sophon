@@ -21,6 +21,7 @@ import {
   type InputFile,
   type ScanBoxes,
   type UnitConflict,
+  type UnitResult,
 } from '../fanout.ts'
 import { step, type Ledger } from '../ledger.ts'
 import { route, routeQuestions } from '../plan.ts'
@@ -70,6 +71,7 @@ import {
   type ResearchIntake,
   type VetRound,
 } from '../research-steps.ts'
+import { researchPools, type LeaseProviders, type ResearchPools } from '../machines.ts'
 import { runSweep, type SweepResult } from '../research-sweep.ts'
 import { fansOut, type ResearchDomain } from '../research.ts'
 import type { ModelChoice } from '../roles.ts'
@@ -185,8 +187,13 @@ export type ResearchDeps = {
   review(request: ReviewRequest): Promise<LoopResult>
   domain: ResearchDomain
   egress: EgressHost
-  /** The boxes of the units of a fan-out config and of the sweep. A fan-out config or a sweep config without them stops the run. */
+  /**
+   * The platform pool: the units of a fan-out config and of the sweep, and the sweep fetches. A fan-out config or a sweep
+   * config without them stops the run, unless research.placement puts its units on a lease.
+   */
   scanBoxes?: ScanBoxes
+  /** The lease providers of the platform, for research.placement (docs/specs/machines.md). */
+  leases?: LeaseProviders
   /** The store of the sweep data files (RG3). A sweep config without it stops the run. */
   data?: DataStore
   /** The largest total size of the sweep merge inputs in bytes. Without it, no limit applies. */
@@ -347,7 +354,8 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     throw new StopError(errorMessage(error))
   }
   const sweeps = domain.config.sweep !== undefined
-  if (fansOut(domain.config) && !deps.scanBoxes) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
+  const pools = researchPools(domain.config, deps.scanBoxes, deps.leases ?? {})
+  if (fansOut(domain.config) && !pools.unit) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
   if (sweeps && !deps.scanBoxes) throw new StopError('the research config has research.sweep, but this platform gives no scan boxes for the sweep')
   if (sweeps && deps.scanBoxes?.egress !== true)
     throw new StopError('the research config has research.sweep, but the scan boxes of this platform give no egress to the sweep fetches')
@@ -515,7 +523,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
 
   // 5 to 9: each frozen prereg by itself, in freeze order (decision 1).
   const active = profilesById(await step(ledger, 'profiles', async () => (await presentProfiles(async (path) => (await context.tree.stat(`/${path}`)) !== null)).map((profile) => profile.id)))
-  const stages: Stages = { input, deps, context, branch, active, parallel, ask, askUntil }
+  const stages: Stages = { input, deps, context, branch, active, parallel, pools, ask, askUntil }
   for (const freeze of state.frozen) {
     const analysis: Analysis = { freeze, builds: [], calibrations: [], runs: [], rounds: [], answers: [], dossier: null, reproductions: [] }
     state.analyses.push(analysis)
@@ -604,6 +612,8 @@ type Stages = {
   branch: Branch
   active: Profile[]
   parallel: number
+  /** The pools of the stage 6 units and of the stage 7 units. research() stops at the start when a config needs one and has none. */
+  pools: ResearchPools
   ask(batch: string, list: Question[]): Promise<Answer[]>
   /** Asks the question again in a new batch until the answer parses. */
   askUntil<T>(batch: string, question: Question, answer: string, parse: (text: string) => Parsed<T>): Promise<T>
@@ -924,17 +934,21 @@ async function calibrate(stages: Stages, analysis: Analysis): Promise<Calibratio
   return calibration
 }
 
-/** Stage 7 for one frozen prereg at `head`, on the scan boxes with egress for the fetches and the data store (RG3). */
+/**
+ * Stage 7 for one frozen prereg at `head`: the fetches on the scan boxes with egress, the units on the pool of
+ * research.placement.sweep, and the data files in the data store (RG3).
+ */
 function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepResult> {
   const { deps, input, context } = stages
   const { hypothesis, path, sha256 } = analysis.freeze
-  // research() stops at the start when a sweep config has no scan boxes with egress or no data store.
+  // research() stops at the start when a sweep config has no scan boxes with egress, no unit pool or no data store.
   const boxes = deps.scanBoxes!
   let commitFiles: Promise<InputFile[]> | undefined
   return runSweep({
     ledger: deps.ledger,
     config: deps.config,
     boxes,
+    unitBoxes: stages.pools.sweep!,
     store: deps.data!,
     artifacts: deps.egress.artifacts,
     runId: input.runId,
@@ -969,8 +983,8 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   const { ledger } = deps
   const { key, round, head, threshold } = at
   const { hypothesis, path, sha256 } = analysis.freeze
-  // research() stops at the start when a fan-out config has no scan boxes.
-  const boxes = deps.scanBoxes!
+  // research() stops at the start when a fan-out config has no pool for its units.
+  const boxes = stages.pools.unit!
   const planned = await step(ledger, `${key}.plan`, async (): Promise<Planned> => {
     const box = await deps.cleanBox(head, `${key}.plan`)
     const planRun = await metered(deps, `${key}.plan`, box, () => runPlan(deps.config, box, path))
@@ -1001,19 +1015,24 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   let commitFiles: Promise<InputFile[]> | undefined
   const files = () => (commitFiles ??= deps.branches.view(head).then((tree) => treeInputs(tree, [deps.domain.config.holdout])))
   const prereg = { hypothesis, path, sha256 }
-  const results = await runUnits(planned.units, {
-    ledger,
-    boxes,
-    artifacts: deps.egress.artifacts,
-    config: deps.config,
-    runId: input.runId,
-    commit: head,
-    prereg,
-    round,
-    parallel: input.parallel ?? defaultUnitParallel,
-    inputs: unitInputs(files, planned.fetched, deps.egress.artifacts),
-    log: deps.log,
-  })
+  let results: UnitResult[]
+  try {
+    results = await runUnits(planned.units, {
+      ledger,
+      boxes,
+      artifacts: deps.egress.artifacts,
+      config: deps.config,
+      runId: input.runId,
+      commit: head,
+      prereg,
+      round,
+      parallel: input.parallel ?? defaultUnitParallel,
+      inputs: unitInputs(files, planned.fetched, deps.egress.artifacts),
+      log: deps.log,
+    })
+  } finally {
+    await boxes.release?.()
+  }
   const keys = new Set(planned.units.map((unit) => unitKey({ commit: head, prereg }, unit.id)))
   fanout.units = unitsManifest(results).units
   fanout.retries = results.reduce((sum, result) => sum + Math.max(0, result.attempts - 1), 0)

@@ -1,5 +1,6 @@
 import type { RepoConfig } from './checks.ts'
-import { command, egressList, failAt, isObject, nonEmptyString, object, placeholders, relativePath, type Fail } from './config-fields.ts'
+import { command, egressList, failAt, nonEmptyString, object, placeholders, relativePath, type Fail } from './config-fields.ts'
+import { parseMachines, type MachineSpec } from './machines.ts'
 import { overlap } from './plan.ts'
 
 /** A constraint on one value of a tier result: the estimate must be at most `max`, or at least `min`. */
@@ -15,8 +16,6 @@ export type CampaignTier = { name: string; command: string; repeats: number; mac
 export type CampaignReference = { value: number } | { feed: string; import?: string; every_minutes: number }
 
 export type DeliverCommand = 'prepare' | 'check' | 'submit'
-
-export type CampaignMachine = { provider: string; type: string; expected_hours?: number }
 
 /**
  * The campaign field of .agent-factory.json (section 3 of docs/specs/campaign-workflow.md), with its defaults filled in.
@@ -36,7 +35,8 @@ export type CampaignConfig = {
   deliver?: Partial<Record<DeliverCommand, string>>
   /** The standing permission to submit with no /go (CD7). */
   submit?: 'standing'
-  machines?: Record<string, CampaignMachine>
+  /** The kinds of machine that a tier can name, as research.machines (docs/specs/machines.md). */
+  machines?: Record<string, MachineSpec>
   egress?: string[]
   try_budget: number
   parallel: number
@@ -163,20 +163,6 @@ function deliver(value: unknown, fail: Fail): Partial<Record<DeliverCommand, str
   return parsed
 }
 
-function machines(value: unknown, fail: Fail): Record<string, CampaignMachine> {
-  if (!isObject(value)) return fail('campaign.machines', 'must be an object of machine name to { provider, type, expected_hours? }')
-  const parsed: Record<string, CampaignMachine> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    const at = `campaign.machines[${JSON.stringify(key)}]`
-    identifier(key, at, fail)
-    const entries = object(entry, at, ['provider', 'type', 'expected_hours'], fail)
-    const machine: CampaignMachine = { provider: nonEmptyString(entries.provider, `${at}.provider`, fail), type: nonEmptyString(entries.type, `${at}.type`, fail) }
-    if (entries.expected_hours !== undefined) machine.expected_hours = positive(entries.expected_hours, `${at}.expected_hours`, fail)
-    parsed[key] = machine
-  }
-  return parsed
-}
-
 function deadline(value: unknown, fail: Fail): string {
   const text = nonEmptyString(value, 'campaign.deadline', fail)
   if (!isoTime.test(text) || Number.isNaN(Date.parse(text))) fail('campaign.deadline', `must be an ISO 8601 date, or a date and a time with a zone: ${JSON.stringify(text)}`)
@@ -226,7 +212,7 @@ export function parseCampaignConfig(value: unknown, source: string): CampaignCon
   if (campaign.reference !== undefined) config.reference = reference(campaign.reference, fail)
   if (campaign.deliver !== undefined) config.deliver = deliver(campaign.deliver, fail)
   if (campaign.submit !== undefined) config.submit = campaign.submit === 'standing' ? 'standing' : fail('campaign.submit', 'must be "standing"')
-  if (campaign.machines !== undefined) config.machines = machines(campaign.machines, fail)
+  if (campaign.machines !== undefined) config.machines = parseMachines(campaign.machines, 'campaign.machines', fail)
   if (campaign.egress !== undefined) config.egress = egressList(campaign.egress, 'campaign.egress', fail)
   if (campaign.budget !== undefined) config.budget = positive(campaign.budget, 'campaign.budget', fail)
   if (campaign.deadline !== undefined) config.deadline = deadline(campaign.deadline, fail)

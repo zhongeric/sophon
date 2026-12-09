@@ -1,7 +1,9 @@
 import { DurableObject } from 'cloudflare:workers'
-import { containerBox, httpBox, type JobState } from './box.ts'
+import type { JobState } from '../core/box.ts'
+import { scanSlot, type SlotState, type SlotStore, type Unit } from '../core/scan-slot.ts'
+import { containerBox, httpBox } from './box.ts'
 import type { Env } from './runs.ts'
-import { scanSlot, slotInactivityMs, type SlotState, type SlotStore, type Unit } from './scan-slot.ts'
+import { maxUnitMs, scanEnv, slotInactivityMs } from './scan-pool.ts'
 
 /** The slot state in Durable Object SQL: one row. */
 function sqlSlotStore(sql: SqlStorage): SlotStore {
@@ -28,9 +30,10 @@ export class ScanBoxes extends DurableObject<Env> {
   /** The slot over MACHINE_URL in local tests, else over the container of this object, with no network. */
   private slot(name: string) {
     const store = sqlSlotStore(this.ctx.storage.sql)
-    if (this.env.MACHINE_URL) return scanSlot(httpBox(this.env.MACHINE_URL), store, name)
+    const options = { env: scanEnv, maxUnitMs }
+    if (this.env.MACHINE_URL) return scanSlot(httpBox(this.env.MACHINE_URL), store, name, options)
     if (!this.ctx.container) throw new Error('this Worker has no container for scan boxes: add the ScanBoxes container of wrangler.jsonc and deploy again')
-    return scanSlot(containerBox(this.ctx.container, { enableInternet: false, inactivityMs: () => slotInactivityMs(store.read()), onStart: () => {} }), store, name)
+    return scanSlot(containerBox(this.ctx.container, { enableInternet: false, inactivityMs: () => slotInactivityMs(store.read()), onStart: () => {} }), store, name, options)
   }
 
   start(name: string, unit: Unit): Promise<{ job: string }> {

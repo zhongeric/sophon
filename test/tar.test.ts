@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { gunzip, tar, untar } from '../src/cloudflare/tar.ts'
+import { gunzip, tar, untar } from '../src/core/tar.ts'
 import { tempDir } from './support/temp.ts'
 
 test('GitHub-style tarballs read back with long non-ASCII paths, symlinks and modes', async (t) => {

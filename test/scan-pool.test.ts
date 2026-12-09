@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { JobState } from '../src/cloudflare/box.ts'
-import { scanPool, standard4, type ScanSlotStub } from '../src/cloudflare/scan-pool.ts'
-import { maxUnitMs, type Unit } from '../src/cloudflare/scan-slot.ts'
+import { maxUnitMs, scanPool, standard4, type ScanSlotStub } from '../src/cloudflare/scan-pool.ts'
+import type { JobState } from '../src/core/box.ts'
+import type { Unit } from '../src/core/scan-slot.ts'
 
 /** A SCAN_BOXES namespace whose objects record each call with the name of the object, and fail the start with `startError`. */
 function fakeNamespace(startError?: Error) {
