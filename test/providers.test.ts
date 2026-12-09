@@ -24,7 +24,9 @@ const request = (endpoint: string, headers: [string, string][] = []) => ({
 test('keys come from the environment, and a missing key stops the run', () => {
   assert.deepEqual(credential('claude', { env: { ANTHROPIC_API_KEY: 'k' } }).headers(), [['x-api-key', 'k']])
   assert.deepEqual(credential('codex', { env: { OPENAI_API_KEY: 'o' } }).headers(), [['authorization', 'Bearer o']])
+  assert.deepEqual(credential('antigravity', { env: { GEMINI_API_KEY: 'g' } }).headers(), [['x-goog-api-key', 'g']])
   assert.throws(() => credential('codex', { env: {} }), MissingCredentialError)
+  assert.throws(() => credential('antigravity', { env: { ANTHROPIC_API_KEY: 'k' } }), /Gemini models need GEMINI_API_KEY/)
 })
 
 test('the plan login is read from nc, and an expired one stops the run', (t) => {

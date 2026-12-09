@@ -28,10 +28,10 @@ export type LoopModels = {
 
 /**
  * The models that a run accepts when the host sets no ALLOWED_MODELS. The default models use only Opus 5.5 and Sol 6.2.
- * Fable costs more for each token, thus it gets a role only from a models file or MODELS. Opus 5.6 is not on the list:
- * the pinned nanocode-ts build does not list it, and each turn on it fails (SG14 of the swarm spec).
+ * Fable costs more for each token, thus it gets a role only from a models file or MODELS, as the Gemini models do. Opus
+ * 5.6 is not on the list: the pinned nanocode-ts build does not list it, and each turn on it fails (SG14 of the swarm spec).
  */
-export const defaultAllowedModels = ['claude-opus-5-5', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'claude-fable-5-2']
+export const defaultAllowedModels = ['claude-opus-5-5', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'claude-fable-5-2', 'gemini-4-neon', 'gemini-4-carbon']
 
 /** The ALLOWED_MODELS setting: model IDs, comma-separated. When it is empty, the default list applies. */
 export function allowedModelsFrom(setting: string | undefined): string[] {

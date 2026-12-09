@@ -38,7 +38,7 @@ strict:   step 1: minimize │ rules │ bugs ×1-4 │ anti-slop ─▶ gate �
 | Agents stay in their workspace | A new session and an in-process shell, with no network, a hidden `.git`, and no writes through a symlink. Writes of reviewers to the reviewed tree fail. |
 | Checks stay strong | Agents cannot write `.agent-factory.json`, protected paths or `.github/`. Check commands come from the config. On Cloudflare, the config comes from the base branch. |
 | Code under review stays isolated | Checks run the code, as CI does. Locally, a Docker container of `containers/build` runs them with only the worktree mounted (`--host-machine`: on this machine). On Cloudflare, a Container with no secrets runs them, never the Worker. |
-| Allowed models | Opus 5.5, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2, or the list in `ALLOWED_MODELS`. Step 1 runs on Opus 5.5, with the rules track on Sol. Step 2 and the late roles must use the other family. |
+| Allowed models | Opus 5.5, Astra 6, Astra 6.2, Sol 6.2, Fable 5.2, Gemini 4 Neon and Gemini 4 Carbon, or the list in `ALLOWED_MODELS`. Step 1 runs on Opus 5.5, with the rules track on Sol. Step 2 and the late roles must use the other family. |
 | Keys stay in the host | A key goes only to its own provider. Check commands get an allowlisted environment. |
 
 ## Setup
@@ -46,6 +46,7 @@ strict:   step 1: minimize │ rules │ bugs ×1-4 │ anti-slop ─▶ gate �
 ```bash
 npm install                                       # local runs also need Docker
 export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...   # or --claude-plan (nc Claude login), --codex-plan (Codex CLI login)
+export GEMINI_API_KEY=...                         # only for Gemini models (Cloudflare: a Worker secret)
 ```
 
 A repository needs no config when a profile knows its stack:

@@ -183,8 +183,8 @@ export function oracleProblems(input: unknown, config: RepoConfig, scope: string
   return problems
 }
 
-/** The provider of a model ID of the allowed list: the GPT models run on the Codex harness, the others on Claude. */
-export const providerOf = (model: string): Provider => (model.startsWith('gpt-') ? 'codex' : 'claude')
+/** The provider of a model ID of the allowed list: GPT models run on the Codex harness, Gemini models on Antigravity, the others on Claude. */
+export const providerOf = (model: string): Provider => (model.startsWith('gpt-') ? 'codex' : model.startsWith('gemini-') ? 'antigravity' : 'claude')
 
 /** Why an oracle command does not resolve from the base config, or null when it does. */
 function unknownCommand(command: string, config: RepoConfig, files: number): string | null {
