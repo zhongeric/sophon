@@ -355,6 +355,10 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   }
   const sweeps = domain.config.sweep !== undefined
   const pools = researchPools(domain.config, deps.scanBoxes, deps.leases ?? {})
+  // Any plan can name a machine of the config (MD11), so each one needs a provider of this platform from the start.
+  for (const [name, machine] of Object.entries(domain.config.machines ?? {}))
+    if (!deps.leases?.[machine.provider])
+      throw new StopError(`research.machines has ${name}, a ${machine.provider} lease, but this platform has no ${machine.provider} leases (MG1 of docs/specs/machines.md)`)
   if (fansOut(domain.config) && !pools.unit) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
   if (sweeps && !deps.scanBoxes) throw new StopError('the research config has research.sweep, but this platform gives no scan boxes for the sweep')
   if (sweeps && deps.scanBoxes?.egress !== true)
@@ -948,7 +952,8 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
     ledger: deps.ledger,
     config: deps.config,
     boxes,
-    unitBoxes: stages.pools.sweep!,
+    // A plan that names a machine runs its units on that machine (section 2.1 of docs/specs/machines.md).
+    unitPool: (machine) => (machine === undefined ? stages.pools.sweep! : stages.pools.machine(machine)),
     store: deps.data!,
     artifacts: deps.egress.artifacts,
     runId: input.runId,
@@ -963,15 +968,15 @@ function sweep(stages: Stages, analysis: Analysis, head: string): Promise<SweepR
     check: async () => {
       await context.host.beforeTurn?.()
     },
-    notice: (seconds, units) =>
-      postNotice(deps, input.runId, `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds.`),
+    notice: (seconds, units, machine) =>
+      postNotice(deps, input.runId, `The sweep plan of ${hypothesis} has ${units} units of ${seconds} expected seconds${machine === undefined ? '' : ` on ${machine}`}.`),
     meter: (name, box, run) => metered(deps, name, box, run),
     log: deps.log,
   })
 }
 
 /** The plan and the fetched data of one fan-out round. `reason` and `tail` are set when plan or a fetch failed. */
-type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOutputs>; units: PlanUnit[]; reason: string; tail: string }
+type Planned = { plan: string; fetch: string[]; fetched: Record<string, DomainOutputs>; units: PlanUnit[]; machine?: string; reason: string; tail: string }
 
 /**
  * Stage 6 of a fan-out config: plan and fetch on one clean checkout, the units on the scan boxes, then merge on a new
@@ -983,8 +988,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   const { ledger } = deps
   const { key, round, head, threshold } = at
   const { hypothesis, path, sha256 } = analysis.freeze
-  // research() stops at the start when a fan-out config has no pool for its units.
-  const boxes = stages.pools.unit!
+
   const planned = await step(ledger, `${key}.plan`, async (): Promise<Planned> => {
     const box = await deps.cleanBox(head, `${key}.plan`)
     const planRun = await metered(deps, `${key}.plan`, box, () => runPlan(deps.config, box, path))
@@ -992,6 +996,9 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     if (planRun.problem !== null) return { plan, fetch: [], fetched: {}, units: [], reason: planRun.problem, tail: planRun.tail }
     const refused = holdoutRefusal(planRun.json.targets, deps.domain.holdout.targets)
     if (refused !== null) return { plan, fetch: [], fetched: {}, units: [], reason: refused, tail: '' }
+    // A machine that the platform cannot give fails the round before a fetch.
+    const pool = planRun.json.machine === undefined ? null : stages.pools.machine(planRun.json.machine)
+    if (typeof pool === 'string') return { plan, fetch: [], fetched: {}, units: [], reason: `plan: ${pool}`, tail: '' }
     const fetch: string[] = []
     const fetched: Record<string, DomainOutputs> = {}
     for (const target of planRun.json.targets) {
@@ -1005,13 +1012,19 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     }
     const { units } = planRun.json
     const seconds = units.reduce((sum, unit) => sum + unit.expected_seconds, 0)
-    await postNotice(deps, input.runId, `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds.`)
-    return { plan, fetch, fetched, units, reason: '', tail: '' }
+    const machine = planRun.json.machine
+    const on = machine === undefined ? '' : ` on ${machine}`
+    await postNotice(deps, input.runId, `The plan of ${hypothesis}, calibration round ${round}, has ${units.length} units of ${seconds} expected seconds${on}.`)
+    return { plan, fetch, fetched, units, ...(machine === undefined ? {} : { machine }), reason: '', tail: '' }
   })
   const fanout: FanOutRound = { plan: planned.plan, fetch: planned.fetch, units: [], retries: 0, conflicts: [] }
   const failed = (reason: string, tail: string): CalibrationRound =>
     ({ round, head, recall: null, threshold, known: [], inject: [], outputs: {}, reads: { known: null, inject: null }, pass: false, reason, tail, fanout })
   if (planned.reason) return failed(planned.reason, planned.tail)
+  // research() stops at the start when a fan-out config has no pool for its units. A machine that the plan names can
+  // be one that this platform does not have: then the round fails.
+  const boxes = planned.machine === undefined ? stages.pools.unit! : stages.pools.machine(planned.machine)
+  if (typeof boxes === 'string') return failed(`plan: ${boxes}`, '')
   let commitFiles: Promise<InputFile[]> | undefined
   const files = () => (commitFiles ??= deps.branches.view(head).then((tree) => treeInputs(tree, [deps.domain.config.holdout])))
   const prereg = { hypothesis, path, sha256 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { vastApi } from '../src/node/vast.ts'
+import { VastRefused, vastApi } from '../src/node/vast.ts'
 
 type Call = { method: string; url: string; auth: string | null; body: unknown }
 
@@ -59,7 +59,7 @@ test('vast.ai: list reads each page of API v1, and an error names the status but
   const api = vastApi('secret-key', { fetch, wait: async () => {} })
   assert.deepEqual((await api.list()).map((instance) => instance.id), [1, 2, 3])
   assert.equal(new URL(calls[1]?.url ?? '').searchParams.get('after_token'), 't2')
-  await assert.rejects(api.create(9, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), /did not rent the offer 9: .*no_such_ask/)
+  await assert.rejects(api.create(9, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), (error: unknown) => error instanceof VastRefused && /did not rent the offer 9: .*no_such_ask/.test(error.message))
   await assert.rejects(api.offers({}), (error: unknown) => error instanceof Error && /HTTP 429/.test(error.message) && !error.message.includes('secret-key'))
   assert.equal(calls.filter((call) => call.url.endsWith('/bundles/')).length, 4)
 })
@@ -80,7 +80,8 @@ test('vast.ai: a busy answer or a lost connection goes again with a pause, but a
   const api = vastApi('key-1', { fetch: flaky, wait: async (ms) => void waits.push(ms) })
   assert.equal((await api.show(5))?.actual_status, 'running')
   assert.equal(await api.create(7, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), 6)
-  await assert.rejects(api.create(8, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), /PUT \/api\/v0\/asks\/8\/ answered HTTP 504/)
+  // A gateway error can come after the rent, so it is not a refusal.
+  await assert.rejects(api.create(8, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), (error: unknown) => !(error instanceof VastRefused) && /PUT \/api\/v0\/asks\/8\/ answered HTTP 504/.test(String(error)))
   await api.destroy(5)
   assert.deepEqual(waits, [2_000, 4_000, 2_000, 2_000])
   assert.equal(calls.filter((call) => call.url.includes('/asks/8/')).length, 1)

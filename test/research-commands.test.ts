@@ -265,6 +265,7 @@ test('plan gets the quoted prereg and gives its targets and units, and zero unit
   assert.deepEqual(result.json, { targets: ['T-1', "T'2"], units: [{ id: 'inj_01', targets: ['T-1'], expected_seconds: 300 }, { id: 'inj-02', targets: [], expected_seconds: 0.5 }] })
   assert.equal(result.problem, null)
   assert.deepEqual((await plan(ok({ targets: [], units: [] }))).json, { targets: [], units: [] })
+  assert.deepEqual((await plan(ok({ targets: [], units: [], machine: 'rtx4090' }))).json, { targets: [], units: [], machine: 'rtx4090' })
 })
 
 test('a bad plan fails with the problem and the tail', async () => {
@@ -285,6 +286,7 @@ test('a bad plan fails with the problem and the tail', async () => {
   for (const id of ['', 'a/b', '../x', 'a.b', 'a b', 'x'.repeat(65), 7]) cases.push([ok({ targets: ['T-1'], units: [unit({ id })] }), /units\[0\]\.id must match/])
   for (const seconds of [0, -1, '60', null]) cases.push([ok({ targets: ['T-1'], units: [unit({ expected_seconds: seconds })] }), /units\[0\]\.expected_seconds must be a finite positive number/])
   cases.push([{ exit_code: 0, output: '{"targets": ["T-1"], "units": [{"id": "u1", "targets": [], "expected_seconds": 1e400}]}' }, /expected_seconds must be a finite positive number/])
+  for (const machine of ['', 'a b', 7, null]) cases.push([ok({ targets: [], units: [], machine }), /machine must be the name of a machine of research.machines/])
   for (const [reply, reason] of cases) {
     const result = await plan(reply)
     assert.equal(result.json, null, reason.source)
