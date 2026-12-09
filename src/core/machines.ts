@@ -25,6 +25,8 @@ export type MachineSpec = {
   setup?: string
   /** A lease that runs longer than this gets one notice. */
   expected_hours?: number
+  /** The lowest CUDA version that the driver of an offer supports, for example 13 for numba-cuda[cu13]. */
+  cuda?: number
 }
 
 /** The job groups of a research run that a placement can put on a lease: the stage 6 units and the stage 7 units. */
@@ -38,7 +40,7 @@ export const defaultMachineGpus = 1
 export const defaultMachineCount = 1
 export const defaultMachineDiskGb = 40
 
-const machineKeys = ['provider', 'type', 'gpus', 'count', 'image', 'disk_gb', 'max_usd_per_hour', 'setup', 'expected_hours']
+const machineKeys = ['provider', 'type', 'gpus', 'count', 'image', 'disk_gb', 'max_usd_per_hour', 'setup', 'expected_hours', 'cuda']
 const namePattern = /^[A-Za-z0-9_-]{1,64}$/
 const gpuPattern = /^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$/
 const imagePattern = /^[^\s]{1,255}$/
@@ -74,6 +76,7 @@ export function parseMachines(value: unknown, key: string, fail: Fail): Record<s
     }
     if (entries.setup !== undefined) machine.setup = command(entries.setup, `${at}.setup`, [], fail)
     if (entries.expected_hours !== undefined) machine.expected_hours = positive(entries.expected_hours, `${at}.expected_hours`, fail)
+    if (entries.cuda !== undefined) machine.cuda = positive(entries.cuda, `${at}.cuda`, fail)
     parsed[name] = machine
   }
   return parsed

@@ -54,6 +54,8 @@ test('research.machines refuses an unknown provider, a bad GPU name, a bad image
   rejects({ machines: { gpu: { ...gpu, gpus: 0 } } }, 'research.machines["gpu"].gpus', /integer of 1 or more/)
   rejects({ machines: { gpu: { ...gpu, setup: 'pip install {pkg}' } } }, 'research.machines["gpu"].setup', /permits no placeholder/)
   rejects({ machines: { gpu: { ...gpu, region: 'eu' } } }, 'research.machines["gpu"].region', /not a known key/)
+  rejects({ machines: { gpu: { ...gpu, cuda: 0 } } }, 'research.machines["gpu"].cuda', /more than 0/)
+  assert.equal(research({ machines: { gpu: { ...gpu, cuda: 13 } } })?.machines?.gpu?.cuda, 13)
 })
 
 test('research.placement names a machine, and each group needs its commands', () => {

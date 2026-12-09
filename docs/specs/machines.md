@@ -43,7 +43,10 @@ Terms:
 - `provider`: `vast`.
 - `type`: the GPU name of the offer. An underscore is a space, as in the vastai CLI.
 - `gpus` (default 1) and `count` (default 1): the GPUs of one lease, and the most leases of the kind at one time.
-- `image`: the Docker image of the lease. `disk_gb` (default 40).
+- `image`: the Docker image of the lease. The SSH launch of vast.ai installs openssh with apt-get, and in practice
+  works only on Ubuntu images, for example `nvidia/cuda:12.9.1-runtime-ubuntu24.04`. It fails on Debian images such
+  as `python:3.11-slim`. `disk_gb` (default 40).
+- `cuda`: the lowest CUDA version that the driver of an offer supports, for example 13 for `numba-cuda[cu13]`.
 - `max_usd_per_hour`: the highest price of one lease. The pool takes the lowest-price offer under it.
 - `setup`: a command that runs one time on each lease, before its first job, as root, with the network. It cannot read
   the notebook files: each job gets them as inputs.
@@ -91,9 +94,13 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 - **End time (CD6).** The label is `af-lease <run> <machine> end=<epoch s>`. The onstart script starts a watchdog
   that reads the end time each minute, the larger of the label and `/root/af-end`. After the end time, it destroys
   the instance with the instance key of the container. From the create to the end of a lease, the host moves both end
-  times to 30 minutes after now, each 10 minutes, each one apart, so one failure does not stop the other.
+  times to 30 minutes after now, each 10 minutes, each one apart, so one failure does not stop the other. The
+  watchdog uses the clock of the machine, which can be minutes off (11 minutes on a host of the first live run). Thus
+  the first end time is 30 minutes after the start on that clock, and the host adds the difference of the clocks,
+  which it measures when the machine first answers.
 - **Ready.** A lease is ready only when the watchdog has read the label (`/root/af-watchdog.ok`), so a lease
   without a working watchdog goes back. The image needs bash, setsid, setpriv and curl, or apt-get to install curl.
+  The watchdog installs curl in the background, after the SSH launch of vast.ai has used apt-get.
 - **Release.** A ready lease with no job for 5 minutes ends, so the tail of a fan-out does not pay for it. After the
   units of a fan-out, no job runs, so the host destroys each lease. A lease that the pool releases while it boots
   ends at its next step.
