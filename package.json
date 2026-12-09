@@ -20,7 +20,7 @@
     "promote": "node --disable-warning=ExperimentalWarning scripts/promote.ts"
   },
   "dependencies": {
-    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-3e224bc/nanocode-ts-3e224bc.tgz"
+    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-646164e/nanocode-ts-646164e.tgz"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261113.1",

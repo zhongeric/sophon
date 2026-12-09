@@ -16,6 +16,7 @@ export type CredentialOptions = {
 
 export function credential(provider: Provider, options: CredentialOptions = {}): Credential {
   const env = options.env ?? process.env
+  if (provider === 'antigravity') return apiKeyCredential('antigravity', env.GEMINI_API_KEY)
   if (provider === 'codex') {
     if (!options.codexPlan) {
       if (!env.OPENAI_API_KEY) throw new MissingCredentialError('Codex models need OPENAI_API_KEY, or --codex-plan with a Codex CLI login')

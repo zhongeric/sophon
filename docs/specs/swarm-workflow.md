@@ -228,7 +228,7 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
 
 ### 9.1 Models
 
-- The allowed list for all workflows: Opus 5.5, Astra 6, Astra 6.2, Sol 6.2 and Fable 5.2 (SG14).
+- The allowed list for all workflows: Opus 5.5, Astra 6, Astra 6.2, Sol 6.2, Fable 5.2, Gemini 4 Neon and Gemini 4 Carbon (SG14).
 - Each unit names its model. The default is Opus 5.5.
 - The build units of one parent get the same prompt start (the role, the interfaces and the oracle), for the prompt
   cache.

@@ -48,8 +48,8 @@ Options:
 
 The units can use each allowed model of a provider that has a credential.
 
-Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD
-per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
+Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
+MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
 
 async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({
