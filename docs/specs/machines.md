@@ -107,8 +107,11 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 - **Clean up.** Before the first lease, the host destroys each lease of this run from an earlier process, whose jobs
   are lost, and each lease of any run past its end time.
 - **Errors.** A failed poll counts as a running job, so a short SSH failure does not stop a long GPU job. After 3
-  failed calls in a row, the host ends the lease, and its job is missing: the fan-out starts it again (section 7 of
-  the research spec). A failed start keeps its lease until the kill of the fan-out. A failed kill ends the lease.
+  failed polls in a row while the vast.ai API answers, the machine is lost: the host ends the lease, and its job is
+  missing, so the fan-out starts it again (section 7 of the research spec). When the API does not answer either, the
+  host has lost its network, as in the second live run: the job runs on, and the host waits until the end time,
+  after which the watchdog ends the lease. A failed start keeps its lease until the kill of the fan-out. A failed kill
+  ends the lease.
 - **Meter.** A unit on a lease meters as `vast:<gpus>x<type>`, at its MACHINE_PRICES price, else at
   `max_usd_per_hour` (MG2).
 
