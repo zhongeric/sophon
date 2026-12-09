@@ -180,6 +180,11 @@ type Lease = {
   errors: number
   /** The clock of the machine less the clock of the host, in ms. A vast.ai host can be minutes off. */
   skewMs: number
+  /** The end time of the last move that the watchdog can read, on the clock of the host. */
+  endsAt: number
+  /** The last answer of the vast.ai API about the lease, and the first of the failed polls in a row. */
+  answeredAt?: number
+  failingSince?: number
   generation: number
   /** The time since the lease has no job, while it is ready. */
   idleSince?: number
@@ -219,7 +224,11 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       if (written.exit_code !== 0) throw new Error(written.output.slice(-300))
     }
     const [label, written] = await Promise.allSettled([options.api.label(lease.id, leaseLabel(options.runId, name, end)), file()])
-    if (label.status === 'fulfilled' || written.status === 'fulfilled') lease.movedAt = at
+    if (label.status === 'fulfilled') lease.answeredAt = now()
+    if (label.status === 'fulfilled' || written.status === 'fulfilled') {
+      lease.movedAt = at
+      lease.endsAt = at + leaseEndMs
+    }
     else options.log(`lease ${lease.tag}: the move of its end time failed: ${errorMessage(label.reason)}`)
     if (machine.expected_hours !== undefined && !lease.noticed && now() - lease.started > machine.expected_hours * 3_600_000) {
       lease.noticed = true
@@ -353,6 +362,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
           env: {},
         })
         lease.movedAt = now()
+        lease.endsAt = endAt
         // Half the move time, so that a tick that comes a little early does not skip a move.
         lease.timer = setInterval(() => void reap(lease).then(() => move(lease)), moveMs / 2)
         lease.timer.unref()
@@ -398,7 +408,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       if (lease === undefined) {
         if (leases.length < machine.count && now() >= retryAt) {
           rented += 1
-          const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, generation }
+          const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, endsAt: 0, generation }
           leases.push(fresh)
           void rent(fresh)
         }
@@ -418,7 +428,11 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         throw error
       }
     },
-    /** A failed poll counts as a running job until errorLimit failures in a row. Then the lease ends, and the job is missing. */
+    /**
+     * A failed poll counts as a running job. The lease ends, and its job is missing, after errorLimit failures in a row
+     * while the vast.ai API answers, because then the machine is lost. When the API does not answer either, the host
+     * has lost its network: the job runs on, so the host waits until the end time, after which the watchdog ends it.
+     */
     async poll(slot) {
       const lease = slots.get(slot)
       if (lease?.state !== 'ready') return { state: 'missing' }
@@ -426,8 +440,27 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       try {
         state = await slotOf(lease, slot).poll()
         lease.errors = 0
+        lease.failingSince = undefined
       } catch (error) {
-        if (await failed(lease, error)) return { state: 'missing' }
+        lease.errors += 1
+        lease.failingSince ??= now()
+        let instance: VastInstance | null | undefined
+        try {
+          instance = await options.api.show(lease.id!)
+          lease.answeredAt = now()
+        } catch {
+          // The API does not answer either: the host has lost its network.
+        }
+        if (instance === null) {
+          await end(lease, 'because vast.ai has no such instance any more')
+          return { state: 'missing' }
+        }
+        await move(lease)
+        const lost = lease.errors >= errorLimit && (lease.answeredAt ?? 0) >= lease.failingSince
+        if (lost || now() >= lease.endsAt) {
+          await end(lease, `after ${lease.errors} failed polls: ${errorMessage(error)}`)
+          return { state: 'missing' }
+        }
         options.log(`lease ${lease.tag}: poll ${lease.errors} of ${slot} failed, so the job counts as running: ${errorMessage(error)}`)
         return { state: 'running' }
       }

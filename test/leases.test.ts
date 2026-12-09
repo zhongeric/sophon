@@ -19,13 +19,18 @@ const offer = (id: number, usd: number): VastOffer => ({ id, dph_total: usd, gpu
 
 /**
  * A vast.ai account in memory. An instance runs after `boot` looks at it ('never': it never runs). `offers` gives the
- * answer of each search, and the last one again.
+ * answer of each search, and the last one again. With `network.offline`, each call of an instance fails, as when the
+ * host has lost its network.
  */
 function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[] } = {}) {
   const instances = new Map<number, VastInstance & { looks: number }>((options.instances ?? []).map((item) => [item.id, { ...item, looks: 0 }]))
   const searches = [...(options.offers ?? [[offer(7, 0.31), offer(8, 0.45)]])]
   const record = { queries: [] as Record<string, unknown>[], created: [] as { offer: number; body: VastCreate }[], labels: [] as [number, string][], destroyed: [] as number[], keys: [] as string[] }
   let next = 100
+  const network = { offline: false }
+  const reach = () => {
+    if (network.offline) throw new Error('vast.ai GET /api/v0/instances/ failed: fetch failed')
+  }
   const api: VastApi = {
     async offers(query) {
       record.queries.push(query)
@@ -38,6 +43,7 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
       return id
     },
     async show(id) {
+      reach()
       const instance = instances.get(id)
       if (!instance) return null
       instance.looks += 1
@@ -49,11 +55,13 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
       return [...instances.values()]
     },
     async label(id, label) {
+      reach()
       record.labels.push([id, label])
       const instance = instances.get(id)
       if (instance) instance.label = label
     },
     async destroy(id) {
+      reach()
       record.destroyed.push(id)
       instances.delete(id)
     },
@@ -61,7 +69,7 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
       record.keys.push(key)
     },
   }
-  return { api, instances, record }
+  return { api, instances, record, network }
 }
 
 /** What the test changes on the machines of its leases. */
@@ -267,6 +275,32 @@ test('leases: in the tail of a fan-out, a lease with no job for 5 minutes ends, 
   assert.deepEqual(await boxes.poll('p/lane_1'), { state: 'running' })
   assert.deepEqual(vast.record.destroyed, [100])
   assert.ok(vast.instances.has(101))
+})
+
+test('leases: when the host loses its network, a failed poll counts as running until the end time, and a job lives through a short outage', async (t) => {
+  const vast = fakeVast()
+  const state: LeaseState = { running: true }
+  const { pool, clock } = leases(t, vast, state)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('sleep 1'))
+  // An outage of 20 minutes: SSH and the API fail, and the polls go on as running.
+  state.fail = true
+  vast.network.offline = true
+  for (let poll = 0; poll < 5; poll++) {
+    assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+    clock.now += 4 * 60_000
+  }
+  // The network comes back before the end time: the job is still there, and the end time moves again.
+  state.fail = false
+  vast.network.offline = false
+  const moves = vast.record.labels.length
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+  assert.equal(vast.record.labels.length, moves + 1)
+  // A second outage past the end time: the watchdog ends the lease, so the host ends it too.
+  state.fail = true
+  vast.network.offline = true
+  clock.now += leaseEndMs + 60_000
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
 })
 
 test('leases: a lease that cannot kill its job ends, and the next start rents a new lease, so the fan-out does not wait for ever', async (t) => {
