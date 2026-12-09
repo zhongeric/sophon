@@ -1,4 +1,5 @@
 import type { Contracts } from 'nanocode-ts'
+import { acceptanceFile, acceptanceLines, checkAcceptanceConfig, parseAcceptance, type AcceptanceCase, type AcceptanceResult } from '../acceptance.ts'
 import type { CiJob } from '../ci.ts'
 import type { FailedFinalCheck, MergeMethod, RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
@@ -48,6 +49,7 @@ export type DevelopInput = {
   hotfix?: boolean
   /** A spec stage before the plan (D19). */
   spec?: boolean
+  acceptance?: AcceptanceCase
   /** The full review loop, also for a docs or tests only change. */
   full?: boolean
   /** At most this many builders at the same time. */
@@ -64,7 +66,7 @@ export type DevelopInput = {
  * `branch` is the PR head branch. `base` is the current merge base of the change (D16). Default: the base of the input.
  * `from` is the head after the last pass: the pass reviews only the changes after it (D22). Default: the whole change.
  */
-export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; base?: string; from?: string }
+export type ReviewRequest = { runId: string; ask: string; head: string; branch: string; full: boolean; pr: number; base?: string; from?: string; acceptancePath?: string }
 
 /** What the platform supplies. */
 export type DevelopDeps = {
@@ -84,6 +86,7 @@ export type DevelopDeps = {
   signing: Signing
   /** The checks and tests of a branch, run in its worktree. */
   checker(branch: Branch): Checker
+  checkAcceptance(item: AcceptanceCase, phase: AcceptanceResult['phase'], sha: string): Promise<AcceptanceResult>
   /** Runs the code review loop on a commit of the run's branch. */
   review(request: ReviewRequest): Promise<LoopResult>
   /** How long to look for CI before the run pauses, how often, and how long CI can take to start. */
@@ -181,10 +184,15 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     checkPriced([...Object.values(input.models.develop).map((choice) => choice.model), ...loopModelIds(input.models.review)], prices)
 
   const { ledger, branches, pulls } = deps
+  const acceptance = input.acceptance === undefined ? undefined : parseAcceptance(input.acceptance)
+  const prior = ledger.get<DevelopInput>('input')
+  if (prior && JSON.stringify(prior.acceptance && parseAcceptance(prior.acceptance)) !== JSON.stringify(acceptance))
+    throw new StopError('the acceptance case of a run is frozen. Start a new run to change it')
+  if (acceptance) checkAcceptanceConfig(acceptance, input.config)
   const clock = deps.clock ?? systemClock
   const models = input.models.develop
   // What the report shows. Each stage fills its part.
-  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, built: [], repairs: [], cis: [], reviews: [], baseMerges: [], mergeTries: [], reruns: [] }
+  const state: ReportState = { input, intake: null, route: null, plan: null, branch: null, signing: null, head: null, pr: null, acceptance: [], built: [], repairs: [], cis: [], reviews: [], baseMerges: [], mergeTries: [], reruns: [] }
   // A hotfix, or the standing answers of the repository, takes every recommendation (D11).
   const recommend = input.hotfix === true || input.config.questions === 'recommended'
   // The review passes keep their usage in their own ledgers, so their rows count here as extra spend.
@@ -206,10 +214,10 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   const active = profilesById(await step(ledger, 'profiles', async () => (await presentProfiles(async (path) => (await view.stat(`/${path}`)) !== null)).map((profile) => profile.id)))
   const context: DevelopContext = {
     host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: budget.check, clock: deps.clock },
-    config: input.config,
+    config: acceptance ? { ...input.config, protect: [...(input.config.protect ?? []), acceptance.path] } : input.config,
     guides: deps.guides,
     stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
-    ask: input.ask,
+    ask: acceptance ? `${input.ask}\n\nHost-verified acceptance test: ${acceptance.path}\n\n${acceptance.source}` : input.ask,
   }
   const questions = asker(ledger, deps.channel, input.runId, deps.log, { recommend })
   const ask = async (batch: string, list: Question[]): Promise<Answer[]> => {
@@ -275,6 +283,16 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     return result
   }
 
+  const checkCase = async (item: AcceptanceCase, phase: AcceptanceResult['phase'], sha: string) => {
+    const previous = state.acceptance.find((row) => row.phase === phase && row.sha === sha)
+    if (previous) return previous
+    const result = await step(ledger, `acceptance.${phase}.${sha}`, () => deps.checkAcceptance(item, phase, sha))
+    state.acceptance.push(result)
+    return result
+  }
+  if (acceptance && !(await checkCase(acceptance, 'base', input.base)).ok)
+    return finish('failed', [], 'The acceptance case did not show its expected failure on the base.')
+
   // 0. Intake: the first turn of the planner session (D19). No plan and no code before the ask is confirmed. The route
   // questions are run questions (D11), so the run takes the recommendations of the intake turn. The run asks the user only
   // when the intake turn raises a user question, and then pauses before the plan turn. A ledger from before D19 keeps the
@@ -329,7 +347,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         active,
         checker: deps.checker(branch),
         base: input.base,
-        review: { '/ask.md': input.ask, '/plan.md': planText, '/task.md': renderTask(task, state.built) },
+        review: { '/ask.md': context.ask, '/plan.md': planText, '/task.md': renderTask(task, state.built) },
         prompt: buildPrompt(task),
         label: `agent-factory: ${task.id}`,
       })
@@ -395,6 +413,16 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     state.cis.push(result)
     return result
   }
+  if (acceptance) {
+    const problem = await step(ledger, 'install-acceptance', async () => {
+      const error = await acceptanceFile(dev.tree, acceptance, true)
+      if (error) return error
+      await dev.commit(`agent-factory: add acceptance case ${acceptance.path}`)
+      if (!(await dev.committedFiles()).includes(acceptance.path)) return `Git did not track ${acceptance.path}`
+      return null
+    })
+    if (problem) return finish('failed', [], problem)
+  }
   const pushed = await publish('build')
   state.pr = await step(ledger, 'pr', () => pulls.open({ head: branchName, title: intook.title, body: prBody(input, decisions(ledger), planText, planned.smallest_change) }))
   const fixer = planned.tasks.length === 1 ? `build.${planned.tasks[0]!.id}` : 'ci-fix'
@@ -404,7 +432,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
   const reviewPass = async (pass: number, at: string, base: string, from: string | null): Promise<Review> => {
     const review = await step(ledger, `review.${pass}`, async (): Promise<Review> => {
       const scope = from === null ? {} : { from }
-      const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...scope })
+      const loop = await deps.review({ runId: `${input.runId}-review-${pass}`, ask: frozen, head: at, base, branch: branchName, full: input.full === true, pr: state.pr!.number, ...(acceptance ? { acceptancePath: acceptance.path } : {}), ...scope })
       const failed = loop.criteria.filter((criterion) => !criterion.ok)
       return { pass: loop.pass, head: at, final: loop.final, branch: loop.branch, report: loop.report, usage: loop.usage, failed, failedChecks: loop.failedChecks, ...scope }
     })
@@ -486,7 +514,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
           editableBaseFiles: cause.merged ? merge.files.filter((path) => inScope(path, taskFiles)) : [],
         } : {}),
         review: {
-          '/ask.md': input.ask,
+          '/ask.md': context.ask,
           '/plan.md': planText,
           '/repair.txt': cause.text,
           ...(cause.logs === null ? {} : { '/ci-failure.txt': cause.logs }),
@@ -593,12 +621,15 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
     for (;;) {
       // A push leaves the CI of the commit before it behind.
       const current = ci?.sha === head ? ci : null
+      const observed = acceptance ? await checkCase(acceptance, 'candidate', head) : undefined
       if (current?.state === 'none') return finish('blocked', [], noCi(current.sha), true)
       let cause: Cause
       let red = false
       if (carried) {
         cause = carried
         carried = null
+      } else if (acceptance && observed && !observed.ok) {
+        cause = { from: 'acceptance case', short: acceptance.path, text: observed.detail, logs: null, checks: observed.detail, report: null }
       } else if (current?.state === 'fail') {
         // The rerun comes before the check of the budget, so a flaky job uses no round.
         if (await rerunCi()) continue
@@ -725,6 +756,7 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         ok: finalCi?.state === 'pass',
         detail: finalCi ? `${head.slice(0, 12)}: ${finalCi.jobs.map((job) => `${job.name}=${job.ok ? 'pass' : 'fail'}`).join(', ')}` : 'not checked: the review loop did not pass',
       },
+      ...(acceptance ? [{ name: 'Acceptance case passed on the head', ok: state.acceptance.some((row) => row.phase === 'candidate' && row.sha === head && row.ok), detail: acceptance.path }] : []),
       { name: 'No build output, logs or environment files', ok: forbidden.length === 0, detail: forbidden.join(', ') || 'none in the change' },
       ...(audit ? [{ name: 'Auditor for Solidity src/', ok: false, detail: 'required, not built yet. Audit the change before you merge. The PR stays draft.' }] : []),
     ]
@@ -1074,6 +1106,7 @@ type ReportState = {
   signing: SigningRecord | null
   head: string | null
   pr: { number: number; url: string } | null
+  acceptance: AcceptanceResult[]
   built: { task: PlanTask; log: BuildLog }[]
   repairs: Repair[]
   cis: Ci[]
@@ -1106,6 +1139,7 @@ function renderReport(state: ReportState, status: DevelopStatus, criteria: Crite
     note,
     '',
     ...(failed.length > 0 ? [...failed.map(criterionLine), ''] : []),
+    ...(state.input.acceptance ? acceptanceLines(state.input.acceptance, state.acceptance) : []),
     '<details><summary>Run details</summary>',
     '',
     `- Run: ${state.input.runId}`,

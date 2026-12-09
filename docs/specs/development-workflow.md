@@ -128,6 +128,20 @@ Auditor, and "no code review loop" is a waiver that only the user gives.
   does not need (a Minimize finding in the final pass blocks), no force-push on a shared branch.
 - The PR changes from draft to ready only after PASS (D4).
 
+### Optional acceptance case
+
+Give `--acceptance case.json` to local or remote develop. The admin route takes the same object in `acceptance`.
+The operator supplies four strings. `path` is a repository-relative file that matches the base test pattern.
+`source` is its full UTF-8 text. The test prints `failText` when its assertion fails and `passText` after all assertions
+pass. Give each message its own line. The host also checks the exit code. A case can use an existing test path only
+when the bytes already match. [Example and replay](../replays/217/report.md).
+
+Before intake, the host runs the case with the test command of the base commit in a separate checkout. A passing base,
+a setup failure, or a different failure stops the run. Builders get the case with the ask. The host protects its path,
+adds the test to the assembled branch, and checks its bytes and result on each pushed head, including review fixes and
+base merges. A failed candidate enters the repair loop. Each result is a ledger step keyed by phase and commit. The
+report gives the revision, command, exit code and diagnostic. The PR keeps the passing test.
+
 ### 8. CI green
 
 - All checks pass on the head SHA (D14). A fix that needs more token scope, for example in `.github/workflows`, is a

@@ -18,7 +18,7 @@ export type ReviewOutcome =
  * types for its tests, and run.ts needs the Worker types.
  */
 export type ReviewRuns = {
-  start(request: { ask: string; by: string; full: boolean; owner: string; pr: number; repo: string; ship: boolean; from?: string }): Promise<{ run: string }>
+  start(request: { ask: string; by: string; full: boolean; owner: string; pr: number; repo: string; ship: boolean; from?: string; acceptancePath?: string }): Promise<{ run: string }>
   outcome(run: string): Promise<ReviewOutcome>
   resumeAfterError(run: string): Promise<{ reason: string; resumed: boolean }>
 }
@@ -44,7 +44,7 @@ export async function reviewPass<Id>(
   let outcome = run ? await runs.outcome(run) : undefined
   if (!run || !outcome) {
     const scope = review.from === undefined ? {} : { from: review.from }
-    run = (await runs.start({ ask: review.ask, by: request.by, full: review.full, owner, pr: review.pr, repo, ship: false, ...scope })).run
+    run = (await runs.start({ ask: review.ask, by: request.by, full: review.full, owner, pr: review.pr, repo, ship: false, ...(review.acceptancePath ? { acceptancePath: review.acceptancePath } : {}), ...scope })).run
     ledger.put(key, run)
     outcome = await runs.outcome(run)
   }

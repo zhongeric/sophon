@@ -91,6 +91,7 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
   each question (`Q1: b`, or your own words), or with `/answer recommended`.
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes that branch at its end after `--ship` or a closed PR.
+- **Development:** `--acceptance case.json` checks one frozen test on the base and each candidate. [Case format and replay](docs/replays/217/report.md).
 - **Flags:** `--models file.json` sets the model of each role. `--run <id>` resumes a stopped run from its ledger.
 - **Budget:** `--budget <usd>` gives a notice at the budget and at each doubling of it (on Cloudflare, in the status
   comment). It stops nothing and counts only the model cost. `MODEL_PRICES` (on Cloudflare, a secret) is JSON with the

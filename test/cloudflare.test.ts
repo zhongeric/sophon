@@ -72,6 +72,38 @@ test('on Cloudflare, a base-merge fixer that keeps the original tree still pushe
   }
 })
 
+test('on Cloudflare, the development host checks the frozen case on both published revisions', { timeout: 180_000 }, async () => {
+  const { repo } = developRepo()
+  const issues = { 5: { body: 'Add sub and mul next to add, with tests.', title: 'Add sub and mul' } }
+  const mock = await mockServices(repo, { botLogin: 'factory-bot', issues, name: 'app', owner: 'acme', script: developScript() })
+  const worker = await startFor(mock, withMachine(mock))
+  const headers = { authorization: 'Bearer admin', 'content-type': 'application/json' }
+  const acceptance = {
+    path: 'test/subtract.test.ts', failText: 'missing subtraction', passText: 'subtracts correctly',
+    source: `import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+if (!existsSync(new URL('../src/sub.ts', import.meta.url))) {
+  console.log('missing subtraction')
+  assert.fail('subtraction must exist')
+}
+assert.equal((await import('../src/sub.ts')).sub(7, 2), 5)
+console.log('subtracts correctly')
+`,
+  }
+  try {
+    const start = (value: unknown) => fetch(`${worker.url}/develop/acme/app/5`, { body: JSON.stringify({ acceptance: value }), headers, method: 'POST' })
+    assert.equal((await start({})).status, 400)
+    assert.equal((await start(acceptance)).status, 202)
+    const done = await until(() => mock.state.comments.find((entry) => entry.issue === 5 && entry.body.includes('# Development run:')), 120_000, () => worker.output().slice(-5000))
+    assert.match(done.body, /^# Development run: READY/m)
+    assert.match(done.body, /Base `[a-f0-9]{40}` — expected failure/)
+    assert.match(done.body, /Candidate `[a-f0-9]{40}` — pass/)
+  } finally {
+    await worker.stop()
+    await mock.close()
+  }
+})
+
 test('on Cloudflare, development far over its budget posts the notices into the status comment, asks nothing, and ends ready', { timeout: 360_000 }, async () => {
   const { repo } = developRepo()
   const issues = { 5: { body: 'Add sub and mul next to add, with tests.', title: 'Add sub and mul' } }

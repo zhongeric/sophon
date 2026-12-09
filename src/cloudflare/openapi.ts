@@ -163,6 +163,9 @@ export function openApi(origin: string) {
         parameters: target,
         post: start('startDevelopmentRun', 'Start a development run on an issue', 'The title and the body of the issue are the ask. The run ends in a PR that closes the issue.', {
           base,
+          acceptance: { type: 'object', required: ['path', 'source', 'failText', 'passText'], properties: {
+            path: { type: 'string' }, source: { type: 'string' }, failText: { type: 'string' }, passText: { type: 'string' },
+          }, description: 'Frozen test and the expected assertion failure on base and success output on the candidate' },
           hotfix: { type: 'boolean', description: 'Take the recommendation of every question of the run, and ask nobody' },
           spec: { type: 'boolean', description: 'Write a spec before the plan' },
           full,

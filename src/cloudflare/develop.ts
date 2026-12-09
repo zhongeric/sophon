@@ -1,6 +1,7 @@
 import { Sql } from 'nanocode-ts/cloudflare'
 import module from 'nanocode-ts/nanocode_wasm.wasm'
-import { commandChecker, requireChecks } from '../core/checks.ts'
+import { checkRevision } from '../core/acceptance.ts'
+import { checkoutCommands, commandChecker, requireChecks } from '../core/checks.ts'
 import type { Ledger } from '../core/ledger.ts'
 import type { Branch } from '../core/platform.ts'
 import { commentChannel, type Comments } from '../core/questions.ts'
@@ -17,17 +18,18 @@ import { workLabels } from './labels.ts'
 import { loopChoices, type PreflightNeeds } from './preflight.ts'
 import { githubPulls } from './pulls.ts'
 import { githubSigning } from './signing.ts'
+import { settleSetup } from './checker.ts'
 import { baseConfig } from './config.ts'
 import { reviewPass } from './review.ts'
 import { answerersOf, credentialsFor, defaultCiTimeoutMinutes, Runs, setupTimeoutMs, type Call } from './runs.ts'
-import { sqlFiles } from './storage.ts'
+import { sqlFiles, sqlLedger } from './storage.ts'
 import { encodePath } from './trees.ts'
 
 /**
  * A development run on a GitHub issue: the issue's title and body are the ask, and its comments carry the questions.
  * `budget` is the cost budget in USD.
  */
-export type DevelopRequest = { owner: string; repo: string; issue: number; by: string; base?: string; hotfix?: boolean; spec?: boolean; full?: boolean; parallel?: number; budget?: number }
+export type DevelopRequest = { owner: string; repo: string; issue: number; by: string; base?: string; hotfix?: boolean; spec?: boolean; full?: boolean; parallel?: number; budget?: number; acceptance?: DevelopInput['acceptance'] }
 
 /**
  * The development runs of one issue. The brain stays here: the ledger, the branches as trees in SQL, every agent
@@ -60,16 +62,23 @@ export class DevelopmentRuns extends Runs<DevelopRequest> {
     const { clock } = this
     const setup = input.config.setup
     const pending = new Map<string, Promise<void>>()
-    const checker = (branch: Branch) => {
-      const dir = `work/${branch.name.replace(/[^A-Za-z0-9._-]/g, '-')}`
+    const machine = (tree: Branch['tree'], dir: string) => {
       // The setup runs after each full copy, so a container that came back empty installs its dependencies again.
-      const sync = () => syncWithSetup(box, syncs, pending, branch.tree, dir, { command: setup, timeoutMs: setupTimeoutMs }, log, jobs, clock)
-      return commandChecker(branch, { ...input.config, setup: undefined }, boxMachine(box, dir, sync, jobs))
+      const sync = () => syncWithSetup(box, syncs, pending, tree, dir, { command: setup, timeoutMs: setupTimeoutMs }, log, jobs, clock)
+      return boxMachine(box, dir, sync, jobs)
     }
     const result = await develop(input, {
       branches: sqlBranches({ clock, gh, ledger, log, owner, repo, run, sql }),
       channel: commentChannel({ answerers: answerersOf(this.env, input.config.answerers), comments, notice: call.notice, pollMs: 0, waitMs: 0 }),
-      checker,
+      checker: (branch) => commandChecker(branch, { ...input.config, setup: undefined }, machine(branch.tree, `work/${branch.name.replace(/[^A-Za-z0-9._-]/g, '-')}`)),
+      checkAcceptance: async (item, phase, sha) => {
+        // Keep the frozen test out of the base view used to start builders.
+        const scope = `${run}-acceptance-${phase}`
+        const snapshots = sqlBranches({ clock, gh, ledger: sqlLedger(this.ctx.storage, scope), log, owner, repo, run: scope, sql })
+        const tree = await snapshots.view(sha)
+        const commands = checkoutCommands({ ...input.config, setup: undefined }, machine(tree, `acceptance/${phase}-${sha}`))
+        return checkRevision(item, phase, sha, tree, (paths) => settleSetup(() => commands.runTests(paths)))
+      },
       ci: { pollMs: 0, startMs: Number(this.env.CI_TIMEOUT_MINUTES ?? defaultCiTimeoutMinutes) * 60_000, waitMs: 0 },
       clock,
       credentials: credentialsFor(this.env, developProviders(input.models)),
@@ -118,11 +127,12 @@ export class DevelopmentRuns extends Runs<DevelopRequest> {
       base,
       baseRef,
       // The build container runs the checks, so a development run needs at least one.
-      config: requireChecks(await baseConfig(gh, request.owner, request.repo, baseRef), `${request.owner}/${request.repo}`),
+      config: requireChecks(await baseConfig(gh, request.owner, request.repo, request.acceptance ? base : baseRef), `${request.owner}/${request.repo}`),
       models: this.models(),
       runId: run,
       source: `${request.owner}/${request.repo}#${request.issue}`,
       issue: request.issue,
+      ...(request.acceptance ? { acceptance: request.acceptance } : {}),
       ...(request.hotfix ? { hotfix: true } : {}),
       ...(request.spec ? { spec: true } : {}),
       ...(request.full ? { full: true } : {}),

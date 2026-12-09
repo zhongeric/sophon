@@ -1,11 +1,12 @@
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
-import { commandChecker, parseRepoConfig, readRepoConfig, repoConfigFile, requireChecks, resolveRepoConfig, type RepoConfig } from '../core/checks.ts'
+import { checkRevision } from '../core/acceptance.ts'
+import { checkoutCommands, commandChecker, parseRepoConfig, readRepoConfig, repoConfigFile, requireChecks, resolveRepoConfig, type RepoConfig } from '../core/checks.ts'
 import { runLock } from '../core/egress.ts'
 import type { AgentStore, Branch, Files, Guides, PullRequests, Signing } from '../core/platform.ts'
 import { profileDefaults, type RootFiles } from '../core/profiles.ts'
@@ -63,6 +64,11 @@ export async function loadRepoConfig(repo: string, path?: string): Promise<RepoC
   const config = path ? resolveRepoConfig(await profileDefaults(root), parseRepoConfig(readFileSync(path, 'utf8'), path)) : await readRepoConfig(root, `in ${repo}`)
   requireChecks(config, repo)
   return withHomeGuides(config)
+}
+
+/** The test command and rails for an acceptance run come from its frozen base commit. */
+export async function loadBaseConfig(repo: string, sha: string): Promise<RepoConfig> {
+  return withHomeGuides(requireChecks(await readRepoConfig(gitTree(repo, sha).root, `at ${sha}`), repo))
 }
 
 /** A guide path that starts with ~/ is in the home directory. */
@@ -235,12 +241,22 @@ export async function nodeDevelop(options: NodeDevelopOptions): Promise<DevelopD
     },
     pulls: options.pulls,
     checker: (branch) => commandChecker(branch, input.config, machine(worktreePath(branchesDir, branch.name))),
-    async review({ runId, ask, head, branch, full, pr, base, from }) {
+    async checkAcceptance(item, phase, sha) {
+      const path = mkdtempSync(join(branchesDir, 'acceptance-'))
+      await git(options.repo, 'worktree', 'add', '--detach', path, sha)
+      try {
+        return await checkRevision(item, phase, sha, diskFileSystem(path), checkoutCommands(input.config, machine(path)).runTests)
+      } finally {
+        await git(options.repo, 'worktree', 'remove', '--force', path)
+      }
+    },
+    async review({ runId, ask, head, branch, full, pr, base, from, acceptancePath }) {
       // A base merge moves the merge base of the change, so the review gets the current one (D16).
       const source = { repo: options.repo, base: base ?? input.base, head, ...(from === undefined ? {} : { from }) }
-      const run = await nodeRun({ config: input.config, machine, runId, runsDir: options.runsDir, source })
+      const config = acceptancePath ? { ...input.config, protect: [...(input.config.protect ?? []), acceptancePath] } : input.config
+      const run = await nodeRun({ config, machine, runId, runsDir: options.runsDir, source })
       run.ledger.put('git', source)
-      const loopInput = { allowedModels: input.allowedModels, ask, config: input.config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}) }
+      const loopInput = { allowedModels: input.allowedModels, ask, config, headRef: branch, models: input.models.review, pr, runId, source: `${options.repo} ${input.baseRef}..${head.slice(0, 12)}`, ...(full ? { full } : {}) }
       const passSigning: Signing = { apply: run.signing.apply, check: async (branches) => recorded ?? run.signing.check(branches) }
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr), signing: passSigning })
     },
