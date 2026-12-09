@@ -7,7 +7,7 @@ import { containerBox } from '../src/cloudflare/box.ts'
 import type { Box, BoxResult } from '../src/core/box.ts'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { MachineSpec } from '../src/core/machines.ts'
-import { leaseEndMs, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
+import { leaseEndMs, leaseIdleMs, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
 import { sshBox } from '../src/node/ssh.ts'
 import type { VastApi, VastCreate, VastInstance, VastOffer } from '../src/node/vast.ts'
 import { localContainer } from './support/container.ts'
@@ -240,6 +240,24 @@ test('leases: the end time moves while a job runs, and a failed poll counts as r
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
   assert.deepEqual(vast.record.destroyed, [100])
   assert.ok(lines.some((line) => /poll 2 of p\/lane_0 failed, so the job counts as running: .*Connection refused/.test(line)), lines.join('\n'))
+})
+
+test('leases: in the tail of a fan-out, a lease with no job for 5 minutes ends, and a lease with a job stays', async (t) => {
+  const vast = fakeVast()
+  const state: LeaseState = {}
+  const { pool, clock } = leases(t, vast, state)
+  const boxes = pool('gpu', { ...gpu, count: 2 })
+  await started(boxes, 'p/lane_0', unit('true'))
+  await started(boxes, 'p/lane_1', unit('true'))
+  assert.equal((await boxes.poll('p/lane_0')).state, 'done')
+  state.running = true
+  clock.now += leaseIdleMs - 1000
+  assert.deepEqual(await boxes.poll('p/lane_1'), { state: 'running' })
+  assert.deepEqual(vast.record.destroyed, [])
+  clock.now += 2000
+  assert.deepEqual(await boxes.poll('p/lane_1'), { state: 'running' })
+  assert.deepEqual(vast.record.destroyed, [100])
+  assert.ok(vast.instances.has(101))
 })
 
 test('leases: a lease that cannot kill its job ends, and the next start rents a new lease, so the fan-out does not wait for ever', async (t) => {

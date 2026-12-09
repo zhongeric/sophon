@@ -94,8 +94,9 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
   times to 30 minutes after now, each 10 minutes, each one apart, so one failure does not stop the other.
 - **Ready.** A lease is ready only when the watchdog has read the label (`/root/af-watchdog.ok`), so a lease
   without a working watchdog goes back. The image needs bash, setsid, setpriv and curl, or apt-get to install curl.
-- **Release.** After the units of a fan-out, no job runs, so the host destroys each lease. A lease that the pool
-  releases while it boots ends at its next step.
+- **Release.** A ready lease with no job for 5 minutes ends, so the tail of a fan-out does not pay for it. After the
+  units of a fan-out, no job runs, so the host destroys each lease. A lease that the pool releases while it boots
+  ends at its next step.
 - **Clean up.** Before the first lease, the host destroys each lease of this run from an earlier process, whose jobs
   are lost, and each lease of any run past its end time.
 - **Errors.** A failed poll counts as a running job, so a short SSH failure does not stop a long GPU job. After 3

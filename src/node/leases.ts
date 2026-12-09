@@ -12,8 +12,10 @@ import type { VastApi, VastInstance } from './vast.ts'
 
 /** The end time of a lease is at most this far after its last move (CD6). */
 export const leaseEndMs = 30 * 60_000
-/** While a lease boots or runs a job, the host moves its end time this often. */
+/** The host moves the end time of a lease this often, from its create to its end. */
 const moveMs = 10 * 60_000
+/** A ready lease with no job for this long ends: no unit of the fan-out waits for it. */
+export const leaseIdleMs = 5 * 60_000
 /** An instance that does not answer over SSH in this time goes back, and the pool tries the next offer. */
 const bootMs = 20 * 60_000
 const showMs = 15_000
@@ -173,6 +175,8 @@ type Lease = {
   started: number
   errors: number
   generation: number
+  /** The time since the lease has no job, while it is ready. */
+  idleSince?: number
   timer?: ReturnType<typeof setInterval>
   noticed?: true
 }
@@ -199,15 +203,16 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
    * one failure does not stop the other. Only when both fail does the next call try again at once. It never throws.
    */
   const move = async (lease: Lease) => {
-    if (lease.id === undefined || lease.state === 'ended' || now() - lease.movedAt < moveMs) return
-    const end = now() + leaseEndMs
+    const at = now()
+    if (lease.id === undefined || lease.state === 'ended' || at - lease.movedAt < moveMs) return
+    const end = at + leaseEndMs
     const file = async () => {
       if (!lease.box) throw new Error('the machine does not answer yet')
       const written = await lease.box.exec(['bash', '-c', 'printf "%s\\n" "$1" > /root/af-end', 'bash', String(Math.ceil(end / 1000))], { cwd: '', env: boxEnv, timeoutMs: 60_000 })
       if (written.exit_code !== 0) throw new Error(written.output.slice(-300))
     }
     const [label, written] = await Promise.allSettled([options.api.label(lease.id, leaseLabel(options.runId, name, end)), file()])
-    if (label.status === 'fulfilled' || written.status === 'fulfilled') lease.movedAt = now()
+    if (label.status === 'fulfilled' || written.status === 'fulfilled') lease.movedAt = at
     else options.log(`lease ${lease.tag}: the move of its end time failed: ${errorMessage(label.reason)}`)
     if (machine.expected_hours !== undefined && !lease.noticed && now() - lease.started > machine.expected_hours * 3_600_000) {
       lease.noticed = true
@@ -245,6 +250,18 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
     const script = `for p in /proc/[0-9]*; do [ "$(stat -c %U "$p" 2>/dev/null)" = ${jobUser} ] && kill -KILL "\${p#/proc/}" 2>/dev/null; done; true`
     const stopped = await lease.box!.exec(['bash', '-c', script], { cwd: '', env: boxEnv, timeoutMs: 60_000 })
     if (stopped.exit_code !== 0) throw new Error(`the stop of the processes of ${jobUser} failed: ${stopped.output.slice(-300)}`)
+  }
+
+  /** Ends a ready lease that has had no job for leaseIdleMs, so that the tail of a fan-out does not pay for it. */
+  const reap = async (lease: Lease) => {
+    if (lease.state === 'ready' && lease.job === undefined && lease.idleSince !== undefined && now() - lease.idleSince > leaseIdleMs)
+      await end(lease, `after ${leaseIdleMs / 60_000} minutes with no job`)
+  }
+
+  /** Binds a job slot to a lease, or frees the lease of the slot. */
+  const bind = (lease: Lease, slot: string | undefined) => {
+    lease.job = slot
+    lease.idleSince = slot === undefined ? now() : undefined
   }
 
   const checkReleased = (lease: Lease) => {
@@ -324,7 +341,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
           env: {},
         })
         lease.movedAt = now()
-        lease.timer = setInterval(() => void move(lease), moveMs)
+        // Half the move time, so that a tick that comes a little early does not skip a move.
+        lease.timer = setInterval(() => void reap(lease).then(() => move(lease)), moveMs / 2)
         lease.timer.unref()
         options.log(`lease ${lease.tag}: rented the vast.ai instance ${lease.id} of offer ${offer.id} at $${offer.dph_total.toFixed(3)} for each hour`)
         await options.api.attachSsh(lease.id, identity.publicKey)
@@ -341,6 +359,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         checkReleased(lease)
         if (lease.state === 'ended') return
         lease.state = 'ready'
+        bind(lease, undefined)
         options.log(`lease ${lease.tag}: ready`)
         return
       }
@@ -374,7 +393,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         return { full: true }
       }
       slots.set(slot, lease)
-      lease.job = slot
+      bind(lease, slot)
       try {
         await move(lease)
         await stopJobs(lease)
@@ -401,7 +420,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         return { state: 'running' }
       }
       await move(lease)
-      if (state.state !== 'running' && lease.job === slot) lease.job = undefined
+      if (state.state !== 'running' && lease.job === slot) bind(lease, undefined)
+      for (const other of [...leases]) await reap(other)
       return state
     },
     /** A lease that cannot stop its job ends, so that no second job shares its GPUs (MD6). */
@@ -414,7 +434,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       } catch (error) {
         return void (await end(lease, `because the kill of ${slot} failed: ${errorMessage(error)}`))
       }
-      if (lease.job === slot) lease.job = undefined
+      if (lease.job === slot) bind(lease, undefined)
     },
     async read(slot, path) {
       const lease = slots.get(slot)
