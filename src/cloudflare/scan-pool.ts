@@ -1,10 +1,24 @@
+import { boxEnv, type JobState } from '../core/box.ts'
 import type { ScanBoxes } from '../core/fanout.ts'
+import type { SlotState, Unit } from '../core/scan-slot.ts'
 import type { InstanceSpec } from '../core/usage.ts'
-import type { JobState } from './box.ts'
-import { maxUnitMs, type Unit } from './scan-slot.ts'
 
 /** The instance type of the run boxes and the scan boxes in wrangler.jsonc. */
 export const standard4: InstanceSpec = { type: 'standard-4', vcpu: 4, gib: 12, disk_gb: 20 }
+
+/** At most the rollout grace period of the scan boxes in wrangler.jsonc, so that a deploy does not stop a running unit. */
+export const maxUnitMs = 60 * 60_000
+
+/** The environment of a unit command: boxEnv and the cache settings of the warm numba cache (containers/scan/Dockerfile). */
+export const scanEnv = { ...boxEnv, NUMBA_CACHE_DIR: '/opt/numba-cache', NUMBA_CPU_NAME: 'generic' }
+
+/** The margin of the inactivity timeout after the time limit of the last job. */
+const idleMs = 10 * 60_000
+
+/** The timeout covers the job time limit and a margin because no command renews it between polls. */
+export function slotInactivityMs(state: SlotState | null): number {
+  return (state?.timeoutMs ?? 0) + idleMs
+}
 
 /** The RPC methods of one ScanBoxes object (scan.ts). */
 export type ScanSlotStub = {

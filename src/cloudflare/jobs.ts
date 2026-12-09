@@ -1,7 +1,7 @@
 import { systemClock, type Clock } from '../core/clock.ts'
 import type { Ledger } from '../core/ledger.ts'
 import { PausedError } from '../core/questions.ts'
-import type { Box, BoxResult, JobOptions } from './box.ts'
+import type { Box, BoxResult, JobOptions } from '../core/box.ts'
 
 /**
  * A job in the ledger of the run. The ledger holds it before the job starts, so that a later call finds the job and

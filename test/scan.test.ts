@@ -2,14 +2,18 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, truncateSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { containerBox, type Box, type BoxResult } from '../src/cloudflare/box.ts'
-import { maxUnitMs, scanSlot, slotInactivityMs, type SlotState, type SlotStore, type Unit } from '../src/cloudflare/scan-slot.ts'
+import { containerBox } from '../src/cloudflare/box.ts'
+import { maxUnitMs, scanEnv, slotInactivityMs } from '../src/cloudflare/scan-pool.ts'
 import { artifactSizeLimit } from '../src/core/artifacts.ts'
+import type { Box, BoxResult } from '../src/core/box.ts'
+import { scanSlot, type SlotState, type SlotStore, type Unit } from '../src/core/scan-slot.ts'
 import { localContainer } from './support/container.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
 const encode = (value: string) => new TextEncoder().encode(value)
 const decode = (value: Uint8Array) => new TextDecoder().decode(value)
+/** The machine of a Cloudflare scan box. */
+const slotOptions = { env: scanEnv, maxUnitMs }
 
 function gate() {
   let open = () => {}
@@ -28,7 +32,7 @@ function slotFixture(t: TempOwner) {
   const container = localContainer(root)
   const store = memoryStore()
   const box = containerBox(container, { enableInternet: false, inactivityMs: () => slotInactivityMs(store.read()), onStart: () => {} })
-  return { box, container, dir: join(root, 'scan/pool-1/slot-1'), root, slot: scanSlot(box, store, 'pool-1/slot-1'), store }
+  return { box, container, dir: join(root, 'scan/pool-1/slot-1'), root, slot: scanSlot(box, store, 'pool-1/slot-1', slotOptions), store }
 }
 
 /** Polls the job of the last unit until it ends, for at most 10 s. */
@@ -79,7 +83,7 @@ test('a scan box refuses a second unit while the job of its last unit runs', asy
 test('a scan box refuses a second unit while the first unit starts', async (t) => {
   const { box, store } = slotFixture(t)
   // Two objects of one slot share the store, as two RPC calls to one Durable Object do.
-  const [first, second] = [scanSlot(box, store, 'pool-1/slot-1'), scanSlot(box, store, 'pool-1/slot-1')]
+  const [first, second] = [scanSlot(box, store, 'pool-1/slot-1', slotOptions), scanSlot(box, store, 'pool-1/slot-1', slotOptions)]
   const unit = { ...quick, argv: ['sleep', '30'] }
   const results = await Promise.allSettled([first.start(unit), second.start(unit)])
   const refused = results.filter((result) => result.status === 'rejected')
@@ -126,8 +130,8 @@ for (const failStart of [false, true]) {
       },
     }
     const store = memoryStore()
-    const first = scanSlot(box, store, 'pool-1/slot-1')
-    const second = scanSlot(box, store, 'pool-1/slot-1')
+    const first = scanSlot(box, store, 'pool-1/slot-1', slotOptions)
+    const second = scanSlot(box, store, 'pool-1/slot-1', slotOptions)
     const started = first.start(quick)
     const result = failStart ? assert.rejects(started, /startup failed/) : started
     await entered.wait
@@ -184,9 +188,9 @@ test('a scan slot refuses bad names, units and paths before it calls the box', a
   }
   const box: Box = { exec: refuse('exec'), killJob: refuse('killJob'), pollJob: refuse('pollJob'), start: refuse('start'), startJob: refuse('startJob') }
   for (const name of ['pool-1', 'pool-1/slot-1/x', '../slot-1', 'pool-1/', '/slot-1', 'pool 1/slot-1', 'pool.1/slot-1']) {
-    assert.throws(() => scanSlot(box, memoryStore(), name), /the slot name .* is not <pool>\/<slot>/)
+    assert.throws(() => scanSlot(box, memoryStore(), name, slotOptions), /the slot name .* is not <pool>\/<slot>/)
   }
-  const slot = scanSlot(box, memoryStore(), 'pool-1/slot-1')
+  const slot = scanSlot(box, memoryStore(), 'pool-1/slot-1', slotOptions)
   for (const path of ['/etc/passwd', '../a.txt', 'in/../../a.txt', 'in/../a.txt', './a.txt', 'in//a.txt', 'a.txt/', '']) {
     await assert.rejects(slot.start({ ...quick, inputs: [{ data: encode('a'), path }] }), /the input path .* is not a relative path in the unit directory/)
     await assert.rejects(slot.read(path), /the output path .* is not a relative path in the unit directory/)
@@ -195,7 +199,7 @@ test('a scan slot refuses bad names, units and paths before it calls the box', a
   for (const timeoutMs of [0, -1, 1.5, Number.NaN, maxUnitMs + 1]) await assert.rejects(slot.start({ ...quick, timeoutMs }), /the time limit .* is not an integer/)
   await assert.rejects(slot.start({ ...quick, argv: [] }), /the argv of a unit/)
   // An object refuses the name of another slot.
-  const other = scanSlot(box, memoryStore({ job: 'scan.pool-1.slot-2.x', name: 'pool-1/slot-2', timeoutMs: 60_000 }), 'pool-1/slot-1')
+  const other = scanSlot(box, memoryStore({ job: 'scan.pool-1.slot-2.x', name: 'pool-1/slot-2', timeoutMs: 60_000 }), 'pool-1/slot-1', slotOptions)
   await assert.rejects(other.poll(), /this object holds the slot pool-1\/slot-2, not pool-1\/slot-1/)
   assert.deepEqual(calls, [])
 })
