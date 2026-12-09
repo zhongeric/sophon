@@ -42,13 +42,17 @@ const defaultPath = '/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/
  * minute: the larger of the end= of the instance label and of /root/af-end, which the host moves. After the end time,
  * it destroys the instance with the instance key of the container. After each read of the label, it writes the time
  * to /root/af-watchdog.ok, which the host checks before the lease is ready. Only root can read the key and /root.
+ * The launch script of vast.ai installs SSH with apt-get at the same time, so the watchdog gets curl in the
+ * background, after a pause and again until it installs, and the onstart script ends at once. The first end time of
+ * the file is `seconds` after the start on the clock of the machine, which can differ from the clock of the host.
  */
-export function watchdogScript(endMs: number): string {
+export function watchdogScript(seconds: number): string {
   const loop = [
     'key=$CONTAINER_API_KEY id=$CONTAINER_ID',
     '[ -n "$key" ] || key=$(tr "\\0" "\\n" < /proc/1/environ | sed -n "s/^CONTAINER_API_KEY=//p")',
     '[ -n "$id" ] || id=$(tr "\\0" "\\n" < /proc/1/environ | sed -n "s/^CONTAINER_ID=//p")',
     'url="https://console.vast.ai/api/v0/instances/$id/"',
+    'for try in $(seq 30); do command -v curl > /dev/null && break; sleep 20; { apt-get update -qq && apt-get install -y -qq curl; } > /dev/null 2>&1; done',
     'while true; do',
     '  end=$(curl -fsS -m 30 -H "Authorization: Bearer $key" "$url?owner=me" | grep -o \'"label": *"[^"]*"\' | head -n 1 | sed -n \'s/.* end=\\([0-9][0-9]*\\).*/\\1/p\')',
     '  case "$end" in ""|*[!0-9]*) end=0 ;; esac',
@@ -62,8 +66,7 @@ export function watchdogScript(endMs: number): string {
   ].join('\n')
   return [
     '#!/bin/bash',
-    `printf '%s\\n' ${Math.ceil(endMs / 1000)} > /root/af-end`,
-    'command -v curl > /dev/null || { apt-get update -qq && apt-get install -y -qq curl; } > /dev/null 2>&1',
+    `printf '%s\\n' "$(( $(date +%s) + ${Math.ceil(seconds)} ))" > /root/af-end`,
     `cat > /root/af-watchdog.sh <<'WATCHDOG'\n${loop}\nWATCHDOG`,
     'chmod 700 /root/af-watchdog.sh',
     'nohup setsid bash /root/af-watchdog.sh >> /root/af-watchdog.log 2>&1 < /dev/null &',
@@ -92,6 +95,7 @@ export function offerQuery(machine: MachineSpec): Record<string, unknown> {
     disk_space: { gte: machine.disk_gb },
     dph_total: { lte: machine.max_usd_per_hour },
     reliability: { gte: minReliability },
+    ...(machine.cuda === undefined ? {} : { cuda_max_good: { gte: machine.cuda } }),
     order: [['dph_total', 'asc']],
     type: 'on-demand',
     limit: 10,
@@ -174,6 +178,8 @@ type Lease = {
   movedAt: number
   started: number
   errors: number
+  /** The clock of the machine less the clock of the host, in ms. A vast.ai host can be minutes off. */
+  skewMs: number
   generation: number
   /** The time since the lease has no job, while it is ready. */
   idleSince?: number
@@ -205,7 +211,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
   const move = async (lease: Lease) => {
     const at = now()
     if (lease.id === undefined || lease.state === 'ended' || at - lease.movedAt < moveMs) return
-    const end = at + leaseEndMs
+    // The watchdog compares the end time with the clock of the machine.
+    const end = at + leaseEndMs + lease.skewMs
     const file = async () => {
       if (!lease.box) throw new Error('the machine does not answer yet')
       const written = await lease.box.exec(['bash', '-c', 'printf "%s\\n" "$1" > /root/af-end', 'bash', String(Math.ceil(end / 1000))], { cwd: '', env: boxEnv, timeoutMs: 60_000 })
@@ -280,8 +287,13 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       if (instance.actual_status === 'running') {
         for (const target of sshTargets(instance)) {
           const box = make(target, identity)
-          const probe = await box.exec(['true'], { cwd: '', env: boxEnv, timeoutMs: 30_000 })
-          if (probe.exit_code === 0) return box
+          const before = now()
+          const probe = await box.exec(['date', '+%s'], { cwd: '', env: boxEnv, timeoutMs: 30_000 })
+          if (probe.exit_code !== 0) continue
+          const seconds = Number(/^(\d{9,})$/m.exec(probe.output)?.[1])
+          if (Number.isSafeInteger(seconds)) lease.skewMs = seconds * 1000 - Math.round((before + now()) / 2)
+          if (Math.abs(lease.skewMs) > 60_000) options.log(`lease ${lease.tag}: the clock of the machine is ${Math.round(lease.skewMs / 1000)} s off, so its end times move by that much`)
+          return box
         }
       }
       await wait(showMs)
@@ -299,11 +311,11 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       `id -u ${jobUser} > /dev/null 2>&1 || useradd -m -s /bin/bash ${jobUser}`,
       `mkdir -p ${leaseRoot} && chmod 755 ${leaseRoot}`,
       'command -v setpriv > /dev/null',
-      'for second in $(seq 36); do [ -s /root/af-watchdog.ok ] && break; sleep 5; done',
-      '[ -s /root/af-watchdog.ok ] || { echo "the watchdog did not read the label in 3 minutes: the image needs bash, setsid and curl, or apt-get to install curl"; exit 1; }',
+      'for second in $(seq 120); do [ -s /root/af-watchdog.ok ] && break; sleep 5; done',
+      '[ -s /root/af-watchdog.ok ] || { echo "the watchdog did not read the label in 10 minutes: the image needs bash, setsid and curl, or apt-get to install curl"; exit 1; }',
       'tr "\\0" "\\n" < /proc/1/environ | grep -E "^(PATH|LD_LIBRARY_PATH)=" || true',
     ].join('\n')
-    const prepared = await box.exec(['bash', '-c', script], { cwd: '', env: boxEnv, timeoutMs: 5 * 60_000 })
+    const prepared = await box.exec(['bash', '-c', script], { cwd: '', env: boxEnv, timeoutMs: 12 * 60_000 })
     if (prepared.exit_code !== 0) throw new Error(`the preparation of the machine failed: ${prepared.output.slice(-2000)}`)
     const image = (variable: string) => new RegExp(`^${variable}=(.*)$`, 'm').exec(prepared.output)?.[1]
     const library = image('LD_LIBRARY_PATH')
@@ -336,7 +348,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
           image: machine.image,
           disk: machine.disk_gb,
           label: leaseLabel(options.runId, name, endAt),
-          onstart: watchdogScript(endAt),
+          onstart: watchdogScript(leaseEndMs / 1000),
           runtype: 'ssh_direc ssh_proxy',
           env: {},
         })
@@ -386,7 +398,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       if (lease === undefined) {
         if (leases.length < machine.count && now() >= retryAt) {
           rented += 1
-          const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, generation }
+          const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, generation }
           leases.push(fresh)
           void rent(fresh)
         }
