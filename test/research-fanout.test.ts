@@ -18,7 +18,7 @@ import { tempDir, type TempOwner } from './support/temp.ts'
 const runsDir = (t: TempOwner) => tempDir(t, 'factory-fanout-runs-')
 const config = { checks: { smoke: 'true' }, research: fanOutConfig }
 
-type Round = { head: string; pass: boolean; reason?: string; outputs: Record<string, string>; fanout?: { retries: number; units: { id: string; status: string; attempts: number }[] } }
+type Round = { head: string; pass: boolean; reason?: string; outputs: Record<string, string>; fanout?: { retries: number; fetch: string[]; units: { id: string; status: string; attempts: number }[] } }
 
 /** The local scan boxes, but the first poll of the first attempt of inject-2 kills the job and tells that the box lost it. */
 function losing(local: ScanBoxes): ScanBoxes {
@@ -111,6 +111,44 @@ test('research fan-out: research.placement.unit runs the units on the lease pool
   assert.equal(releases, rounds.length)
   // 0.72 USD for each hour of the highest price, without MACHINE_PRICES.
   assert.match(result.report, /\| unit\.hyp-001\.1\.known\.1 \| vast:1xRTX_4090 \| \d+ \| \$\d/)
+})
+
+test('research fan-out: a plan that names a CPU machine runs its units there and not on the placed GPU machine', { timeout: 300_000 }, async (t) => {
+  const machines = {
+    gpu: { provider: 'vast', type: 'RTX_4090', image: 'pytorch/pytorch', max_usd_per_hour: 0.72 },
+    cpu: { provider: 'vast', gpus: 0, cpus: 32, image: 'ubuntu:24.04', max_usd_per_hour: 0.15 },
+  }
+  const { repo, base } = notebook({ config: { ...config, research: { ...fanOutConfig, machines, placement: { unit: 'gpu' } } }, committed: { 'research/plan-machine': 'cpu' } })
+  const { channel, notices } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const leased: string[] = []
+  const { result } = await runResearch(repo, runsDir(t), researchInput(base, 'f6'), {
+    channel,
+    dispatch: scriptedDispatch(researchScript(), []),
+    leases: (local) => ({
+      vast: (name, machine) => ({
+        ...local,
+        instance: machineInstance(machine),
+        start: (slot, unit) => {
+          leased.push(name)
+          return local.start(slot, unit)
+        },
+      }),
+    }),
+  })
+  assert.equal(result.status, 'ready', result.report)
+  assert.ok(leased.length >= 3 && leased.every((name) => name === 'cpu'), leased.join(', '))
+  assert.match(result.report, /\| unit\.hyp-001\.1\.known\.1 \| vast:cpu32 \|/)
+  assert.ok(notices.some((text) => / expected seconds on cpu\.$/.test(text)), notices.join('\n'))
+})
+
+test('research fan-out: a plan that names a machine that the platform cannot give fails the round before a fetch', { timeout: 300_000 }, async (t) => {
+  const { repo, base } = notebook({ config, committed: { 'research/plan-machine': 'tpu' } })
+  const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const { deps } = await runResearch(repo, runsDir(t), researchInput(base, 'f7'), { channel, dispatch: scriptedDispatch(researchScript(), []) })
+  const [first] = calibrations(deps.ledger)
+  assert.equal(first?.pass, false)
+  assert.equal(first?.reason, 'plan: the plan names no machine of research.machines: tpu')
+  assert.deepEqual(first?.fanout?.fetch, [])
 })
 
 test('research fan-out: a fetch output at the path of a commit file replaces it at merge', { timeout: 300_000 }, async (t) => {

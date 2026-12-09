@@ -5,8 +5,20 @@ import { errorMessage } from '../core/errors.ts'
 
 export const vastHost = 'https://console.vast.ai'
 
-/** One rentable offer. `dph_total` is its USD for each hour. */
-export type VastOffer = { id: number; dph_total: number; gpu_name?: string; num_gpus?: number; reliability?: number }
+/**
+ * One rentable offer. `dph_total` is its USD for each hour. `resource_type` is `gpu` for compute and `disk` for storage,
+ * which also has `num_gpus` 0. `cpu_cores_effective` is the cores that a rent gets, and `cpu_ram` its memory in MB.
+ */
+export type VastOffer = {
+  id: number
+  dph_total: number
+  gpu_name?: string
+  num_gpus?: number
+  reliability?: number
+  resource_type?: string
+  cpu_cores_effective?: number
+  cpu_ram?: number
+}
 
 /**
  * One instance of the account. `ports` maps a port of the container, for example `22/tcp`, to its ports on the host.

@@ -81,10 +81,10 @@ function fakeBoxes(kinds: Record<string, Kind[]> = {}, data = (target: string) =
 }
 
 /**
- * A sweep context over the boxes, with the units on `unitBoxes`. Its clean box answers plan with the plan, and merge
+ * A sweep context over the boxes, with the units on `unitBoxes`, or on the pool of `machines` that the plan names. Its clean box answers plan with the plan, and merge
  * with the done units of units.json.
  */
-function context(plan: Plan, boxes: ScanBoxes, unitBoxes = boxes) {
+function context(plan: Plan, boxes: ScanBoxes, unitBoxes = boxes, machines: Record<string, ScanBoxes> = {}) {
   const store = memoryData()
   const artifacts = memoryArtifacts()
   const merges: { files: string[]; units: string[] }[] = []
@@ -106,7 +106,7 @@ function context(plan: Plan, boxes: ScanBoxes, unitBoxes = boxes) {
     ledger: memoryLedger(),
     config,
     boxes,
-    unitBoxes,
+    unitPool: (machine) => (machine === undefined ? unitBoxes : (machines[machine] ?? `the plan names no machine of research.machines: ${machine}`)),
     store,
     artifacts,
     runId: 'run-1',
@@ -118,7 +118,7 @@ function context(plan: Plan, boxes: ScanBoxes, unitBoxes = boxes) {
     cleanBox,
     files: async () => [{ path: 'nb.py', data: bytes('print(1)') }],
     check: async () => void checks.push('check'),
-    notice: async (seconds, units) => void notices.push(units + ' units of ' + seconds + ' s'),
+    notice: async (seconds, units, machine) => void notices.push(units + ' units of ' + seconds + ' s' + (machine ? ' on ' + machine : '')),
     meter: (_step, _box, run) => run(),
     log: () => {},
     wait: async () => {},
@@ -189,6 +189,22 @@ test('sweep: the units run on the unit pool and the fetches on the platform pool
   assert.ok(units.started.every((job) => !job.egress))
   assert.deepEqual(result.failedUnits.map((unit) => unit.id), ['u-b'])
   assert.equal(releases, 1)
+})
+
+test('sweep: a plan that names a machine runs its units on that pool, and a machine that the platform cannot give fails the sweep before a fetch', async () => {
+  const fetches = fakeBoxes()
+  const cpu = fakeBoxes()
+  const plan = { targets: threeTargets.slice(0, 2), units: [unitOf('u-a', ['field-a']), unitOf('u-b', ['field-b'])], machine: 'cpu' }
+  const placed = context(plan, fetches.boxes, fetches.boxes, { cpu: { ...cpu.boxes, egress: false } })
+  const result = await runSweep(placed.sweep)
+  assert.equal(result.reason, '')
+  assert.deepEqual(new Set(cpu.started.map((job) => job.name)), new Set(['u-a', 'u-b']))
+  assert.ok(fetches.started.every((job) => !job.name.startsWith('u-')))
+  assert.deepEqual(placed.notices, ['2 units of 20 s on cpu'])
+  const unknown = fakeBoxes()
+  const refused = await runSweep(context({ ...plan, machine: 'tpu' }, unknown.boxes).sweep)
+  assert.equal(refused.reason, 'sweep plan: the plan names no machine of research.machines: tpu')
+  assert.deepEqual(unknown.started, [])
 })
 
 test('sweep: zero units give an empty table and 0 trials without a fetch or a merge', async () => {

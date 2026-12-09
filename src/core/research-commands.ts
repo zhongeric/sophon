@@ -31,8 +31,11 @@ export type CommandRun<Name extends string, Json> = { name: Name; command: strin
 /** One unit of a plan. The ID is a part of a scan slot name and a directory name. */
 export type PlanUnit = { id: string; targets: string[]; expected_seconds: number }
 
-/** The last line of plan: the targets to fetch and the units that use them. */
-export type Plan = { targets: string[]; units: PlanUnit[] }
+/**
+ * The last line of plan: the targets to fetch and the units that use them. `machine` is a key of research.machines:
+ * the units run on its leases, in place of the placement of the config (section 2.1 of docs/specs/machines.md).
+ */
+export type Plan = { targets: string[]; units: PlanUnit[]; machine?: string }
 
 export type PlanRun = CommandRun<'plan', Plan>
 
@@ -195,7 +198,12 @@ function planJson(value: Record<string, unknown>, problems: string[]): Plan {
       if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) problems.push(`${at}.expected_seconds must be a finite positive number`)
       if (typeof id === 'string' && unitTargets !== null && typeof seconds === 'number') units.push({ id, targets: unitTargets, expected_seconds: seconds })
     }
-  return { targets, units }
+  if (value.machine === undefined) return { targets, units }
+  if (typeof value.machine !== 'string' || !unitId.test(value.machine)) {
+    problems.push(`machine must be the name of a machine of research.machines, not ${JSON.stringify(value.machine)}`)
+    return { targets, units }
+  }
+  return { targets, units, machine: value.machine }
 }
 
 /** The FileOutputs of the last line of fetch or unit. Each problem goes into `problems`. */
