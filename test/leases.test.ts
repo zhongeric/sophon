@@ -7,7 +7,7 @@ import { containerBox } from '../src/cloudflare/box.ts'
 import type { Box, BoxResult } from '../src/core/box.ts'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { MachineSpec } from '../src/core/machines.ts'
-import { leaseEndMs, leaseIdleMs, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
+import { leaseEndMs, leaseIdleMs, offerQuery, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
 import { sshBox } from '../src/node/ssh.ts'
 import type { VastApi, VastCreate, VastInstance, VastOffer } from '../src/node/vast.ts'
 import { localContainer } from './support/container.ts'
@@ -65,7 +65,7 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
 }
 
 /** What the test changes on the machines of its leases. */
-type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean }
+type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean; skewMs?: number }
 
 /**
  * The machine of a lease in a local directory: the commands of the box run here. The preparation needs root, so this
@@ -73,7 +73,7 @@ type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean }
  * A job runs to its end at its start, without setsid, so that the test also runs on macOS. `fail` makes each job call
  * throw, as a lost machine does.
  */
-function localLease(root: string, state: LeaseState = {}): Box {
+function localLease(root: string, state: LeaseState, now: () => number): Box {
   const box = containerBox(localContainer(root), { inactivityMs: 60_000, onStart: () => {} })
   const jobs = new Map<string, BoxResult>()
   const check = () => {
@@ -82,6 +82,8 @@ function localLease(root: string, state: LeaseState = {}): Box {
   return {
     ...box,
     async exec(argv, options) {
+      // The clock of the machine: the clock of the test, `skewMs` ahead.
+      if (argv[0] === 'date') return { exit_code: 0, output: `${Math.floor((now() + (state.skewMs ?? 0)) / 1000)}\n` }
       if (argv[0] === 'bash' && argv[2]?.includes('useradd'))
         return state.unprepared ? { exit_code: 1, output: 'the watchdog did not read the label in 3 minutes' } : { exit_code: 0, output: `PATH=${process.env.PATH}\n` }
       return box.exec(argv, options)
@@ -117,7 +119,7 @@ function leases(t: TempOwner, vast: ReturnType<typeof fakeVast>, state: LeaseSta
     log: (line) => void lines.push(line),
     box: (target) => {
       targets.push(`${target.host}:${target.port}`)
-      return localLease(join(dir, `machine-${target.port}`), state)
+      return localLease(join(dir, `machine-${target.port}`), state, () => clock.now)
     },
     now: () => clock.now,
     wait: async (ms) => {
@@ -157,12 +159,16 @@ test('leases: a pool rents the cheapest offer under its price, with the watchdog
   assert.deepEqual(query?.gpu_name, { eq: 'RTX 4090' })
   assert.deepEqual(query?.dph_total, { lte: 0.6 })
   assert.deepEqual(query?.order, [['dph_total', 'asc']])
+  assert.equal(query?.cuda_max_good, undefined)
+  assert.deepEqual(offerQuery({ ...gpu, cuda: 13 }).cuda_max_good, { gte: 13 })
   const created = vast.record.created[0]
   assert.equal(created?.offer, 7)
   assert.equal(created?.body.image, 'pytorch/pytorch')
   assert.equal(created?.body.runtype, 'ssh_direc ssh_proxy')
   assert.equal(parseLeaseLabel(created?.body.label)?.runId, 'run-1')
   assert.match(created?.body.onstart ?? '', /af-watchdog\.sh/)
+  // The first end time of the file is on the clock of the machine.
+  assert.match(created?.body.onstart ?? '', /"\$\(\( \$\(date \+%s\) \+ 1800 \)\)" > \/root\/af-end/)
   assert.deepEqual(vast.record.keys, ['ssh-ed25519 AAAAtest agent-factory lease'])
   // The direct SSH port answers, so the pool does not try the proxy.
   assert.deepEqual(targets, ['203.0.113.9:40100'])
@@ -224,7 +230,8 @@ test('leases: before the first lease, the pool destroys the leases of this run a
 
 test('leases: the end time moves while a job runs, and a failed poll counts as running until three in a row end the lease', async (t) => {
   const vast = fakeVast()
-  const state: LeaseState = { running: true }
+  // The clock of this machine is 11 minutes ahead, as on a vast.ai host of the live test.
+  const state: LeaseState = { running: true, skewMs: 11 * 60_000 }
   const { pool, clock, lines } = leases(t, vast, state)
   const boxes = pool('gpu', gpu)
   await started(boxes, 'p/lane_0', unit('sleep 1'))
@@ -232,7 +239,9 @@ test('leases: the end time moves while a job runs, and a failed poll counts as r
   clock.now += 11 * 60_000
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
   assert.equal(vast.record.labels.length, moves + 1)
-  assert.equal(parseLeaseLabel(vast.record.labels.at(-1)?.[1])?.endMs, Math.ceil((clock.now + leaseEndMs) / 1000) * 1000)
+  const endMs = parseLeaseLabel(vast.record.labels.at(-1)?.[1])?.endMs ?? 0
+  assert.ok(Math.abs(endMs - (clock.now + leaseEndMs + 11 * 60_000)) <= 1000, String(endMs - clock.now))
+  assert.ok(lines.some((line) => /the clock of the machine is 660 s off/.test(line)), lines.join('\n'))
   state.fail = true
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
@@ -335,7 +344,7 @@ test('leases: a job on a lease with a user runs as that user, in the directory t
 /** Runs the loop of the watchdog with a fake curl that answers with `label`, until `done` exists or it has run `looks` times. */
 async function watchdog(t: TempOwner, label: string, looks: number): Promise<{ deleted: boolean; gets: number }> {
   const dir = tempDir(t, 'factory-watchdog-')
-  const loop = /<<'WATCHDOG'\n([\s\S]*?)\nWATCHDOG/.exec(watchdogScript(0))?.[1]
+  const loop = /<<'WATCHDOG'\n([\s\S]*?)\nWATCHDOG/.exec(watchdogScript(leaseEndMs / 1000))?.[1]
   assert.ok(loop)
   const curl = join(dir, 'curl')
   writeFileSync(
