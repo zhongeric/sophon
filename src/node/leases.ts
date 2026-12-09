@@ -222,6 +222,11 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
   const leases: Lease[] = []
   /** The offers that a rent of this pool asks for now, so that two rents do not ask for the same offer. */
   const claimed = new Set<number>()
+  /**
+   * The slots that wait for a lease. A start rents only while fewer leases start than slots wait, because the fan-out
+   * starts a waiting slot again at each poll, and each of those starts is the same need.
+   */
+  const waiting = new Set<string>()
   const slots = new Map<string, Lease>()
   const states = new Map<string, SlotState | null>()
   let rented = 0
@@ -443,7 +448,9 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       const bound = slots.get(slot)
       const lease = bound?.state === 'ready' && (bound.job === undefined || bound.job === slot) ? bound : leases.find((item) => item.state === 'ready' && item.job === undefined)
       if (lease === undefined) {
-        if (leases.length < machine.count && now() >= retryAt) {
+        waiting.add(slot)
+        const renting = leases.filter((item) => item.state === 'renting').length
+        if (renting < waiting.size && leases.length < machine.count && now() >= retryAt) {
           rented += 1
           const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, endsAt: 0, generation }
           leases.push(fresh)
@@ -451,6 +458,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         }
         return { full: true }
       }
+      waiting.delete(slot)
       slots.set(slot, lease)
       bind(lease, slot)
       try {
@@ -508,6 +516,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
     },
     /** A lease that cannot stop its job ends, so that no second job shares its GPUs (MD6). */
     async kill(slot) {
+      waiting.delete(slot)
       const lease = slots.get(slot)
       if (lease?.state !== 'ready') return
       try {
@@ -534,6 +543,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       generation += 1
       broken = undefined
       retryAt = 0
+      waiting.clear()
       for (const lease of [...leases]) if (lease.state === 'ready') await end(lease, 'after the jobs of its fan-out')
     },
   }

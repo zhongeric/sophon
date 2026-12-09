@@ -189,6 +189,20 @@ test('leases: a pool rents the cheapest offer under its price, with the watchdog
   assert.deepEqual(await boxes.start('run-1-sweep/lane_0', unit('true')), { full: true })
 })
 
+test('leases: a slot that waits rents one lease, however often it starts, and two slots rent two', async (t) => {
+  const vast = fakeVast({ boot: 'never' })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', { ...gpu, count: 8 })
+  for (let start = 0; start < 5; start++) assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 1)
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 2)
+  await boxes.release?.()
+})
+
 test('leases: an offer that vast.ai refuses at the create goes to the next offer', async (t) => {
   const vast = fakeVast({ refuse: [7] })
   const { pool, lines } = leases(t, vast)

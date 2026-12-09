@@ -91,7 +91,8 @@ have, fails the round before a fetch.
 `src/node/leases.ts` and `src/node/vast.ts`.
 
 - **Rent.** A start with no free lease, and fewer than `count` leases, rents one in the background, and the fan-out
-  waits (a `full` start). The pool searches the offers of `type` and `gpus` under `max_usd_per_hour`, verified,
+  waits (a `full` start). The pool rents one lease for each slot that waits, so a slot that starts again at each poll
+  does not rent more (the first version of the pool rented up to `count` for one slot). The pool searches the offers of `type` and `gpus` under `max_usd_per_hour`, verified,
   with a reliability of 0.98 or more, and takes the lowest price (for a CPU machine, the lowest price for each core).
   An offer that vast.ai refuses at the create, because someone rented it after the search, goes to the next offer, 8
   offers at most. Two rents of one pool never ask for the same offer. An instance that does not answer over SSH in 20
