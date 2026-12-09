@@ -48,15 +48,40 @@ test('vast.ai: offers, create, show, label, attach and destroy use the paths and
   assert.equal(calls[5]?.method, 'DELETE')
 })
 
+const busy = (status: number) => new Response('{"error": "busy"}', { status })
+
 test('vast.ai: list reads each page of API v1, and an error names the status but not the key', async () => {
   const { fetch, calls } = fakeFetch({
     'GET /api/v1/instances/': [{ instances: [{ id: 1 }, { id: 2 }], next_token: 't2' }, { instances: [{ id: 3 }], next_token: null }],
     'PUT /api/v0/asks/9/': [{ success: false, error: 'no_such_ask' }],
-    'POST /api/v0/bundles/': [new Response('{"error": "rate limit"}', { status: 429 })],
+    'POST /api/v0/bundles/': [busy(429), busy(429), busy(429), busy(429)],
   })
-  const api = vastApi('secret-key', { fetch })
+  const api = vastApi('secret-key', { fetch, wait: async () => {} })
   assert.deepEqual((await api.list()).map((instance) => instance.id), [1, 2, 3])
   assert.equal(new URL(calls[1]?.url ?? '').searchParams.get('after_token'), 't2')
   await assert.rejects(api.create(9, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), /did not rent the offer 9: .*no_such_ask/)
   await assert.rejects(api.offers({}), (error: unknown) => error instanceof Error && /HTTP 429/.test(error.message) && !error.message.includes('secret-key'))
+  assert.equal(calls.filter((call) => call.url.endsWith('/bundles/')).length, 4)
+})
+
+test('vast.ai: a busy answer or a lost connection goes again with a pause, but a create goes again only after a 429', async () => {
+  const waits: number[] = []
+  let lost = 1
+  const { fetch, calls } = fakeFetch({
+    'GET /api/v0/instances/5/': [busy(503), busy(429), { instances: { id: 5, actual_status: 'running' } }],
+    'PUT /api/v0/asks/7/': [busy(429), { success: true, new_contract: 6 }],
+    'PUT /api/v0/asks/8/': [busy(504), { success: true, new_contract: 7 }],
+    'DELETE /api/v0/instances/5/': [{ success: true }],
+  })
+  const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'DELETE' && lost-- > 0) throw new TypeError('fetch failed')
+    return fetch(input, init)
+  }) as typeof globalThis.fetch
+  const api = vastApi('key-1', { fetch: flaky, wait: async (ms) => void waits.push(ms) })
+  assert.equal((await api.show(5))?.actual_status, 'running')
+  assert.equal(await api.create(7, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), 6)
+  await assert.rejects(api.create(8, { image: 'i', disk: 1, label: 'l', onstart: 'o', runtype: 'r', env: {} }), /PUT \/api\/v0\/asks\/8\/ answered HTTP 504/)
+  await api.destroy(5)
+  assert.deepEqual(waits, [2_000, 4_000, 2_000, 2_000])
+  assert.equal(calls.filter((call) => call.url.includes('/asks/8/')).length, 1)
 })

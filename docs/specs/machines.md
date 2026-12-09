@@ -80,20 +80,27 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
   and do not wait. A release lets the pool try again.
 - **Reach.** The host makes an SSH key for the run (`runs/<id>/lease-ssh/`) and attaches it to the instance. It
   tries the direct port first, then the vast.ai proxy, as `deploy/cluster.sh` of ECDSA.fail. The first connection
-  keeps the host key, and a later connection refuses another key.
+  keeps the host key under the alias of the instance, and a later connection refuses another key. The ssh config of
+  the user does not apply, so no agent or port of the host goes to the lease.
+- **API.** A call goes again after a 429, 502, 503 or 504 answer or a lost connection, 3 times at most, as the vastai
+  SDK does. A create goes again only after a 429, because vast.ai can rent before a lost answer.
 - **Jobs.** A job uses the job protocol of the scan boxes over SSH: the inputs as a tar archive, a job in a process
   group of its own, polls, and the outputs in base64. It runs in `/work` as the user `job`, who owns its directory and
-  gets only the job environment and the PATH of the image (MG4).
+  gets only the job environment and the PATH of the image (MG4). Before each job and at each kill, the host stops each
+  process of `job`, so nothing of an earlier job shares the GPUs (MD6).
 - **End time (CD6).** The label is `af-lease <run> <machine> end=<epoch s>`. The onstart script starts a watchdog
   that reads the end time each minute, the larger of the label and `/root/af-end`. After the end time, it destroys
-  the instance with the instance key of the container. While a lease boots or runs a job, the host moves the end time
-  to 30 minutes after now, each 10 minutes.
-- **Release.** After the units of a fan-out, the host destroys each lease that runs no job. A lease that the pool
-  releases while it boots ends when it is ready.
+  the instance with the instance key of the container. From the create to the end of a lease, the host moves both end
+  times to 30 minutes after now, each 10 minutes, each one apart, so one failure does not stop the other.
+- **Ready.** A lease is ready only when the watchdog has read the label (`/root/af-watchdog.ok`), so a lease
+  without a working watchdog goes back. The image needs bash, setsid, setpriv and curl, or apt-get to install curl.
+- **Release.** After the units of a fan-out, no job runs, so the host destroys each lease. A lease that the pool
+  releases while it boots ends at its next step.
 - **Clean up.** Before the first lease, the host destroys each lease of this run from an earlier process, whose jobs
   are lost, and each lease of any run past its end time.
-- **Errors.** After 3 failed calls in a row to a lease, the host ends it, and its jobs are missing. The fan-out starts
-  them again (section 7 of the research spec).
+- **Errors.** A failed poll counts as a running job, so a short SSH failure does not stop a long GPU job. After 3
+  failed calls in a row, the host ends the lease, and its job is missing: the fan-out starts it again (section 7 of
+  the research spec). A failed start keeps its lease until the kill of the fan-out. A failed kill ends the lease.
 - **Meter.** A unit on a lease meters as `vast:<gpus>x<type>`, at its MACHINE_PRICES price, else at
   `max_usd_per_hour` (MG2).
 

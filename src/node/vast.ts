@@ -1,7 +1,7 @@
-/**
- * The vast.ai REST API that leases use (section 4 of docs/specs/machines.md): search offers, create, label and destroy
- * an instance, and attach the SSH key of the run. The calls are those of the vastai CLI 1.14.
- */
+import { errorMessage } from '../core/errors.ts'
+
+// The vast.ai REST API that leases use (section 4 of docs/specs/machines.md): search offers, create, label and destroy
+// an instance, and attach the SSH key of the run. The calls are those of the vastai CLI 1.14.
 
 export const vastHost = 'https://console.vast.ai'
 
@@ -45,16 +45,45 @@ export type VastApi = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** The statuses that vast.ai gives for a call that it did not do, so that the call can go again, as the vastai SDK does. */
+const busy = new Set([429, 502, 503, 504])
+const retries = 3
+const requestTimeoutMs = 60_000
+
+/**
+ * Which failures a call tries again after: `all` for a call that does the same when it runs two times, `refused` for
+ * a create. vast.ai can do a create before a lost answer or a gateway error, so only a 429 refusal goes again.
+ */
+type Retry = 'all' | 'refused'
+
 /** The vast.ai API with the API key `key`. Each error gives the method, the path and the HTTP status, never the key. */
-export function vastApi(key: string, options: { fetch?: typeof fetch; host?: string } = {}): VastApi {
+export function vastApi(key: string, options: { fetch?: typeof fetch; host?: string; wait?: (ms: number) => Promise<void> } = {}): VastApi {
   const send = options.fetch ?? fetch
   const host = options.host ?? vastHost
-  const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> => {
-    const response = await send(`${host}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    })
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const call = async (method: string, path: string, body?: unknown, retry: Retry = 'all'): Promise<{ status: number; json: unknown }> => {
+    const where = `vast.ai ${method} ${path.split('?')[0]}`
+    let response: Response
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await send(`${host}${path}`, {
+          method,
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+          signal: AbortSignal.timeout(requestTimeoutMs),
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        })
+      } catch (error) {
+        if (retry === 'all' && attempt < retries) {
+          await wait(2_000 * 2 ** attempt)
+          continue
+        }
+        throw new Error(`${where} failed: ${errorMessage(error)}`)
+      }
+      const again = retry === 'all' ? busy.has(response.status) : response.status === 429
+      if (!again || attempt >= retries) break
+      await response.text()
+      await wait(2_000 * 2 ** attempt)
+    }
     const text = await response.text()
     let json: unknown = null
     try {
@@ -62,7 +91,7 @@ export function vastApi(key: string, options: { fetch?: typeof fetch; host?: str
     } catch {
       json = null
     }
-    if (!response.ok && response.status !== 404) throw new Error(`vast.ai ${method} ${path.split('?')[0]} answered HTTP ${response.status}: ${text.slice(0, 300)}`)
+    if (!response.ok && response.status !== 404) throw new Error(`${where} answered HTTP ${response.status}: ${text.slice(0, 300)}`)
     return { status: response.status, json }
   }
   const instance = (value: unknown): VastInstance | null => (isRecord(value) && typeof value.id === 'number' ? (value as VastInstance) : null)
@@ -73,7 +102,7 @@ export function vastApi(key: string, options: { fetch?: typeof fetch; host?: str
       return json.offers.filter((offer): offer is VastOffer => isRecord(offer) && typeof offer.id === 'number' && typeof offer.dph_total === 'number')
     },
     async create(offer, body) {
-      const { json } = await call('PUT', `/api/v0/asks/${offer}/`, { client_id: 'me', cancel_unavail: true, ...body })
+      const { json } = await call('PUT', `/api/v0/asks/${offer}/`, { client_id: 'me', cancel_unavail: true, ...body }, 'refused')
       if (!isRecord(json) || json.success !== true || typeof json.new_contract !== 'number')
         throw new Error(`vast.ai did not rent the offer ${offer}: ${JSON.stringify(json).slice(0, 300)}`)
       return json.new_contract

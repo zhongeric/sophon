@@ -64,12 +64,16 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
   return { api, instances, record }
 }
 
+/** What the test changes on the machines of its leases. */
+type LeaseState = { fail?: boolean; running?: boolean; unprepared?: boolean }
+
 /**
  * The machine of a lease in a local directory: the commands of the box run here. The preparation needs root, so this
- * machine answers it with the PATH of this process. A job runs to its end at its start, without setsid, so that the
- * test also runs on macOS. `fail` makes each job call throw, as a lost machine does.
+ * machine answers it with the PATH of this process, or with the failure of a watchdog that does not run (`unprepared`).
+ * A job runs to its end at its start, without setsid, so that the test also runs on macOS. `fail` makes each job call
+ * throw, as a lost machine does.
  */
-function localLease(root: string, state: { fail?: boolean; running?: boolean } = {}): Box {
+function localLease(root: string, state: LeaseState = {}): Box {
   const box = containerBox(localContainer(root), { inactivityMs: 60_000, onStart: () => {} })
   const jobs = new Map<string, BoxResult>()
   const check = () => {
@@ -78,7 +82,8 @@ function localLease(root: string, state: { fail?: boolean; running?: boolean } =
   return {
     ...box,
     async exec(argv, options) {
-      if (argv[0] === 'bash' && argv[2]?.includes('useradd')) return { exit_code: 0, output: `PATH=${process.env.PATH}\n` }
+      if (argv[0] === 'bash' && argv[2]?.includes('useradd'))
+        return state.unprepared ? { exit_code: 1, output: 'the watchdog did not read the label in 3 minutes' } : { exit_code: 0, output: `PATH=${process.env.PATH}\n` }
       return box.exec(argv, options)
     },
     async startJob(id, argv, { cwd, env }) {
@@ -100,7 +105,7 @@ function localLease(root: string, state: { fail?: boolean; running?: boolean } =
 }
 
 /** The leases of run-1 over a fake account and local machines, with a clock that each wait moves. */
-function leases(t: TempOwner, vast: ReturnType<typeof fakeVast>, state: { fail?: boolean; running?: boolean } = {}) {
+function leases(t: TempOwner, vast: ReturnType<typeof fakeVast>, state: LeaseState = {}) {
   const dir = tempDir(t, 'factory-leases-')
   const clock = { now: 1_800_000_000_000 }
   const lines: string[] = []
@@ -217,10 +222,10 @@ test('leases: before the first lease, the pool destroys the leases of this run a
   assert.ok([3, 4].every((id) => vast.instances.has(id)))
 })
 
-test('leases: the end time moves while a job runs, and a lease ends after three failed calls, with its job missing', async (t) => {
+test('leases: the end time moves while a job runs, and a failed poll counts as running until three in a row end the lease', async (t) => {
   const vast = fakeVast()
-  const state: { fail?: boolean; running?: boolean } = { running: true }
-  const { pool, clock } = leases(t, vast, state)
+  const state: LeaseState = { running: true }
+  const { pool, clock, lines } = leases(t, vast, state)
   const boxes = pool('gpu', gpu)
   await started(boxes, 'p/lane_0', unit('sleep 1'))
   const moves = vast.record.labels.length
@@ -229,9 +234,68 @@ test('leases: the end time moves while a job runs, and a lease ends after three 
   assert.equal(vast.record.labels.length, moves + 1)
   assert.equal(parseLeaseLabel(vast.record.labels.at(-1)?.[1])?.endMs, Math.ceil((clock.now + leaseEndMs) / 1000) * 1000)
   state.fail = true
-  for (let call = 0; call < 3; call++) await assert.rejects(boxes.poll('p/lane_0'), /Connection refused/)
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+  assert.deepEqual(vast.record.destroyed, [])
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
   assert.deepEqual(vast.record.destroyed, [100])
+  assert.ok(lines.some((line) => /poll 2 of p\/lane_0 failed, so the job counts as running: .*Connection refused/.test(line)), lines.join('\n'))
+})
+
+test('leases: a lease that cannot kill its job ends, and the next start rents a new lease, so the fan-out does not wait for ever', async (t) => {
+  const vast = fakeVast()
+  const state: LeaseState = { running: true }
+  const { pool } = leases(t, vast, state)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('sleep 1'))
+  state.fail = true
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+  await boxes.kill('p/lane_0')
+  assert.deepEqual(vast.record.destroyed, [100])
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
+  state.fail = false
+  await started(boxes, 'p/p_2', unit('true'))
+  assert.deepEqual(vast.record.created.length, 2)
+})
+
+test('leases: a start that fails keeps its lease until the kill, so no second job shares its GPUs', async (t) => {
+  const vast = fakeVast()
+  const state: LeaseState = {}
+  const { pool } = leases(t, vast, state)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('true'))
+  assert.equal((await boxes.poll('p/lane_0')).state, 'done')
+  state.fail = true
+  await assert.rejects(boxes.start('p/lane_0', unit('true')), /Connection refused/)
+  state.fail = false
+  // The pool has one lease of count 1, and the failed start still holds it.
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  await boxes.kill('p/lane_0')
+  assert.ok('job' in (await boxes.start('p/lane_1', unit('true'))))
+  assert.equal(vast.record.created.length, 1)
+})
+
+test('leases: a machine whose watchdog does not run goes back, and a lease that the pool releases while it boots ends', async (t) => {
+  const unprepared = fakeVast()
+  const { pool } = leases(t, unprepared, { unprepared: true })
+  const boxes = pool('gpu', gpu)
+  let error: unknown
+  for (let tries = 0; tries < 2_000 && error === undefined; tries++) {
+    await boxes.start('p/lane_0', unit('true')).then(
+      () => new Promise((resolve) => setImmediate(resolve)),
+      (caught: unknown) => void (error = caught),
+    )
+  }
+  assert.match(String(error), /the preparation of the machine failed: the watchdog did not read the label/)
+  assert.deepEqual(unprepared.record.destroyed, [100])
+  const booting = fakeVast({ boot: 'never' })
+  const second = leases(t, booting).pool('gpu', gpu)
+  assert.deepEqual(await second.start('p/lane_0', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && booting.record.created.length === 0; tries++) await new Promise((resolve) => setImmediate(resolve))
+  await second.release?.()
+  for (let tries = 0; tries < 100 && booting.record.destroyed.length === 0; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(booting.record.destroyed, [100])
+  assert.equal(booting.record.created.length, 1)
 })
 
 test('leases: a job on a lease with a user runs as that user, in the directory that the user owns', async () => {

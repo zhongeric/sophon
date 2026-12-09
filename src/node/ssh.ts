@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { commandResult, execJobs, type Box } from '../core/box.ts'
 import { quote } from '../core/checks.ts'
 
-/** The address of a machine over SSH. */
-export type SshTarget = { host: string; port: number; user: string }
+/** The address of a machine over SSH. `alias` names its host key, in place of the host and the port. */
+export type SshTarget = { host: string; port: number; user: string; alias?: string }
 
 /** The SSH identity of a run: its private key, and the file of the host keys that its machines gave. */
 export type SshIdentity = { key: string; knownHosts: string }
@@ -17,11 +17,15 @@ const graceMs = 30_000
 
 /**
  * Runs commands with the ssh client of this machine. The first connection keeps the host key of the machine in the
- * file of the run, and a later connection refuses another key. BatchMode refuses a password prompt.
+ * file of the run, and a later connection refuses another key. BatchMode refuses a password prompt. The ssh config of
+ * the user does not apply, so that no agent or port of this machine goes to the machine.
  */
 export function sshRun(target: SshTarget, identity: SshIdentity): SshRun {
   const options = [
+    ...(target.alias ? [['HostKeyAlias', target.alias]] : []),
     ['IdentitiesOnly', 'yes'],
+    ['ForwardAgent', 'no'],
+    ['ClearAllForwardings', 'yes'],
     ['BatchMode', 'yes'],
     ['StrictHostKeyChecking', 'accept-new'],
     ['UserKnownHostsFile', identity.knownHosts],
@@ -32,7 +36,7 @@ export function sshRun(target: SshTarget, identity: SshIdentity): SshRun {
   ].flatMap(([name, value]) => ['-o', `${name}=${value}`])
   return (remote, { stdin, timeoutMs }) =>
     new Promise((resolve) => {
-      const child = spawn('ssh', ['-i', identity.key, ...options, '-p', String(target.port), `${target.user}@${target.host}`, remote], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const child = spawn('ssh', ['-F', '/dev/null', '-i', identity.key, ...options, '-p', String(target.port), `${target.user}@${target.host}`, remote], { stdio: ['pipe', 'pipe', 'pipe'] })
       let output = ''
       const collect = (chunk: Buffer) => {
         output = (output + chunk.toString()).slice(-outputTailChars)
