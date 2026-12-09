@@ -243,7 +243,8 @@ The last line of a command output that is not empty is a JSON object:
   - The TLS pass time on a scan box (the droplet example) is not measured yet.
 - **Placement** ([machines spec](machines.md)): `research.placement` puts the stage 6 or the stage 7 units on the
   leases of a kind of machine in `research.machines`, for example vast.ai GPUs from a Node host. The fetches stay on
-  the scan boxes.
+  the scan boxes. A search on GPUs (section 6 there) calibrates on the machine of its sweep, and reproduces a sample of
+  its units on a new lease.
 
 ## 8. Trust boundary
 

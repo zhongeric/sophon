@@ -1,6 +1,6 @@
 # Spec: machines
 
-Status: M1 and M2 are built on Node (section 8).
+Status: M1 and M2 are built on Node. Section 6 (GPU jobs) is a design (section 9).
 
 Where the jobs of a run take place, for all workflows. A config names a kind of machine for each group of jobs, and the
 platform gives a pool of that kind. Thus the place of a job changes in the config, and the workflow does not change:
@@ -123,7 +123,79 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 - `src/core/machines.ts`: the config, the placement, and `researchPools`.
 - `src/node/ssh.ts`, `src/node/vast.ts` and `src/node/leases.ts`: the SSH machine, the vast.ai API and the pool.
 
-## 6. Decisions
+## 6. GPU jobs (design)
+
+The design of a search on GPUs: the lowest cost for each target, with the rails of a search on CPUs. M5 to M8 build it
+(section 9). The search code stays in the notebook (MD10). For droplet, it is TLS with its `events-gpu` backend
+(`docs/gpu-search.md` of droplet).
+
+### 6.1 The machine in the plan
+
+- `plan` and the sweep `plan` get `AGENT_FACTORY_MACHINE`, the JSON of the machine of their units, for example
+  `{"pool": "lease", "provider": "vast", "type": "RTX_4090", "gpus": 1, "slots": 1}`, or `{"pool": "platform",
+  "type": "standard-4"}`. Thus the plan sizes its units for the machine: a GPU unit holds a batch of targets, and its
+  `expected_seconds` are seconds on that machine.
+- A unit gets the same variable, and `CUDA_VISIBLE_DEVICES` with the GPUs of its slot.
+
+### 6.2 Slots
+
+- `slots` (a new field of a machine, default 1) is the count of jobs that one lease runs at one time (MD7). Slot k
+  runs as the user `job-<k>`, with `gpus / slots` GPUs in `CUDA_VISIBLE_DEVICES`. The kill of a slot stops only the
+  processes of its user. Thus an 8-GPU box runs 8 units of one GPU each.
+- A unit on a slot meters at the lease price divided by `slots`.
+
+### 6.3 Data one time for each lease
+
+- A lease keeps each input file once, in `/work/blobs/<sha256>`, owned by root and read-only. The host knows the
+  hashes that each lease has, sends only the other files, and the lease links each file into the job directory. A job
+  user cannot change a blob, because it is read-only and root owns it.
+- The commit files are the same for each unit of a fan-out, so they go one time to each lease. A GPU unit of 64
+  targets with 1 to 11 MB of data each needs this.
+
+### 6.4 The image and the offers
+
+- A research placement needs an image pinned by digest (`<name>@sha256:<hex>`), because the reproduction needs the
+  same image.
+- Two new offer filters: `cuda`, the lowest CUDA version that the driver of the offer supports (`cuda_max_good` of
+  vast.ai), and `gpu_ram_gb`, the least memory of one GPU.
+
+### 6.5 One machine for the calibration and the sweep
+
+- A GPU statistic is equal to the CPU statistic only up to rounding, and sometimes it is another statistic (the
+  `events` backend of TLS). So a threshold holds only on the kind of machine that calibrated it (MD8).
+- The rail: when `research.placement.sweep` names a lease, `research.placement.unit` names a machine with the same
+  provider, `type` and image. Else the config fails.
+- The frozen prereg record gets the machine: provider, `type` and image digest. A later run on another kind of
+  machine needs a new prereg version, with its reason.
+
+### 6.6 The reproduction on the machine
+
+- Stage 11 runs `reproduce` on the run box, which has no GPU. For a config with placed units, the host also runs a
+  sample of the units again on a new lease of the same kind: 3 units, or 1% of them, the larger count. It compares the
+  SHA-256 of their outputs with the recorded results. A difference fails the reproduction (MD9).
+
+### 6.7 Cost
+
+- The notice of a plan gives the expected USD: the sum of `expected_seconds`, at the price of the machine divided by
+  `slots`.
+- With placed units, the research budget counts the lease meter, as CD5 of the campaign spec does. As D23, it gives
+  notices and stops nothing.
+- `max_usd` (a new field of a machine) is the most lease spend of its kind in one run. At `max_usd`, the pool rents
+  no new lease, and the jobs that run go to their end, as CD10. A unit that cannot start fails with the reason.
+
+### 6.8 Campaign tiers
+
+- A tier with `machine` runs its jobs on the lease pool of that kind (M3, M8).
+- The repeats of a tier run on different leases (criterion 5.1.3 of the campaign spec): a start can name the leases
+  to avoid.
+- A GPU tier and a CPU tier of one command are two tiers, each with its own noise model.
+
+### 6.9 Measurements
+
+- For each pool, the report gives the units, the seconds, the USD and the USD for each target of the done units. Thus
+  one plan on the platform pool and on a lease kind gives the cost of each, for the placement of the next run.
+
+## 7. Decisions
 
 | # | Conflict | Decision |
 | --- | --- | --- |
@@ -132,9 +204,13 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 | MD3 | The path to a lease: SSH from the host, or an agent on the lease that pulls jobs | SSH, as `deploy/cluster.sh` of ECDSA.fail: no public endpoint and no TLS certificate on the host. A Worker has no SSH client (MG1). |
 | MD4 | Leases end by the host, or by themselves | By themselves (CD6), with the label watchdog of CD11 and a file that the host also moves. |
 | MD5 | Sweep fetches on a lease | No: the host egress and the holdout lock are on the platform pool (RG1). |
-| MD6 | One job on a lease at a time, or many | One, as on a scan box. `gpus` gives one job more GPUs. |
+| MD6 | One job on a lease at a time, or many | One, as on a scan box. `gpus` gives one job more GPUs. MD7 replaces it from M5. |
+| MD7 | One job for each lease, or slots | Slots, each with its own user and GPUs (section 6.2): most search code uses one GPU, and an 8-GPU box costs about 8 single GPUs. |
+| MD8 | The calibration on any machine, or on the machine of the sweep | On the machine of the sweep (section 6.5): a threshold holds only for the statistic that calibrated it. |
+| MD9 | The reproduction of GPU units on the run box, or on a lease | On a new lease of the same kind, for a sample of the units (section 6.6). |
+| MD10 | GPU kernels in agent-factory, or in the notebook | In the notebook (RD6). agent-factory gives the machines, the slots, the data and the rails. |
 
-## 7. Gaps
+## 8. Gaps
 
 | # | Gap | Default |
 | --- | --- | --- |
@@ -143,8 +219,10 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 | MG3 | A restart of the host | The jobs of its leases are lost: the fan-out starts them again on new leases, and the new host destroys the old ones. |
 | MG4 | The network and the instance key of a lease | A lease has the network of its provider. A scan box never gets a holdout target (RG1). Jobs run as `job`, who cannot read the instance key in the environment of PID 1 (CG14). |
 | MG5 | Disk on a lease | Each slot keeps its directory until its next unit. A long sweep on few leases can fill `disk_gb`. |
+| MG6 | Different bits from GPUs of one `type`, for example of another driver | The same `type` and image digest. The manifest gives the driver. A mismatch in the sample reproduction fails the run, and the report names the GPUs. |
+| MG7 | Cloudflare GPUs | Cloudflare Containers have no GPU, so GPU jobs need a lease, and a Node host until MG1. |
 
-## 8. Build plan
+## 9. Build plan
 
 - **M1** (built): the shared `machines` config, `research.placement` and `researchPools`. Exit: a placement on a
   provider that the platform does not have stops the run at the start, and the platform pool runs as before.
@@ -152,3 +230,11 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
   local machine. Open: one sweep of the droplet example on one RTX 4090 lease, after the user approves its cost.
 - **M3**: campaign tier jobs on the pools, with C2.2 of the campaign spec.
 - **M4**: an agent on the lease for Cloudflare hosts (MG1).
+- **M5**: `AGENT_FACTORY_MACHINE`, slots with their users and GPUs, the `cuda` and `gpu_ram_gb` filters, and images
+  pinned by digest. Exit: an 8-GPU lease runs 8 units, and the kill of one stops no other.
+- **M6**: the blobs of a lease. Exit: a fan-out of 100 units sends the commit files one time to each lease.
+- **M7**: the rails of sections 6.5 to 6.7: one machine for the calibration and the sweep, the machine in the frozen
+  prereg, the sample reproduction on a lease, the lease cost in the research budget, and `max_usd`. Exit: a config that
+  places the sweep on another machine than the calibration fails, and a sample reproduction on a new lease passes.
+- **M8**: campaign GPU tiers, with repeats on different leases (with M3). Exit: the droplet GPU sweep of G4 and one
+  campaign tier on GPU leases.

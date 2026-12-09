@@ -259,7 +259,8 @@ A stop ends only new steps. Running steps, their ladder and delivery finish (CD1
 ## 9. Leases and cost
 
 - Leases are the lease pools of the [machines spec](machines.md), which research runs also use: a tier job on a
-  machine of `machines` runs on the pool of that kind, and the other jobs run on the job pool.
+  machine of `machines` runs on the pool of that kind, and the other jobs run on the job pool. A GPU tier is a tier of
+  its own, with its repeats on different leases (section 6.8 there).
 - **A lease ends by itself (CD6).** While a lease job runs, the host moves the end time later each 10 minutes.
 - A lease ends after its last job. Past `expected_hours`, it gets one notice.
 - **vast.ai** (CD11) has no end time, so:
