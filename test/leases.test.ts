@@ -1,0 +1,284 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { containerBox } from '../src/cloudflare/box.ts'
+import type { Box, BoxResult } from '../src/core/box.ts'
+import type { ScanBoxes } from '../src/core/fanout.ts'
+import type { MachineSpec } from '../src/core/machines.ts'
+import { leaseEndMs, parseLeaseLabel, vastLeases, watchdogScript } from '../src/node/leases.ts'
+import { sshBox } from '../src/node/ssh.ts'
+import type { VastApi, VastCreate, VastInstance, VastOffer } from '../src/node/vast.ts'
+import { localContainer } from './support/container.ts'
+import { tempDir, type TempOwner } from './support/temp.ts'
+
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const gpu: MachineSpec = { provider: 'vast', type: 'RTX_4090', gpus: 1, count: 1, image: 'pytorch/pytorch', disk_gb: 40, max_usd_per_hour: 0.6 }
+const offer = (id: number, usd: number): VastOffer => ({ id, dph_total: usd, gpu_name: 'RTX 4090', num_gpus: 1 })
+
+/**
+ * A vast.ai account in memory. An instance runs after `boot` looks at it ('never': it never runs). `offers` gives the
+ * answer of each search, and the last one again.
+ */
+function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[] } = {}) {
+  const instances = new Map<number, VastInstance & { looks: number }>((options.instances ?? []).map((item) => [item.id, { ...item, looks: 0 }]))
+  const searches = [...(options.offers ?? [[offer(7, 0.31), offer(8, 0.45)]])]
+  const record = { queries: [] as Record<string, unknown>[], created: [] as { offer: number; body: VastCreate }[], labels: [] as [number, string][], destroyed: [] as number[], keys: [] as string[] }
+  let next = 100
+  const api: VastApi = {
+    async offers(query) {
+      record.queries.push(query)
+      return (searches.length > 1 ? searches.shift() : searches[0]) ?? []
+    },
+    async create(offerId, body) {
+      const id = next++
+      instances.set(id, { id, label: body.label, actual_status: 'loading', looks: 0 })
+      record.created.push({ offer: offerId, body })
+      return id
+    },
+    async show(id) {
+      const instance = instances.get(id)
+      if (!instance) return null
+      instance.looks += 1
+      if (options.boot !== 'never' && instance.looks > (options.boot ?? 1))
+        Object.assign(instance, { actual_status: 'running', public_ipaddr: '203.0.113.9', ports: { '22/tcp': [{ HostPort: String(40_000 + id) }] }, ssh_host: 'ssh5.vast.ai', ssh_port: 20_000 + id })
+      return { ...instance }
+    },
+    async list() {
+      return [...instances.values()]
+    },
+    async label(id, label) {
+      record.labels.push([id, label])
+      const instance = instances.get(id)
+      if (instance) instance.label = label
+    },
+    async destroy(id) {
+      record.destroyed.push(id)
+      instances.delete(id)
+    },
+    async attachSsh(_id, key) {
+      record.keys.push(key)
+    },
+  }
+  return { api, instances, record }
+}
+
+/**
+ * The machine of a lease in a local directory: the commands of the box run here. The preparation needs root, so this
+ * machine answers it with the PATH of this process. A job runs to its end at its start, without setsid, so that the
+ * test also runs on macOS. `fail` makes each job call throw, as a lost machine does.
+ */
+function localLease(root: string, state: { fail?: boolean; running?: boolean } = {}): Box {
+  const box = containerBox(localContainer(root), { inactivityMs: 60_000, onStart: () => {} })
+  const jobs = new Map<string, BoxResult>()
+  const check = () => {
+    if (state.fail) throw new Error('ssh: connect to host 203.0.113.9 port 40100: Connection refused')
+  }
+  return {
+    ...box,
+    async exec(argv, options) {
+      if (argv[0] === 'bash' && argv[2]?.includes('useradd')) return { exit_code: 0, output: `PATH=${process.env.PATH}\n` }
+      return box.exec(argv, options)
+    },
+    async startJob(id, argv, { cwd, env }) {
+      check()
+      const result = spawnSync(argv[0] ?? '', argv.slice(1), { cwd: join(root, cwd), env, encoding: 'utf8' })
+      jobs.set(id, { exit_code: result.status, output: `${result.stdout}${result.stderr}` })
+    },
+    async pollJob(id) {
+      check()
+      if (state.running) return { state: 'running' }
+      const result = jobs.get(id)
+      return result ? { state: 'done', result } : { state: 'missing' }
+    },
+    async killJob(id) {
+      check()
+      jobs.delete(id)
+    },
+  }
+}
+
+/** The leases of run-1 over a fake account and local machines, with a clock that each wait moves. */
+function leases(t: TempOwner, vast: ReturnType<typeof fakeVast>, state: { fail?: boolean; running?: boolean } = {}) {
+  const dir = tempDir(t, 'factory-leases-')
+  const clock = { now: 1_800_000_000_000 }
+  const lines: string[] = []
+  const targets: string[] = []
+  const pool = vastLeases({
+    runId: 'run-1',
+    api: vast.api,
+    identity: async () => ({ key: join(dir, 'key'), knownHosts: join(dir, 'known_hosts'), publicKey: 'ssh-ed25519 AAAAtest agent-factory lease' }),
+    log: (line) => void lines.push(line),
+    box: (target) => {
+      targets.push(`${target.host}:${target.port}`)
+      return localLease(join(dir, `machine-${target.port}`), state)
+    },
+    now: () => clock.now,
+    wait: async (ms) => {
+      clock.now += ms
+      await new Promise((resolve) => setImmediate(resolve))
+    },
+  })
+  return { pool, clock, lines, targets }
+}
+
+const unit = (command: string) => ({ inputs: [{ path: 'in.txt', data: new TextEncoder().encode('input') }], command, timeoutMs: 60_000 })
+
+/** Starts the unit until the pool has a lease for it, and gives the job. */
+async function started(boxes: ScanBoxes, slot: string, job: ReturnType<typeof unit>): Promise<{ job: string }> {
+  for (let tries = 0; tries < 2_000; tries++) {
+    const result = await boxes.start(slot, job)
+    if ('job' in result) return result
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  throw new Error('the pool gave no lease')
+}
+
+test('leases: a pool rents the cheapest offer under its price, with the watchdog, the label and the key of the run, and runs a unit on it', async (t) => {
+  const vast = fakeVast()
+  const { pool, targets, lines } = leases(t, vast)
+  const boxes = pool('gpu', { ...gpu, setup: 'true' })
+  assert.equal(boxes.instance?.type, 'vast:1xRTX_4090')
+  assert.equal(boxes.egress, false)
+  // The first start rents in the background, and the fan-out waits.
+  assert.deepEqual(await boxes.start('run-1-sweep/lane_0', unit('true')), { full: true })
+  await started(boxes, 'run-1-sweep/lane_0', unit('cat in.txt > out.txt && echo \'{"outputs": {}}\''))
+  const polled = await boxes.poll('run-1-sweep/lane_0')
+  assert.equal(polled.state, 'done')
+  assert.equal(polled.state === 'done' && polled.result.exit_code, 0)
+  assert.equal(decode(await boxes.read('run-1-sweep/lane_0', 'out.txt')), 'input')
+  const query = vast.record.queries[0]
+  assert.deepEqual(query?.gpu_name, { eq: 'RTX 4090' })
+  assert.deepEqual(query?.dph_total, { lte: 0.6 })
+  assert.deepEqual(query?.order, [['dph_total', 'asc']])
+  const created = vast.record.created[0]
+  assert.equal(created?.offer, 7)
+  assert.equal(created?.body.image, 'pytorch/pytorch')
+  assert.equal(created?.body.runtype, 'ssh_direc ssh_proxy')
+  assert.equal(parseLeaseLabel(created?.body.label)?.runId, 'run-1')
+  assert.match(created?.body.onstart ?? '', /af-watchdog\.sh/)
+  assert.deepEqual(vast.record.keys, ['ssh-ed25519 AAAAtest agent-factory lease'])
+  // The direct SSH port answers, so the pool does not try the proxy.
+  assert.deepEqual(targets, ['203.0.113.9:40100'])
+  assert.ok(lines.some((line) => /rented the vast\.ai instance 100 of offer 7 at \$0\.310/.test(line)), lines.join('\n'))
+  // A release gives the lease back, and the next start rents again.
+  await boxes.release?.()
+  assert.deepEqual(vast.record.destroyed, [100])
+  assert.deepEqual(await boxes.start('run-1-sweep/lane_0', unit('true')), { full: true })
+})
+
+test('leases: a pool with no offer fails each start with the reason, and a release lets it rent again', async (t) => {
+  const vast = fakeVast({ offers: [[offer(9, 0.9)]] })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  let error: unknown
+  for (let tries = 0; tries < 2_000 && error === undefined; tries++) {
+    await boxes.start('p/lane_0', unit('true')).catch((caught: unknown) => void (error = caught))
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.match(String(error), /the lease gpu-1 failed: vast\.ai has no offer of 1 x RTX_4090 at most \$0\.6 for each hour/)
+  assert.deepEqual(vast.record.created, [])
+  await boxes.release?.()
+  assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+})
+
+test('leases: an instance that does not run in 20 minutes goes back, and the pool rents the next offer', async (t) => {
+  const vast = fakeVast({ boot: 'never' })
+  const { pool, clock, lines } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  const start = clock.now
+  assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  for (let tries = 0; tries < 5_000 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [7, 8])
+  assert.deepEqual(vast.record.destroyed, [100])
+  assert.ok(clock.now - start >= 20 * 60_000)
+  // While the instance boots, the host moves its end time.
+  assert.ok(vast.record.labels.some(([id]) => id === 100))
+  assert.ok(lines.some((line) => /rented the vast\.ai instance 101 of offer 8/.test(line)), lines.join('\n'))
+})
+
+test('leases: before the first lease, the pool destroys the leases of this run and each lease past its end time', async (t) => {
+  const now = 1_800_000_000_000
+  const label = (run: string, endMs: number) => `af-lease ${run} gpu end=${endMs / 1000}`
+  const vast = fakeVast({
+    instances: [
+      { id: 1, label: label('run-1', now + leaseEndMs) },
+      { id: 2, label: label('run-0', now - 1000) },
+      { id: 3, label: label('run-2', now + leaseEndMs) },
+      { id: 4, label: 'ecdsafail clean=abc' },
+    ],
+  })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('true'))
+  assert.deepEqual(vast.record.destroyed, [1, 2])
+  assert.ok([3, 4].every((id) => vast.instances.has(id)))
+})
+
+test('leases: the end time moves while a job runs, and a lease ends after three failed calls, with its job missing', async (t) => {
+  const vast = fakeVast()
+  const state: { fail?: boolean; running?: boolean } = { running: true }
+  const { pool, clock } = leases(t, vast, state)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('sleep 1'))
+  const moves = vast.record.labels.length
+  clock.now += 11 * 60_000
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'running' })
+  assert.equal(vast.record.labels.length, moves + 1)
+  assert.equal(parseLeaseLabel(vast.record.labels.at(-1)?.[1])?.endMs, Math.ceil((clock.now + leaseEndMs) / 1000) * 1000)
+  state.fail = true
+  for (let call = 0; call < 3; call++) await assert.rejects(boxes.poll('p/lane_0'), /Connection refused/)
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
+  assert.deepEqual(vast.record.destroyed, [100])
+})
+
+test('leases: a job on a lease with a user runs as that user, in the directory that the user owns', async () => {
+  const remotes: string[] = []
+  const box = sshBox(
+    async (remote) => {
+      remotes.push(remote)
+      return { code: 0, output: '' }
+    },
+    { root: '/work', user: 'job' },
+  )
+  await box.exec(['printf', "it's"], { cwd: 'scan/p/s', env: { HOME: '/home/job', PATH: '/usr/bin' }, timeoutMs: 5_000 })
+  assert.equal(remotes[0], "mkdir -p -- '/work' && cd -- '/work/scan/p/s' && exec env -i 'HOME=/home/job' 'PATH=/usr/bin' timeout -k 10 5 'printf' 'it'\\''s'")
+  await box.startJob('job-1', ['bash', '-c', 'nb unit'], { cwd: 'scan/p/s', env: { HOME: '/home/job' }, timeoutMs: 60_000 })
+  assert.match(remotes[1] ?? '', /cd -- '\/work\/scan\/p\/s' && exec env -i 'HOME=\/home\/job' timeout -k 10 60 'chown' '-R' 'job:job' '--' '\.'$/)
+  assert.match(remotes[2] ?? '', /'setpriv' '--reuid=job' '--regid=job' '--init-groups' '--' 'bash' '-c' 'nb unit'$/)
+})
+
+/** Runs the loop of the watchdog with a fake curl that answers with `label`, until `done` exists or it has run `looks` times. */
+async function watchdog(t: TempOwner, label: string, looks: number): Promise<{ deleted: boolean; gets: number }> {
+  const dir = tempDir(t, 'factory-watchdog-')
+  const loop = /<<'WATCHDOG'\n([\s\S]*?)\nWATCHDOG/.exec(watchdogScript(0))?.[1]
+  assert.ok(loop)
+  const curl = join(dir, 'curl')
+  writeFileSync(
+    curl,
+    [
+      '#!/bin/bash',
+      `case "$*" in *DELETE*) touch "${dir}/deleted"; exit 0 ;; esac`,
+      `echo get >> "${dir}/gets"`,
+      `[ "$(wc -l < "${dir}/gets")" -ge ${looks} ] && touch "${dir}/done"`,
+      `printf '%s' '{"instances": {"id": 5, "label": "${label}", "actual_status": "running"}}'`,
+    ].join('\n'),
+  )
+  chmodSync(curl, 0o755)
+  const child = spawn('bash', ['-c', loop], { env: { PATH: `${dir}:${process.env.PATH}`, CONTAINER_API_KEY: 'k', CONTAINER_ID: '5', AF_WATCHDOG_SECONDS: '0' }, stdio: 'ignore' })
+  t.after(() => child.kill('SIGKILL'))
+  for (let tries = 0; tries < 400 && !existsSync(join(dir, 'deleted')) && !existsSync(join(dir, 'done')); tries++) await new Promise((resolve) => setTimeout(resolve, 25))
+  child.kill('SIGKILL')
+  return { deleted: existsSync(join(dir, 'deleted')), gets: existsSync(join(dir, 'gets')) ? readFileSync(join(dir, 'gets'), 'utf8').trim().split('\n').length : 0 }
+}
+
+test('leases: the watchdog destroys its instance after the end time of its label, and not before', async (t) => {
+  const past = Math.floor(Date.now() / 1000) - 60
+  const future = Math.floor(Date.now() / 1000) + 3600
+  assert.equal((await watchdog(t, `af-lease run-1 gpu end=${past}`, 50)).deleted, true)
+  const kept = await watchdog(t, `af-lease run-1 gpu end=${future}`, 3)
+  assert.equal(kept.deleted, false)
+  assert.ok(kept.gets >= 3)
+})

@@ -357,6 +357,26 @@ test('sweep: a sweep config stops at the start without scan boxes, without egres
   }
 })
 
+test('sweep: the Node platform has vast.ai leases only with VAST_API_KEY', { timeout: 120_000 }, async (t) => {
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research: sweepConfig() } })
+  const platform = (env: Record<string, string>) =>
+    nodeResearch({
+      channel: memoryChannel().channel,
+      credentials,
+      env,
+      input: researchInput(base, 's5'),
+      log: () => {},
+      module,
+      prices,
+      pulls: fakePulls().pulls,
+      repo,
+      reviewChannel: async () => memoryChannel().channel,
+      runsDir: tempDir(t, 'factory-sweep-runs-'),
+    })
+  assert.deepEqual((await platform({ ARCHIVE_TOKEN: 'token-1' })).leases, {})
+  assert.equal(typeof (await platform({ ARCHIVE_TOKEN: 'token-1', VAST_API_KEY: 'key-1' })).leases?.vast, 'function')
+})
+
 test('sweep: a placement on a lease that the platform does not have stops the run at the start', { timeout: 120_000 }, async (t) => {
   const machines = { gpu: { provider: 'vast', type: 'RTX_4090', image: 'pytorch/pytorch', max_usd_per_hour: 0.6 } }
   const { error, turns } = await stopsWith(t, 's4', () => {}, { ...sweepConfig(), machines, placement: { sweep: 'gpu' } })
