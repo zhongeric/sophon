@@ -355,6 +355,10 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   }
   const sweeps = domain.config.sweep !== undefined
   const pools = researchPools(domain.config, deps.scanBoxes, deps.leases ?? {})
+  // Any plan can name a machine of the config (MD11), so each one needs a provider of this platform from the start.
+  for (const [name, machine] of Object.entries(domain.config.machines ?? {}))
+    if (!deps.leases?.[machine.provider])
+      throw new StopError(`research.machines has ${name}, a ${machine.provider} lease, but this platform has no ${machine.provider} leases (MG1 of docs/specs/machines.md)`)
   if (fansOut(domain.config) && !pools.unit) throw new StopError('the research config has plan, fetch, unit and merge, but this platform gives no scan boxes for the units')
   if (sweeps && !deps.scanBoxes) throw new StopError('the research config has research.sweep, but this platform gives no scan boxes for the sweep')
   if (sweeps && deps.scanBoxes?.egress !== true)

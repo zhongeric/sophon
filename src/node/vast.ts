@@ -42,7 +42,7 @@ export type VastCreate = { image: string; disk: number; label: string; onstart: 
 export type VastApi = {
   /** The offers that match `query`, a query of the /bundles/ endpoint, in its order. */
   offers(query: Record<string, unknown>): Promise<VastOffer[]>
-  /** Rents an offer and gives the ID of the new instance. */
+  /** Rents an offer and gives the ID of the new instance. A refusal of vast.ai throws VastRefused. */
   create(offer: number, body: VastCreate): Promise<number>
   /** One instance, or null when the account has no instance with the ID. */
   show(id: number): Promise<VastInstance | null>
@@ -67,6 +67,22 @@ const requestTimeoutMs = 60_000
  * a create. vast.ai can do a create before a lost answer or a gateway error, so only a 429 refusal goes again.
  */
 type Retry = 'all' | 'refused'
+
+/** An answer of vast.ai with an HTTP error status. */
+class VastHttpError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/**
+ * vast.ai answered that it does not rent the offer, so no instance exists. A lost answer, a timeout or a gateway error
+ * of a create is not a refusal, because vast.ai can rent before it.
+ */
+export class VastRefused extends Error {}
 
 /** The vast.ai API with the API key `key`. Each error gives the method, the path and the HTTP status, never the key. */
 export function vastApi(key: string, options: { fetch?: typeof fetch; host?: string; wait?: (ms: number) => Promise<void> } = {}): VastApi {
@@ -103,7 +119,7 @@ export function vastApi(key: string, options: { fetch?: typeof fetch; host?: str
     } catch {
       json = null
     }
-    if (!response.ok && response.status !== 404) throw new Error(`${where} answered HTTP ${response.status}: ${text.slice(0, 300)}`)
+    if (!response.ok && response.status !== 404) throw new VastHttpError(`${where} answered HTTP ${response.status}: ${text.slice(0, 300)}`, response.status)
     return { status: response.status, json }
   }
   const instance = (value: unknown): VastInstance | null => (isRecord(value) && typeof value.id === 'number' ? (value as VastInstance) : null)
@@ -114,10 +130,17 @@ export function vastApi(key: string, options: { fetch?: typeof fetch; host?: str
       return json.offers.filter((offer): offer is VastOffer => isRecord(offer) && typeof offer.id === 'number' && typeof offer.dph_total === 'number')
     },
     async create(offer, body) {
-      const { json } = await call('PUT', `/api/v0/asks/${offer}/`, { client_id: 'me', cancel_unavail: true, ...body }, 'refused')
-      if (!isRecord(json) || json.success !== true || typeof json.new_contract !== 'number')
-        throw new Error(`vast.ai did not rent the offer ${offer}: ${JSON.stringify(json).slice(0, 300)}`)
-      return json.new_contract
+      let json: unknown
+      try {
+        ;({ json } = await call('PUT', `/api/v0/asks/${offer}/`, { client_id: 'me', cancel_unavail: true, ...body }, 'refused'))
+      } catch (error) {
+        // A 4xx answer is a refusal: vast.ai checked the request and rented nothing. A 5xx or a lost answer is not.
+        if (error instanceof VastHttpError && error.status >= 400 && error.status < 500) throw new VastRefused(error.message)
+        throw error
+      }
+      if (isRecord(json) && json.success === true && typeof json.new_contract === 'number') return json.new_contract
+      if (isRecord(json) && json.success === false) throw new VastRefused(`vast.ai did not rent the offer ${offer}: ${JSON.stringify(json).slice(0, 300)}`)
+      throw new Error(`vast.ai answered the rent of the offer ${offer} without an instance: ${JSON.stringify(json).slice(0, 300)}`)
     },
     async show(id) {
       const { status, json } = await call('GET', `/api/v0/instances/${id}/?owner=me`)

@@ -9,7 +9,7 @@ import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { MachineSpec } from '../src/core/machines.ts'
 import { leaseEndMs, leaseIdleMs, offerQuery, parseLeaseLabel, rankOffers, vastLeases, watchdogScript } from '../src/node/leases.ts'
 import { sshBox } from '../src/node/ssh.ts'
-import type { VastApi, VastCreate, VastInstance, VastOffer } from '../src/node/vast.ts'
+import { VastRefused, type VastApi, type VastCreate, type VastInstance, type VastOffer } from '../src/node/vast.ts'
 import { localContainer } from './support/container.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
@@ -22,7 +22,7 @@ const offer = (id: number, usd: number): VastOffer => ({ id, dph_total: usd, gpu
  * answer of each search, and the last one again. With `network.offline`, each call of an instance fails, as when the
  * host has lost its network.
  */
-function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[]; refuse?: number[] } = {}) {
+function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[]; refuse?: number[]; lose?: number[] } = {}) {
   const instances = new Map<number, VastInstance & { looks: number }>((options.instances ?? []).map((item) => [item.id, { ...item, looks: 0 }]))
   const searches = [...(options.offers ?? [[offer(7, 0.31), offer(8, 0.45)]])]
   const record = { queries: [] as Record<string, unknown>[], created: [] as { offer: number; body: VastCreate }[], labels: [] as [number, string][], destroyed: [] as number[], keys: [] as string[] }
@@ -37,10 +37,12 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
       return (searches.length > 1 ? searches.shift() : searches[0]) ?? []
     },
     async create(offerId, body) {
-      if (options.refuse?.includes(offerId)) throw new Error(`vast.ai PUT /api/v0/asks/${offerId}/ answered HTTP 400: no_such_ask`)
+      if (options.refuse?.includes(offerId)) throw new VastRefused(`vast.ai PUT /api/v0/asks/${offerId}/ answered HTTP 400: no_such_ask`)
       const id = next++
       instances.set(id, { id, label: body.label, actual_status: 'loading', looks: 0 })
       record.created.push({ offer: offerId, body })
+      // A lost answer: vast.ai rented, and the host does not know it.
+      if (options.lose?.includes(offerId)) throw new Error(`vast.ai PUT /api/v0/asks/${offerId}/ failed: fetch failed`)
       return id
     },
     async show(id) {
@@ -201,6 +203,37 @@ test('leases: a slot that waits rents one lease, however often it starts, and tw
   for (let tries = 0; tries < 100 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
   assert.equal(vast.record.created.length, 2)
   await boxes.release?.()
+})
+
+test('leases: a create whose answer is lost fails the lease, and asks for no second offer', async (t) => {
+  const vast = fakeVast({ lose: [7] })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', gpu)
+  let error: unknown
+  for (let tries = 0; tries < 2_000 && error === undefined; tries++) {
+    await boxes.start('p/lane_0', unit('true')).then(
+      () => new Promise((resolve) => setImmediate(resolve)),
+      (caught: unknown) => void (error = caught),
+    )
+  }
+  assert.match(String(error), /the lease gpu-1 failed: .*fetch failed/)
+  // The instance of the lost answer has the label and the watchdog of the run, so it ends at its end time.
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [7])
+})
+
+test('leases: two slots that wait at one time ask for two offers, and a lease of an earlier fan-out serves no new slot', async (t) => {
+  const vast = fakeVast({ boot: 'never' })
+  const { pool } = leases(t, vast)
+  const boxes = pool('gpu', { ...gpu, count: 3 })
+  assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })
+  assert.deepEqual(await boxes.start('p/lane_1', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 2; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(vast.record.created.map((item) => item.offer), [7, 8])
+  // After a release, the two leases still boot, and the first slot of the next fan-out rents its own.
+  await boxes.release?.()
+  assert.deepEqual(await boxes.start('q/lane_0', unit('true')), { full: true })
+  for (let tries = 0; tries < 100 && vast.record.created.length < 3; tries++) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(vast.record.created.length, 3)
 })
 
 test('leases: an offer that vast.ai refuses at the create goes to the next offer', async (t) => {

@@ -393,6 +393,14 @@ test('sweep: the Node platform has vast.ai leases only with VAST_API_KEY', { tim
   assert.equal(typeof (await platform({ ARCHIVE_TOKEN: 'token-1', VAST_API_KEY: 'key-1' })).leases?.vast, 'function')
 })
 
+test('sweep: a machine of the config on a provider that the platform does not have stops the run at the start, also with no placement', { timeout: 120_000 }, async (t) => {
+  const machines = { cpu: { provider: 'vast', gpus: 0, cpus: 16, image: 'ubuntu:24.04', max_usd_per_hour: 0.15 } }
+  const { error, turns } = await stopsWith(t, 's6', () => {}, { ...sweepConfig(), machines })
+  assert.ok(error instanceof StopError, String(error))
+  assert.match(error.message, /research.machines has cpu, a vast lease, but this platform has no vast leases/)
+  assert.equal(turns.length, 0)
+})
+
 test('sweep: a placement on a lease that the platform does not have stops the run at the start', { timeout: 120_000 }, async (t) => {
   const machines = { gpu: { provider: 'vast', type: 'RTX_4090', image: 'pytorch/pytorch', max_usd_per_hour: 0.6 } }
   const { error, turns } = await stopsWith(t, 's4', () => {}, { ...sweepConfig(), machines, placement: { sweep: 'gpu' } })

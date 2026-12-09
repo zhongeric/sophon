@@ -8,7 +8,7 @@ import type { ScanBoxes } from '../core/fanout.ts'
 import { describeMachine, machineInstance, type LeasePool, type MachineSpec } from '../core/machines.ts'
 import { scanSlot, type SlotState } from '../core/scan-slot.ts'
 import { sshBox, sshRun, type SshIdentity, type SshTarget } from './ssh.ts'
-import type { VastApi, VastInstance, VastOffer } from './vast.ts'
+import { VastRefused, type VastApi, type VastInstance, type VastOffer } from './vast.ts'
 
 /** The end time of a lease is at most this far after its last move (CD6). */
 export const leaseEndMs = 30 * 60_000
@@ -220,7 +220,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
   const now = options.now ?? Date.now
   const wait = options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   const leases: Lease[] = []
-  /** The offers that a rent of this pool asks for now, so that two rents do not ask for the same offer. */
+  /** The offers that the rents of this fan-out asked for, so that two rents do not ask for the same offer. */
   const claimed = new Set<number>()
   /**
    * The slots that wait for a lease. A start rents only while fewer leases start than slots wait, because the fan-out
@@ -395,12 +395,13 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
             env: {},
           })
         } catch (error) {
-          // Someone else can rent the offer between the search and the create. Then the next offer goes.
+          // Someone else can rent the offer between the search and the create. Then the next offer goes. Any other
+          // failure can come after vast.ai rented, so the lease fails, and the watchdog ends what vast.ai rented.
+          if (!(error instanceof VastRefused)) throw error
+          claimed.delete(offer.id)
           last = `The offer ${offer.id} was refused: ${errorMessage(error)}`
           options.log(`lease ${lease.tag}: ${last}`)
           continue
-        } finally {
-          claimed.delete(offer.id)
         }
         boots += 1
         lease.movedAt = now()
@@ -449,7 +450,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       const lease = bound?.state === 'ready' && (bound.job === undefined || bound.job === slot) ? bound : leases.find((item) => item.state === 'ready' && item.job === undefined)
       if (lease === undefined) {
         waiting.add(slot)
-        const renting = leases.filter((item) => item.state === 'renting').length
+        // A lease that starts for an earlier fan-out ends at its next step, so it serves no slot of this one.
+        const renting = leases.filter((item) => item.state === 'renting' && item.generation === generation).length
         if (renting < waiting.size && leases.length < machine.count && now() >= retryAt) {
           rented += 1
           const fresh: Lease = { tag: `${name}-${rented}`, state: 'renting', env: {}, movedAt: 0, started: now(), errors: 0, skewMs: 0, endsAt: 0, generation }
@@ -544,6 +546,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       broken = undefined
       retryAt = 0
       waiting.clear()
+      // The offers of this fan-out can be rentable again after their leases end.
+      claimed.clear()
       for (const lease of [...leases]) if (lease.state === 'ready') await end(lease, 'after the jobs of its fan-out')
     },
   }

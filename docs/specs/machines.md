@@ -74,8 +74,9 @@ they use the host egress and its holdout lock (MD5). A campaign tier names its m
 The last line of `plan` and of the sweep `plan` can have `machine`, a key of `research.machines`. Then the units of
 that plan run on the leases of that machine, in place of the placement (MD11). Thus one notebook sends the units of a
 prereg with a CPU method to CPU machines, and the units of a prereg with a GPU method to GPU machines. The notice of the
-plan names the machine. A machine that `research.machines` does not have, or whose provider the platform does not
-have, fails the round before a fetch.
+plan names the machine. A name that `research.machines` does not have fails the round before a fetch. Because any
+plan can name any machine of the config, a machine whose provider the platform does not have stops the run at the
+start.
 
 ## 3. Platforms
 
@@ -94,8 +95,10 @@ have, fails the round before a fetch.
   waits (a `full` start). The pool rents one lease for each slot that waits, so a slot that starts again at each poll
   does not rent more (the first version of the pool rented up to `count` for one slot). The pool searches the offers of `type` and `gpus` under `max_usd_per_hour`, verified,
   with a reliability of 0.98 or more, and takes the lowest price (for a CPU machine, the lowest price for each core).
-  An offer that vast.ai refuses at the create, because someone rented it after the search, goes to the next offer, 8
-  offers at most. Two rents of one pool never ask for the same offer. An instance that does not answer over SSH in 20
+  An offer that vast.ai refuses at the create (a 4xx answer, or `success: false`), because someone rented it after the
+  search, goes to the next offer, 8 offers at most. A lost answer, a timeout or a 5xx of a create fails the lease,
+  because vast.ai can have rented: the watchdog of that instance ends it. The rents of one fan-out never ask for the
+  same offer. An instance that does not answer over SSH in 20
   minutes goes back, and the pool tries the next offer, 3 boots at most.
 - **A failed rent.** The lease ends. With no other lease, each later start fails with the reason, so the units fail
   and do not wait. A release lets the pool try again.
