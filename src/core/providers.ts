@@ -1,8 +1,8 @@
 import type { Contracts } from 'nanocode-ts'
 import { StopError } from './stop.ts'
 
-/** The providers that the host signs. nanocode-ts also has `antigravity` (Gemini), and no allowed model uses it. */
-export type Provider = Exclude<Contracts.ModelProvider, 'antigravity'>
+/** The providers that the host signs. `antigravity` runs the Gemini models. */
+export type Provider = Contracts.ModelProvider
 
 /** How the host signs one provider's model requests. The SDK never sees the secret. */
 export type Credential = {
@@ -19,15 +19,22 @@ export class MissingCredentialError extends StopError {
   override name = 'MissingCredentialError'
 }
 
+/** The Gemini endpoint is an origin: nanocode-ts adds the path of the Gemini API. */
 export const defaultEndpoints: Record<Provider, string> = {
   claude: 'https://api.anthropic.com/v1/messages',
   codex: 'https://api.openai.com/v1',
+  antigravity: 'https://generativelanguage.googleapis.com',
 }
+
+/** The environment variable of the API key of each provider. */
+export const keyNames: Record<Provider, string> = { claude: 'ANTHROPIC_API_KEY', codex: 'OPENAI_API_KEY', antigravity: 'GEMINI_API_KEY' }
+
+const families: Record<Provider, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Gemini' }
 
 /** A provider API key credential. `endpoint` replaces the provider's own, for a gateway. */
 export function apiKeyCredential(provider: Provider, key: string | undefined, endpoint = defaultEndpoints[provider]): Credential {
-  if (!key) throw new MissingCredentialError(provider === 'claude' ? 'Claude models need ANTHROPIC_API_KEY' : 'Codex models need OPENAI_API_KEY')
-  const header: [string, string] = provider === 'claude' ? ['x-api-key', key] : ['authorization', `Bearer ${key}`]
+  if (!key) throw new MissingCredentialError(`${families[provider]} models need ${keyNames[provider]}`)
+  const header: [string, string] = provider === 'claude' ? ['x-api-key', key] : provider === 'antigravity' ? ['x-goog-api-key', key] : ['authorization', `Bearer ${key}`]
   return { endpoint, subscription: false, headers: () => [header] }
 }
 
@@ -38,7 +45,7 @@ export function apiKeyCredential(provider: Provider, key: string | undefined, en
 export function dispatcher(credentials: Credentials, fallback: Provider): Contracts.RuntimeOptions['dispatch'] {
   return async (request, signal) => {
     const provider = request.provider ?? fallback
-    const credential = provider === 'antigravity' ? undefined : credentials[provider]
+    const credential = credentials[provider]
     if (!credential) throw new MissingCredentialError(`no credential for ${provider}`)
     if (new URL(request.endpoint).origin !== new URL(credential.endpoint).origin)
       throw new Error(`refusing to sign a ${provider} request to ${request.endpoint}`)

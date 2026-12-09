@@ -55,7 +55,7 @@ Questions for you go to the PR as a comment with --pr, to the terminal when it i
 and to a file in the run directory otherwise. A run that waits for answers exits with status 3;
 resume it with --run <id> after you answer.
 
-Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
+Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
 MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md)`
 
 async function main(shown: HostTerminal): Promise<number> {

@@ -63,8 +63,8 @@ Questions go to the terminal when it is interactive. Otherwise the intake and sp
 the run directory, and the review questions go to the PR. A paused run exits with status 3; resume it with
 --run <id>.
 
-Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD
-per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
+Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
+MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md). The gh CLI must be logged in.`
 
 async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({

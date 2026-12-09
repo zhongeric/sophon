@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { RepoConfig } from '../src/core/checks.ts'
 import { isStrictPath } from '../src/core/profiles.ts'
-import { checkShards, checkUnits, namedFiles, oracleCommands, unitLimits, type Parent, type UnitInput } from '../src/core/units.ts'
+import { checkShards, checkUnits, namedFiles, oracleCommands, providerOf, unitLimits, type Parent, type UnitInput } from '../src/core/units.ts'
 
 const config: RepoConfig = {
   stack: 'TypeScript',
@@ -32,6 +32,10 @@ test('units that keep the rails get IDs after the children that the parent has',
     ],
   )
   assert.deepEqual(units[0]?.oracle, { base: 'fails', commands: ['check:typecheck', 'tests'], files: ['test/a.test.ts'] })
+})
+
+test('a unit model runs on the harness of its family', () => {
+  assert.deepEqual(['gpt-6.2-sol', 'gemini-4-carbon', 'claude-opus-5-5'].map(providerOf), ['codex', 'antigravity', 'claude'])
 })
 
 test('a run has a depth of 5: a plan unit below the root starts plan and program units, and a unit at depth 4 starts build units', () => {

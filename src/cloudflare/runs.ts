@@ -45,6 +45,7 @@ export type Env = {
   GITHUB_APP_WEBHOOK_SECRET?: string
   ANTHROPIC_API_KEY?: string
   OPENAI_API_KEY?: string
+  GEMINI_API_KEY?: string
   /** GitHub logins, comma-separated, that can start runs and answer questions. Without it, no one can. */
   ALLOWED_USERS?: string
   /** Model IDs, comma-separated, that runs accept. Default: defaultAllowedModels. */
@@ -67,6 +68,7 @@ export type Env = {
   GITHUB_API_URL?: string
   ANTHROPIC_URL?: string
   OPENAI_URL?: string
+  GEMINI_URL?: string
   /** A machine endpoint that replaces the build container of the runs, for local tests. */
   MACHINE_URL?: string
   /** An endpoint that gets each request that the research egress approved, as /<host><path>, for local tests. */
@@ -137,6 +139,7 @@ export function answerersOf(env: Env, configured: string[] | undefined): string[
 }
 
 function credentialFor(env: Env, provider: Provider): Credential {
+  if (provider === 'antigravity') return apiKeyCredential('antigravity', env.GEMINI_API_KEY, env.GEMINI_URL)
   return provider === 'claude' ? apiKeyCredential('claude', env.ANTHROPIC_API_KEY, env.ANTHROPIC_URL) : apiKeyCredential('codex', env.OPENAI_API_KEY, env.OPENAI_URL)
 }
 

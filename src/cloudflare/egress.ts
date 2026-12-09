@@ -20,6 +20,7 @@ export const workerSettings = [
   'GITHUB_APP_WEBHOOK_SECRET',
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
+  'GEMINI_API_KEY',
   'ALLOWED_USERS',
   'ALLOWED_MODELS',
   'ADMIN_TOKEN',
@@ -33,6 +34,7 @@ export const workerSettings = [
   'GITHUB_API_URL',
   'ANTHROPIC_URL',
   'OPENAI_URL',
+  'GEMINI_URL',
   'MACHINE_URL',
   'EGRESS_URL',
 ] as const

@@ -60,9 +60,9 @@ Options:
 Questions go to the terminal when it is interactive, else to a file in the run directory, and the review questions
 go to the PR. A paused run exits with status 3; resume it with --run <id>.
 
-Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, the secrets that the research config names, ALLOWED_MODELS (model
-IDs, comma-separated), MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md), VAST_API_KEY
-(for research.placement on vast.ai leases, see docs/specs/machines.md).`
+Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, the secrets that the research config names,
+ALLOWED_MODELS (model IDs, comma-separated), MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md),
+VAST_API_KEY (for research.placement on vast.ai leases, see docs/specs/machines.md).`
 
 async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({

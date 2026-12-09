@@ -1,5 +1,5 @@
 import { errorMessage } from './errors.ts'
-import { MissingCredentialError, type Credential, type Provider } from './providers.ts'
+import { keyNames, MissingCredentialError, type Credential, type Provider } from './providers.ts'
 import type { ModelChoice } from './roles.ts'
 
 /** One failed prerequisite of a run and its fix, for the comment and the state note (D17). */
@@ -11,9 +11,17 @@ export type ProbeOptions = { fetch?: typeof fetch; timeoutMs?: number }
  * The output limit of each provider probe (D17). The Responses API refuses a limit below 16,
  * so 16 is its smallest accepted request.
  */
-export const probeOutputTokens: Record<Provider, number> = { claude: 1, codex: 16 }
+export const probeOutputTokens: Record<Provider, number> = { claude: 1, codex: 16, antigravity: 1 }
 
-const keyNames: Record<Provider, string> = { claude: 'ANTHROPIC_API_KEY', codex: 'OPENAI_API_KEY' }
+/** The URL and the body of the probe of each provider. */
+const probes: Record<Provider, (endpoint: string, model: string) => { url: string; body: unknown }> = {
+  claude: (endpoint, model) => ({ url: endpoint, body: { model, max_tokens: probeOutputTokens.claude, messages: [{ role: 'user', content: 'ping' }] } }),
+  codex: (endpoint, model) => ({ url: `${endpoint}/responses`, body: { model, input: 'ping', max_output_tokens: probeOutputTokens.codex } }),
+  antigravity: (endpoint, model) => ({
+    url: `${endpoint}/v1beta/models/${model}:generateContent`,
+    body: { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: probeOutputTokens.antigravity } },
+  }),
+}
 
 const openaiQuotaCodes = new Set(['insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active'])
 
@@ -30,6 +38,8 @@ function noCredit(provider: Provider, status: number, text: string): boolean {
   }
   if (typeof error !== 'object' || error === null) return false
   if (provider === 'claude') return status === 400 && typeof error.message === 'string' && /credit balance/i.test(error.message)
+  // A Gemini project without quota for the model, for example a free tier project, gets a 429 with a limit of 0.
+  if (provider === 'antigravity') return status === 429 && typeof error.message === 'string' && /\blimit: 0\b/.test(error.message)
   return (status === 400 || status === 429) && [error.code, error.type].some((value) => typeof value === 'string' && openaiQuotaCodes.has(value))
 }
 
@@ -48,13 +58,9 @@ export async function probeProvider(
   options: ProbeOptions = {},
 ): Promise<{ failed: FailedCheck | null; transient: string | null }> {
   const send = options.fetch ?? fetch
-  const claude = provider === 'claude'
-  const url = claude ? credential.endpoint : `${credential.endpoint}/responses`
-  const body = claude
-    ? { model, max_tokens: probeOutputTokens.claude, messages: [{ role: 'user', content: 'ping' }] }
-    : { model, input: 'ping', max_output_tokens: probeOutputTokens.codex }
+  const { url, body } = probes[provider](credential.endpoint, model)
   const headers: [string, string][] = [...credential.headers(), ['content-type', 'application/json']]
-  if (claude) headers.push(['anthropic-version', '2023-06-01'])
+  if (provider === 'claude') headers.push(['anthropic-version', '2023-06-01'])
   let status: number
   let text: string
   try {

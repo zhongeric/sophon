@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { checkProviders, failedChecksText, probeOutputTokens, probeProvider } from '../src/core/preflight.ts'
-import { apiKeyCredential, MissingCredentialError, type Provider } from '../src/core/providers.ts'
+import { apiKeyCredential, keyNames, MissingCredentialError, type Credential, type Provider } from '../src/core/providers.ts'
 
 type Sent = { url: string; headers: [string, string][]; body: Record<string, unknown> }
 
@@ -16,10 +16,12 @@ function fakeFetch(reply: (url: string) => Response | Promise<Response>) {
 
 const claude = apiKeyCredential('claude', 'k')
 const codex = apiKeyCredential('codex', 'o')
+const signers: Record<Provider, Credential> = { claude, codex, antigravity: apiKeyCredential('antigravity', 'g') }
 const probe = (reply: Response, provider: Provider = 'claude') => {
   const fake = fakeFetch(() => reply)
-  return probeProvider(provider, provider === 'claude' ? claude : codex, 'm', { fetch: fake.fetch })
+  return probeProvider(provider, signers[provider], 'm', { fetch: fake.fetch })
 }
+const geminiQuota = (limit: number) => JSON.stringify({ error: { code: 429, message: `Quota exceeded for metric: generate_content_free_tier_requests, limit: ${limit}, model: m`, status: 'RESOURCE_EXHAUSTED' } })
 
 test('a 200 passes, and the request has the model and the smallest output limit', async () => {
   assert.equal(probeOutputTokens.claude, 1)
@@ -33,6 +35,15 @@ test('a 200 passes, and the request has the model and the smallest output limit'
   assert.deepEqual(first?.headers, [['x-api-key', 'k'], ['content-type', 'application/json'], ['anthropic-version', '2023-06-01']])
   assert.equal(second?.url, 'https://api.openai.com/v1/responses')
   assert.deepEqual(second?.body, { model: 'gpt-x', input: 'ping', max_output_tokens: probeOutputTokens.codex })
+})
+
+test('the Gemini probe asks the Gemini API for one output token, with the key in its header', async () => {
+  const fake = fakeFetch(() => new Response('{}'))
+  assert.deepEqual(await probeProvider('antigravity', apiKeyCredential('antigravity', 'g'), 'gemini-x', { fetch: fake.fetch }), { failed: null, transient: null })
+  const [sent] = fake.sent
+  assert.equal(sent?.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent')
+  assert.deepEqual(sent?.body, { contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } })
+  assert.deepEqual(sent?.headers, [['x-goog-api-key', 'g'], ['content-type', 'application/json']])
 })
 
 test('a missing key fails without a request, with the message of the credential and the fix of the caller', async () => {
@@ -64,14 +75,14 @@ test('a refused key, an unknown model, no credit and an exhausted quota fail wit
     [new Response('{"error":{"message":"Your credit balance is too low"}}', { status: 400 }), 'claude', /no credit or quota \(HTTP 400.*credit balance/],
     [new Response('{"error":{"code":"insufficient_quota"}}', { status: 429 }), 'codex', /no credit or quota \(HTTP 429.*insufficient_quota/],
     [new Response('{"error":{"code":"billing_hard_limit_reached"}}', { status: 400 }), 'codex', /no credit or quota \(HTTP 400.*billing_hard_limit_reached/],
+    [new Response(geminiQuota(0), { status: 429 }), 'antigravity', /no credit or quota \(HTTP 429.*limit: 0/],
   ]
   for (const [reply, provider, problem] of cases) {
     const { failed, transient } = await probe(reply, provider)
     assert.equal(transient, null)
     assert.equal(failed?.check, `Provider key (${provider})`)
     assert.match(failed?.problem ?? '', problem)
-    const key = provider === 'claude' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY'
-    assert.equal(failed?.fix, `check ${key} and the credit or quota of its account`)
+    assert.equal(failed?.fix, `check ${keyNames[provider]} and the credit or quota of its account`)
   }
 })
 
@@ -87,6 +98,9 @@ test('a plain 429, a 5xx, a thrown error and a timeout are transient', async () 
     assert.equal(failed, null)
     assert.match(transient ?? '', /HTTP 429/)
   }
+  const gemini = await probe(new Response(geminiQuota(10), { status: 429 }), 'antigravity')
+  assert.equal(gemini.failed, null)
+  assert.match(gemini.transient ?? '', /HTTP 429/)
   const thrown = fakeFetch(() => { throw new TypeError('fetch failed') })
   const network = await probeProvider('claude', claude, 'm', { fetch: thrown.fetch })
   assert.equal(network.failed, null)
