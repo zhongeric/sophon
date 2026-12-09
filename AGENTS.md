@@ -36,6 +36,8 @@ own PRs, and its rules reviewer reads this file first.
 - The flow is code. The host decides what runs next, never an agent. In a swarm run, each agent directs only its own
   children, never its peers, with tools whose input the host checks (SD1).
 - When a program can check a rule, the host enforces it. Do not write it in a prompt. Guidelines carry only judgment.
+- For a develop or swarm run, state the new behavior and the guarantees to preserve. Read **Plan evidence** in the
+  run report to see which owner and check cover each promise on the assembled revision.
 - Each agent gets one role, a new session, its own workspace, and a submit tool whose input the host checks.
 - Do not weaken a check, a test or a rail to make a change pass.
 

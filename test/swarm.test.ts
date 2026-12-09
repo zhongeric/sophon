@@ -803,7 +803,7 @@ test('a root that reports blocked three times in a row with no change ends the r
 test('a grandchild can pass locally and still block delivery on the assembled tree', async (t) => {
   const files = {
     ...frozenFiles(),
-    'test/signed.test.ts': tests.sub + "\nassert.equal(sub(3, 5), -2, 'negative differences must be preserved')\n",
+    'test/signed.test.ts': tests.sub + "\ntest('negative differences must be preserved', () => assert.equal(sub(3, 5), -2))\n",
   }
   const parent = { ...unitOf('sub'), kind: 'plan' }
   const leaf = { ...unitOf('sub'), task: 'Preserve negative differences.', oracle: { base: 'fails', commands: ['tests'], files: ['test/signed.test.ts'] } }
