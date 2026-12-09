@@ -45,8 +45,7 @@ strict:   step 1: minimize │ rules │ bugs ×1-4 │ anti-slop ─▶ gate �
 
 ```bash
 npm install                                       # local runs also need Docker
-export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...   # or --claude-plan (nc Claude login), --codex-plan (Codex CLI login)
-export GEMINI_API_KEY=...                         # only for Gemini models (Cloudflare: a Worker secret)
+export ANTHROPIC_API_KEY=... OPENAI_API_KEY=... GEMINI_API_KEY=...   # or --claude-plan (nc Claude login), --codex-plan (Codex CLI login)
 ```
 
 A repository needs no config when a profile knows its stack:
