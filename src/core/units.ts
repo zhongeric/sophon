@@ -13,11 +13,13 @@ export type UnitKind = (typeof unitKinds)[number]
  */
 export type Oracle = { commands: string[]; files: string[]; base: 'fails' | 'passes' }
 
+export type OracleBaseline = { revision: string; outcome: 'pass' | 'fail' | 'no matching files'; command: string; exit: number | null }
+
 /** One part of the work of a swarm run. The host gives the ID: the ID of the parent, a dot, and a number. */
-export type Unit = { id: string; kind: UnitKind; task: string; scope: string[]; oracle: Oracle; model: string }
+export type Unit = { baseline?: OracleBaseline; id: string; kind: UnitKind; task: string; scope: string[]; oracle: Oracle; model: string }
 
 /** A unit as an agent proposes it, without the ID. */
-export type UnitInput = Omit<Unit, 'id'>
+export type UnitInput = Omit<Unit, 'id' | 'baseline'>
 
 /** The limits of section 5. The root is at depth 0, and a unit at the depth limit starts no units. */
 export const unitLimits = { children: 200, depth: 5, shards: 100_000 }

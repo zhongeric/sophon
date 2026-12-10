@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { JobPool } from '../src/core/overlay.ts'
-import { type ChecksModule, type ProgramRun, unitState } from '../src/core/workflows/swarm/types.ts'
+import { verifyUnion, type Assembly } from '../src/core/workflows/swarm/evidence.ts'
+import { keys, type ChecksModule, type ProgramRun, unitState } from '../src/core/workflows/swarm/types.ts'
 import { childEntry, fakeHost, fakeServices, oracle, overlay, record, report, unitOf } from './support/swarm-objects.ts'
 
 // The module loads at run time, so that the typecheck passes before the module exists.
@@ -79,4 +80,34 @@ test('an oracle run passes only when no command fails', async () => {
   const result = await checks.runOracle({ ...services, deps, input: { ...services.input, config } }, two, [], [])
   assert.equal(result.passed, false)
   assert.equal(result.results.length, 2)
+})
+
+test('200 leaf promises share one assembled execution per distinct command and retain their own results', async () => {
+  const issued: string[] = []
+  const services = fakeServices()
+  const jobs: JobPool = {
+    async run(_layers, commands) {
+      return commands.map(({ name, command }) => {
+        issued.push(command)
+        return { name, command, status: 'pass', exit_code: 0, output: '' }
+      })
+    },
+    async transform() { throw new Error('unexpected transform') },
+  }
+  const deps = new Proxy(services.deps, { get: (target, key) => key === 'jobs' ? jobs : Reflect.get(target, key) })
+  const config = { ...services.input.config, checks: { one: 'test one', two: 'test two' } }
+  const { host, ledger } = fakeHost('r', { ...services, deps, input: { ...services.input, config } })
+  const state = unitState(ledger)
+  const root = { ...unitOf('r', 'plan'), oracle: { ...oracle, commands: ['check:one'] } }
+  state.putRecord(record(root, { frozen: [] }))
+  const children = Array.from({ length: 200 }, (_, i) => ({
+    ...unitOf(`r.${i + 1}`), oracle: { ...oracle, commands: [i % 2 ? 'check:one' : 'check:two'] },
+  }))
+  state.setChildren(children.map((unit) => unit.id))
+  for (const unit of children) state.putChild(unit.id, childEntry(unit, { state: 'idle', last: report('done'), union: {} }))
+  await verifyUnion(host, {})
+  assert.deepEqual(issued.sort(), ['test one', 'test two'])
+  const results = ledger.get<Assembly>(keys.assembled)?.results ?? {}
+  assert.deepEqual(Object.keys(results).sort(), [root.id, ...children.map((unit) => unit.id)].sort())
+  assert.ok(Object.values(results).every((status) => status === 'pass'))
 })

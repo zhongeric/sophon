@@ -81,16 +81,17 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
 ```bash
 npm run review -- --repo ~/src/app --pr 123     # review a PR, add --ship to push the fixes and mark it ready on PASS
 npm run review -- --repo ~/src/app --base main --ask-file ask.md
-npm run develop -- --repo ~/src/app --ask "Add a fee switch, off by default"   # --issue <n> puts Closes #<n> in the PR
+npm run develop -- --repo ~/src/app --ask "A retried event sends one notification. Two distinct events still send two."  # --issue <n> links the PR
 node --disable-warning=ExperimentalWarning src/node/research.ts --repo ~/src/notebook --program-file program.md  # ends in a dossier PR, needs gh auth login
-npm run swarm -- --repo ~/src/app --ask-file ask.md   # units at the same time: docs/specs/swarm-workflow.md
+npm run swarm -- --repo ~/src/app --ask-file ask.md   # name the outcomes that must hold when the units work together
 npm run swarm-watch -- --run <id>                     # a live view of a swarm run, or of one unit with --unit <id>
 ```
 
-- **Questions** go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Answer with `/answer` and one line for
-  each question (`Q1: b`, or your own words), or with `/answer recommended`.
+- **Questions** go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Use `/answer` with one line per question (`Q1: b` or your own words), or `/answer recommended`.
 - **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
   fixes stay on `factory/<run>`. The run deletes that branch at its end after `--ship` or a closed PR.
+- **Development** asks work best when they name what should change and what should keep working. The planner writes cases automatically. The host checks each baseline before building and requires each case to pass on the final SHA. To bring your own test, add `--acceptance case.json`. [Case format and replay](docs/replays/217/report.md).
+- **Swarm** checks each active unit's promise on the assembled tree before opening the PR. In either workflow, read **Plan evidence** in `report.md` for the owner, baseline, and final result.
 - **Flags:** `--models file.json` sets the model of each role. `--run <id>` resumes a stopped run from its ledger.
 - **Budget:** `--budget <usd>` gives a notice at the budget and at each doubling of it (on Cloudflare, in the status
   comment). It stops nothing and counts only the model cost. `MODEL_PRICES` (on Cloudflare, a secret) is JSON with the

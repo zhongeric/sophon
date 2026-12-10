@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { parseAcceptance } from '../core/acceptance.ts'
 import { repoConfigFile } from '../core/checks.ts'
 import { errorMessage } from '../core/errors.ts'
 import { stageLedger } from '../core/ledger.ts'
@@ -19,7 +20,7 @@ import { ghPullRequests } from './github.ts'
 import { hostTerminal, type HostTerminal } from './host-terminal.ts'
 import { fileLedger } from './ledger.ts'
 import { cliMachine } from './machine.ts'
-import { loadRepoConfig, nodeDevelop } from './platform.ts'
+import { loadBaseConfig, loadRepoConfig, nodeDevelop } from './platform.ts'
 import { resumeOptions, titleOf } from './terminal.ts'
 
 const defaultWaitMinutes = 60
@@ -39,6 +40,7 @@ the PR. Else you merge.
 Options:
   --repo <path>          Repository (default: current directory). It needs an origin on GitHub. ${repoConfigFile} is optional:
                          without it, the profiles of the repository give the checks.
+  --acceptance <path>    JSON with path, source, failText and passText for a host-verified test
   --ask <text>           The ask, verbatim
   --ask-file <path>      Read the ask from a file
   --base <branch>        The branch to build on and to open the PR against (default: main)
@@ -67,6 +69,7 @@ MODEL_PRICES (JSON: USD per million tokens of each model ID, see README.md). The
 async function main(shown: HostTerminal): Promise<number> {
   const { values } = parseArgs({
     options: {
+      acceptance: { type: 'string' },
       ask: { type: 'string' },
       'ask-file': { type: 'string' },
       base: { type: 'string' },
@@ -159,7 +162,7 @@ type Values = Record<string, string | boolean | undefined>
 
 async function newInput(values: Values): Promise<{ input: DevelopInput; repo: string }> {
   const repo = resolve(String(values.repo ?? process.cwd()))
-  const config = await loadRepoConfig(repo)
+  const acceptance = values.acceptance === undefined ? undefined : parseAcceptance(JSON.parse(readFileSync(String(values.acceptance), 'utf8')))
   const ask = values['ask-file'] ? readFileSync(String(values['ask-file']), 'utf8') : (values.ask as string | undefined)
   if (!ask?.trim()) throw new StopError('give the ask with --ask or --ask-file')
   const parallel = values.parallel !== undefined ? parseParallel(String(values.parallel)) : undefined
@@ -175,7 +178,8 @@ async function newInput(values: Values): Promise<{ input: DevelopInput; repo: st
     ask,
     base,
     baseRef,
-    config,
+    config: acceptance ? await loadBaseConfig(repo, base) : await loadRepoConfig(repo),
+    ...(acceptance ? { acceptance } : {}),
     models: { develop: developModels(overrides.develop), review: mergeModels(overrides.review ?? {}) },
     runId: `dev-${stamp}`,
     source: `${repo} on ${baseRef}`,

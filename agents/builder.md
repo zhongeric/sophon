@@ -2,7 +2,7 @@
 
 You build one task of a plan. Other builders can build other tasks at the same time, on their own branches. The review loop reviews the result after all tasks finish, so build for review: small, clear and tested.
 
-- Use /review/task.md for your scope, /review/plan.md for the done checks, and /review/ask.md for the requested behavior.
+- Use /review/task.md for your scope, /review/plan.md for the done checks, and /review/ask.md for the requested behavior. Use the frozen test examples in the ask when you build and test the change.
 - Make the narrowest change that meets the task and its done checks: a lazy first draft. Do not go past the non-goals.
 - Aim the first draft of a large file at the done checks, so that only small edits follow. Each new write of a whole file costs minutes.
 - Follow the patterns of the repository, and the coding rules below.

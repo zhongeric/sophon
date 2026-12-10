@@ -144,12 +144,17 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
         return { name: `unit ${index + 1}`, oracle: child.oracle, tree: unit.kind === 'program' ? child.id : unit.id, layers, changed: checks.written(begin) }
       }),
     ]
-    const wrong = await checks.baseProblems(services, starts)
+    const observations = await checks.baselines(services, starts)
+    const wrong = starts.flatMap(({ name, oracle }, index) => {
+      const actual = observations[index]!.outcome === 'fail' ? 'fails' : 'passes'
+      return actual === oracle.base ? [] : [`${name}: the oracle ${actual} on its start tree, but base says ${oracle.base}`]
+    })
     if (wrong.length > 0) throw new Error(wrong.join('\n'))
+    for (const [index, child] of units.entries()) child.baseline = observations[index + (rootOracle ? 1 : 0)]
     // The first start of a plan freezes its files as version 1.
     const current = state.update((each) => ({
       ...each,
-      unit: rootOracle ? { ...each.unit, oracle: rootOracle } : each.unit,
+      unit: rootOracle ? { ...each.unit, oracle: rootOracle, baseline: observations[0] } : each.unit,
       ...(unit.kind === 'plan' ? { frozen } : {}),
       ...(first ? { version: 1 } : {}),
       starts: each.starts + 1,
@@ -159,7 +164,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     return { started: units.map((child) => ({ id: child.id, kind: child.kind, scope: child.scope })) }
   }
 
-  function replace(host: SwarmUnitHost, record: UnitRecord, args: { unit?: unknown; model?: unknown; task?: unknown; keep?: unknown }) {
+  async function replace(host: SwarmUnitHost, record: UnitRecord, args: { unit?: unknown; model?: unknown; task?: unknown; keep?: unknown }) {
     const { services } = host
     const state = unitState(host.ledger)
     const old = childOf(host, args.unit)
@@ -173,8 +178,12 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     services.priced([model])
     const unit: Unit = { ...old.unit, id: `${record.unit.id}.${ids.length + 1}`, task, model }
     const overlay = args.keep === true ? (old.union ?? {}) : record.unit.kind === 'program' ? checks.outputIn(state.programRun(), unit.scope) : {}
+    const siblings = checks.doneUnion(state.live().filter((entry) => entry.unit.id !== old.unit.id))
+    const layers = [...checks.childLayers(host, unit.scope, siblings), overlay]
+    const [baseline] = await checks.baselines(services, [{ name: unit.id, oracle: unit.oracle, tree: unit.id, layers, changed: checks.written(overlay) }])
+    unit.baseline = baseline
     end(host, old, 'replaced')
-    begin(host, record, { unit, depth: old.depth, siblings: checks.doneUnion(state.live()), overlay })
+    begin(host, record, { unit, depth: old.depth, siblings, overlay })
     state.setChildren([...ids, unit.id])
     return { replaced: old.unit.id, started: unit.id }
   }
@@ -290,6 +299,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       reports: Math.max(entry.reports + 1, index + 1),
       last: report,
       pending: [...entry.pending, report],
+      ...(message.manifest ? { manifest: message.manifest } : {}),
       union,
       active,
       seen: received,

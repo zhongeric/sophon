@@ -163,7 +163,7 @@ test('develop: a docs-only change gets its first review pass while CI runs on th
   const requests: ReviewRequest[] = []
   const passes = scriptedReview([[]], requests)
   const review: DevelopDeps['review'] = (request) => (order.push('review'), passes(request))
-  const docsPlan = { ...plan, smallest_change: 'A README.', done: [{ check: 'README.md names add', command: 'grep add README.md' }], tasks: [{ id: 'readme', title: 'Write the README', work: 'Write README.md.', files: ['README.md'], depends_on: [] }] }
+  const docsPlan = { ...plan, smallest_change: 'A README.', done: [{ check: 'The README explains add clearly', command: 'grep add README.md', evidence: { owner: '@parent', kind: 'review' as const, reason: 'Review the coverage of the examples.' } }], tasks: [{ id: 'readme', title: 'Write the README', work: 'Write README.md.', files: ['README.md'], depends_on: [] }] }
   const summary = 'README.md says what the project does'
   const script: Script = (turn) => {
     if (turn.output !== null) return { text: 'done' }

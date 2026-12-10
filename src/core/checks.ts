@@ -218,8 +218,8 @@ export async function targetedTests(repo: Tree, config: RepoConfig, changed: str
     .map((file) => file.path)
 }
 
-/** Checks that run the configured commands on a machine. Commands come from the config only. */
-export function commandChecker(repo: Tree, config: RepoConfig, machine: Machine): Checker {
+/** The configured commands and test runner for one checkout, with a shared setup. */
+export function checkoutCommands(config: RepoConfig, machine: Machine) {
   const options = commandOptions(config)
   const run = async (name: string, command: string): Promise<CheckResult> => {
     const result = await machine.run(command, options)
@@ -237,6 +237,12 @@ export function commandChecker(repo: Tree, config: RepoConfig, machine: Machine)
     for (const test of tests) results.push(await run(`test ${test}`, command.replace('{test}', quote(test))))
     return results
   }
+  return { run, runTests, setup }
+}
+
+/** Checks that run the configured commands on a machine. Commands come from the config only. */
+export function commandChecker(repo: Tree, config: RepoConfig, machine: Machine): Checker {
+  const { run, runTests, setup } = checkoutCommands(config, machine)
   // The named commands of `checks` or of `ci`, after the setup passed. `prefix` tells a ci result from a check of the same name.
   const runNamed = async (entries: Record<string, Check>, changed: string[], prefix: string): Promise<CheckResult[]> => {
     const results: CheckResult[] = []
