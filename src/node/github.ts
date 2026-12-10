@@ -40,6 +40,9 @@ export function ghPullRequests(repo: string, baseRef: string, clock: Pick<Clock,
     async ready(pr) {
       if ((JSON.parse(await run(['pr', 'view', String(pr), '--json', 'isDraft'])) as { isDraft: boolean }).isDraft) await run(['pr', 'ready', String(pr)])
     },
+    async update(pr, { body }) {
+      await run(['pr', 'edit', String(pr), '--body-file', '-'], body)
+    },
     // The merge API merges immediately or refuses. gh pr merge can add the PR to a merge queue.
     // The answer gives the merge commit, so the host does not make a second call after the merge.
     merge: (pr, { method, sha }) => mergePull(put, get, `repos/{owner}/{repo}/pulls/${pr}`, method, sha, httpStatus),

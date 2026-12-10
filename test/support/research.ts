@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Contracts } from 'nanocode-ts'
 import { artifactId, isArtifactId } from '../../src/core/artifacts.ts'
-import type { DataStore } from '../../src/core/platform.ts'
+import type { Branches, DataStore } from '../../src/core/platform.ts'
 import { coreSections } from '../../src/core/prereg.ts'
 import type { Channel } from '../../src/core/questions.ts'
 import type { ScanBoxes } from '../../src/core/fanout.ts'
@@ -431,6 +431,8 @@ export async function runResearch(
     scanBoxes?: (local: ScanBoxes) => ScanBoxes
     /** The lease providers of the run, which can use the local scan boxes. */
     leases?: (local: ScanBoxes) => LeaseProviders
+    /** Wraps the branches of the notebook, for example with the rules of another platform. */
+    branches?: (local: Branches) => Branches
     log?: (line: string) => void
   },
 ) {
@@ -453,5 +455,6 @@ export async function runResearch(
   if (options.review) deps.review = options.review
   if (options.leases && deps.scanBoxes) deps.leases = options.leases(deps.scanBoxes)
   if (options.scanBoxes && deps.scanBoxes) deps.scanBoxes = options.scanBoxes(deps.scanBoxes)
+  if (options.branches) deps.branches = options.branches(deps.branches)
   return { deps, pulls: pulls.state, result: await research(input, deps) }
 }

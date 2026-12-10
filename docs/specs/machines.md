@@ -100,8 +100,10 @@ start.
   because vast.ai can have rented: the watchdog of that instance ends it. The rents of one fan-out never ask for the
   same offer. An instance that does not answer over SSH in 20
   minutes goes back, and the pool tries the next offer, 3 boots at most.
-- **A failed rent.** The lease ends. With no other lease, each later start fails with the reason, so the units fail
-  and do not wait. A release lets the pool try again.
+- **A failed rent.** The lease ends, and the pool rents again after 5 minutes. When no lease of the pool was ever
+  ready and no other lease is left, each later start fails with the reason, so the units of a machine that vast.ai
+  cannot give fail and do not wait. A pool that had a ready lease waits instead: a failed rent after that is an outage
+  of the host or of vast.ai, and it must not use the attempts of the units. A release lets the pool try again.
 - **Reach.** The host makes an SSH key for the run (`runs/<id>/lease-ssh/`) and attaches it to the instance. It
   tries the direct port first, then the vast.ai proxy, as `deploy/cluster.sh` of ECDSA.fail. The first connection
   keeps the host key under the alias of the instance, and a later connection refuses another key. The ssh config of
