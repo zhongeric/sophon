@@ -201,6 +201,7 @@ for (const phase of ['analyst', 'dossier'] as const) {
     assert.equal(deps.ledger.get(commitKey('hyp-002')), undefined)
     // The blocked end opens the draft PR, and the ready end of the resume keeps it.
     assert.equal(pulls.state.opened.length, 1)
+    assert.match(pulls.state.opened[0]?.body ?? '', /The first end: blocked\./)
     rmSync(outside)
 
     const result = await research(input, deps)
@@ -212,6 +213,9 @@ for (const phase of ['analyst', 'dossier'] as const) {
     assert.deepEqual(await branch.pending(), { diff: '', changed: [], removed: [] })
     assert.deepEqual(pulls.state.ready, [9])
     assert.equal(pulls.state.opened.length, 1)
+    // The ready end writes the description of G7 into the PR of the blocked end.
+    assert.equal(pulls.state.updated.length, 1)
+    assert.match(pulls.state.updated[0]?.body ?? '', /^- dossier\/hyp-001\.md: outcome [\s\S]*# Holdout lock/)
   })
 }
 

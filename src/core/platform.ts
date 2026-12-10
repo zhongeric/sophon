@@ -110,6 +110,8 @@ export type PullRequests = {
   open(options: { head: string; title: string; body: string }): Promise<{ number: number; url: string }>
   /** Marks a draft PR ready for review. */
   ready(pr: number): Promise<void>
+  /** Replaces the description of a PR. */
+  update(pr: number, options: { body: string }): Promise<void>
   /** Merges the PR only when its head is still `sha`. A refusal by GitHub is a result, not an error. */
   merge(pr: number, options: { method: MergeMethod; sha: string }): Promise<MergeResult>
   comment(pr: number, body: string): Promise<void>

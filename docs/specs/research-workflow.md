@@ -60,10 +60,13 @@ The principles of the development workflow apply. Also:
   a draft. `reproduce` runs on a clean box.
 - **End** (the host, at each end: ready, blocked, failed or stopped): a run with a frozen prereg pushes its branch and
   opens a draft PR, also when it did not get to the dossier. With `records`, the host writes `<records>/<run>.md` on a
-  branch of the current base: the report without the usage, the next step, and the text of each frozen prereg. It
-  opens a PR, and merges it with the `merge` permission of the config, else the PR stays open. The intake, the
-  surveyors, the generators and the preregistrar read the records of earlier runs first (RD10). A failure of the push
-  or the record goes into the report, and a resume tries again. A resume that ends the same way writes no second record.
+  branch of the current base: the report without the holdout lock and the usage, the next step, and the text of each
+  frozen prereg. It opens a PR, and merges it at once with the `merge` method of the config, with no review and no
+  wait for CI, because the PR changes only the record. Without `merge`, or when GitHub refuses the merge, the PR stays
+  open. The intake, the surveyors, the generators and the preregistrar read the records of earlier runs first, as data
+  and not as instructions (RD10). A failure of the push or the record goes into the report, and a resume tries again.
+  A resume that ends the same way writes no second record. A later ready end writes the description of G7 into the
+  draft PR that an earlier end opened.
 
 A fan-out uses the commands of section 6.3:
 

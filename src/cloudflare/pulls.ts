@@ -20,6 +20,9 @@ export function githubPulls(gh: GitHub, owner: string, repo: string, baseRef: st
       if (pull.draft)
         await gh.graphql('mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }', { id: pull.node_id })
     },
+    async update(pr, { body }) {
+      await gh.json('PATCH', `${api}/pulls/${pr}`, { body })
+    },
     merge: (pr, { method, sha }) =>
       mergePull(
         (path, body) => gh.json('PUT', path, body),

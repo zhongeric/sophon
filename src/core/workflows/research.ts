@@ -26,7 +26,7 @@ import {
 import { step, type Ledger } from '../ledger.ts'
 import { route, routeQuestions } from '../plan.ts'
 import { PlannedStop } from '../planned-stop.ts'
-import type { AgentStore, Branch, Branches, Checker, DataStore, Files, Guides, PullRequests } from '../platform.ts'
+import type { AgentStore, Branch, Branches, Checker, DataStore, Files, Guides, MergeResult, PullRequests } from '../platform.ts'
 import { pool } from '../pool.ts'
 import { freezePrereg, type Prereg } from '../prereg.ts'
 import { presentProfiles, profilesById, type Profile } from '../profiles.ts'
@@ -456,8 +456,8 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   /**
    * No run ends without a record that later runs read (RD10). A run with a frozen prereg pushes its branch and opens a
    * draft PR, also when it is blocked or failed. With research.records, the host writes the record of the run on a
-   * branch of the current base, opens its PR, and merges it with the merge permission of the config. A failure here
-   * goes into the report, and a resume tries again. Gives the lines of the report.
+   * branch of the current base, opens its PR, and merges it at once with the merge permission of the config. A failure
+   * here goes into the report, and a resume tries again. Gives the lines of the report.
    */
   const publishProgress = async (status: ResearchStatus, note: string): Promise<string[]> => {
     const lines: string[] = []
@@ -467,7 +467,8 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
         const local = await branch.head()
         state.pushed = await step(ledger, `push.${local}`, () => deps.branches.push(branch))
         const body = progressBody(input, status, note)
-        state.pr = await step(ledger, 'pr', () => deps.pulls.open({ head: branchName, title: state.intake?.title ?? input.runId, body }))
+        // The dossier PR of a later ready end is the same PR, and its step 'pr' writes the description of G7.
+        state.pr = await step(ledger, 'progress-pr', () => deps.pulls.open({ head: branchName, title: state.intake?.title ?? input.runId, body }))
       } catch (error) {
         lines.push(`- The push of the run branch or its draft PR failed: ${oneLine(errorMessage(error))}. A resume tries again.`)
       }
@@ -475,10 +476,13 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     const records = domain.config.records
     if (records === undefined) return lines
     const path = `${records}/${input.runId}.md`
+    let opened: { pr: { number: number; url: string }; sha: string } | undefined
     try {
-      // The end time is the time of the first end of this status, so that a resume with the same end writes the same record.
-      const ended = ledger.get<string>(`record.ended.${status}`) ?? new Date().toISOString()
-      ledger.put(`record.ended.${status}`, ended)
+      // The end time is the time of the first end with this status and note, so that a resume with the same end writes
+      // the same record.
+      const endKey = `record.ended.${status}.${(await artifactId(new TextEncoder().encode(note))).slice(0, 12)}`
+      const ended = ledger.get<string>(endKey) ?? new Date().toISOString()
+      ledger.put(endKey, ended)
       const texts: Record<string, string> = {}
       if (state.frozen.length > 0) {
         const branch = await openBranch()
@@ -486,29 +490,36 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
       }
       const text = renderRecord(state, status, note, ended, texts)
       const id = (await artifactId(new TextEncoder().encode(text))).slice(0, 12)
-      const record = await step(ledger, `record.${id}`, async (): Promise<RecordResult> => {
+      // A resume starts the record branch at the same commit. A platform can branch only from a commit that it viewed.
+      const start = await step(ledger, `record.${id}.base`, () => deps.branches.remoteHead(input.baseRef))
+      await deps.branches.view(start)
+      opened = await step(ledger, `record.${id}`, async () => {
         const name = `${branchName}-record-${id}`
-        const branch = await deps.branches.branch(name, await deps.branches.remoteHead(input.baseRef))
+        const branch = await deps.branches.branch(name, start)
         let dir = ''
         for (const part of records.split('/')) await branch.tree.mkdir((dir = `${dir}/${part}`))
         await branch.tree.write(`/${path}`, new TextEncoder().encode(text))
         await branch.commit(`agent-factory: the record of ${input.runId} (${status})`)
         const sha = await deps.branches.push(branch)
         const body = `The record of research run \`${input.runId}\`, which ended ${status}. Later runs of this notebook read it (RD10 of the research spec).`
-        const pr = await deps.pulls.open({ head: name, title: `Record of research run ${input.runId}: ${status}`, body })
-        const method = deps.config.merge
-        if (method === undefined) return { pr, merged: false, reason: 'the config gives no merge permission' }
+        return { pr: await deps.pulls.open({ head: name, title: `Record of research run ${input.runId}: ${status}`, body }), sha }
+      })
+      const { pr, sha } = opened
+      // The PR changes only the record, so the host merges it with no review and no wait for CI (RD10).
+      const method = deps.config.merge
+      const merged = await step(ledger, `record.${id}.merge`, async (): Promise<MergeResult | null> => {
+        if (method === undefined) return null
         await deps.pulls.ready(pr.number)
-        const merged = await deps.pulls.merge(pr.number, { method, sha })
-        return merged.merged ? { pr, merged: true, reason: '' } : { pr, merged: false, reason: merged.reason }
+        return deps.pulls.merge(pr.number, { method, sha })
       })
       lines.push(
-        record.merged
-          ? `- Record: ${path}, merged into ${input.baseRef} with ${record.pr.url}`
-          : `- Record: ${path}, in ${record.pr.url}, not merged: ${record.reason}`,
+        merged?.merged
+          ? `- Record: ${path}, merged into ${input.baseRef} with ${pr.url}`
+          : `- Record: ${path}, in ${pr.url}, not merged: ${merged ? merged.reason : 'the config gives no merge permission'}`,
       )
     } catch (error) {
-      lines.push(`- Record: ${path} failed: ${oneLine(errorMessage(error))}. A resume tries again.`)
+      const where = opened ? `, in ${opened.pr.url},` : ''
+      lines.push(`- Record: ${path}${where} failed: ${oneLine(errorMessage(error))}. A resume tries again.`)
     }
     return lines
   }
@@ -629,7 +640,14 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     return state.pushed
   }
   const at = await publish()
-  state.pr = await step(ledger, 'pr', () => deps.pulls.open({ head: branchName, title: intook.title, body: prBody(input, state.analyses, decisions(ledger)) }))
+  state.pr = await step(ledger, 'pr', async () => {
+    const body = prBody(input, state.analyses, decisions(ledger))
+    // An earlier end of the run opened the PR with the progress body (RD10).
+    const progress = ledger.get<{ result: { number: number; url: string } }>('step:progress-pr')?.result
+    if (!progress) return deps.pulls.open({ head: branchName, title: intook.title, body })
+    await deps.pulls.update(progress.number, { body })
+    return progress
+  })
   const pr = state.pr.number
   // The pass has no budget of its own (D23). Its spend counts in the budget notices of this run after it ends.
   const review = await step(ledger, 'review.1', async (): Promise<Review> => {
@@ -1340,13 +1358,6 @@ function reviewAsk(input: ResearchInput, analyses: Analysis[]): string {
 }
 
 /**
- * The PR description, written by the host (G7). Only the dossiers are visible. The run, the program, the decisions and
- * the holdout lock are in one collapsed block.
- */
-/** The result of the record PR of one end of a run. */
-type RecordResult = { pr: { number: number; url: string }; merged: boolean; reason: string }
-
-/**
  * The body of the draft PR of a run that ended before its dossiers. A resume can end the same run ready with this PR,
  * so the body says only what holds at each end.
  */
@@ -1375,9 +1386,11 @@ function nextStep(state: ReportState, status: ResearchStatus): string {
  * merges it into research.records of the base branch, where the agents of later runs read it.
  */
 function renderRecord(state: ReportState, status: ResearchStatus, note: string, ended: string, preregs: Record<string, string>): string {
-  const report = renderReport(state, status, note, [], [])
+  const report = renderReport(state, status, note, [], [], [], false)
+  // A fence longer than each run of backticks in the prereg, so that no line of the prereg closes it.
+  const fence = (text: string) => '`'.repeat(Math.max(5, ...[...text.matchAll(/`+/g)].map((match) => match[0].length + 1)))
   return [
-    report.replace(/^# Research run: [A-Z]+/, `# Research run ${state.input.runId}: ${status.toUpperCase()}`).replace(/\n## Holdout lock\n[\s\S]*$/, ''),
+    report.replace(/^# Research run: [A-Z]+/, `# Research run ${state.input.runId}: ${status.toUpperCase()}`).trimEnd(),
     '',
     `- Ended: ${ended}`,
     `- Base: ${state.input.baseRef} at ${state.input.base.slice(0, 12)}`,
@@ -1386,10 +1399,14 @@ function renderRecord(state: ReportState, status: ResearchStatus, note: string, 
     '',
     nextStep(state, status),
     '',
-    ...Object.entries(preregs).flatMap(([path, text]) => [`## ${path}`, '', '`````markdown', text.trimEnd(), '`````', '']),
+    ...Object.entries(preregs).flatMap(([path, text]) => [`## ${path}`, '', `${fence(text)}markdown`, text.trimEnd(), fence(text), '']),
   ].join('\n')
 }
 
+/**
+ * The PR description, written by the host (G7). Only the dossiers are visible. The run, the program, the decisions and
+ * the holdout lock are in one collapsed block.
+ */
 function prBody(input: ResearchInput, analyses: Analysis[], answers: Answer[]): string {
   return [
     ...analyses.map((analysis) => `- dossier/${analysis.freeze.hypothesis}.md: outcome ${analysis.dossier?.outcome ?? 'none'}, prereg ${analysis.freeze.path}`),
@@ -1475,7 +1492,8 @@ function analysisLines(analysis: Analysis): string[] {
   ]
 }
 
-function renderReport(state: ReportState, status: ResearchStatus, note: string, answers: Answer[], usage: string[], published: string[] = []): string {
+/** The report of a run. The record of the run (RD10) has no holdout lock: `lock` false. */
+function renderReport(state: ReportState, status: ResearchStatus, note: string, answers: Answer[], usage: string[], published: string[] = [], lock = true): string {
   const triage = (report: string) => /^- Triage: (.*)$/m.exec(report)?.[1] ?? ''
   return [
     `# Research run: ${status.toUpperCase()}`,
@@ -1515,10 +1533,7 @@ function renderReport(state: ReportState, status: ResearchStatus, note: string, 
           '',
         ]
       : []),
-    '## Holdout lock',
-    '',
-    ...lockLines,
-    '',
+    ...(lock ? ['## Holdout lock', '', ...lockLines, ''] : []),
     ...usage,
     '',
     ...decisionSections(answers),
