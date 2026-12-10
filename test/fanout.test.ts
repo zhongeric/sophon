@@ -22,6 +22,7 @@ import {
 } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { PlannedStop } from '../src/core/planned-stop.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { unavailableWaitMs, unavailableWindowMs } from '../src/core/unavailable.ts'
 import type { PlanUnit } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
@@ -56,10 +57,10 @@ const unit = (id: string, targets: string[] = []): PlanUnit => ({ id, targets, e
 
 /**
  * What each attempt of a unit does, in order: done after one running poll (ok), a bad last line, a wrong hash, exit 2,
- * exit 75 (a service did not answer), exit null, the box loses the job, it runs until the kill, the start is full, the
- * start throws, or the first poll throws.
+ * exit 75 (a service did not answer), exit 78 (the setup of the box failed), exit null, the box loses the job, it runs
+ * until the kill, the start is full, the start throws, or the first poll throws.
  */
-type Kind = 'ok' | 'bad-line' | 'bad-hash' | 'exit' | 'unavailable' | 'timeout' | 'missing' | 'hang' | 'full' | 'start-error' | 'poll-error'
+type Kind = 'ok' | 'bad-line' | 'bad-hash' | 'exit' | 'unavailable' | 'setup' | 'timeout' | 'missing' | 'hang' | 'full' | 'start-error' | 'poll-error'
 
 function fakeBoxes(kinds: Record<string, Kind[]>) {
   const started: { slot: string; command: string; timeoutMs: number; inputs: string[] }[] = []
@@ -90,6 +91,7 @@ function fakeBoxes(kinds: Record<string, Kind[]>) {
       if (state.kind === 'hang' || state.polls === 1) return { state: 'running' }
       if (state.kind === 'exit') return done(2, 'boom')
       if (state.kind === 'unavailable') return done(75, 'error: IRSA timed out after 3 attempts')
+      if (state.kind === 'setup') return done(78, 'numpy needs Python 3.11\n[host] the setup exited with code 1')
       if (state.kind === 'timeout') return done(null, '[host] killed')
       const text = `rows of ${slot}`
       files.set(`${slot}:out.txt`, bytes(text))
@@ -187,6 +189,28 @@ test('fanout: a job whose service does not answer (exit 75) starts again after 1
   assert.equal(failed?.status, 'failed')
   assert.match(failed?.reason ?? '', /^a service did not answer for 24 hours\. The last reason: the unit exited with code 75/)
   assert.ok(always.started.length > 100 && always.started.length <= unavailableWindowMs / unavailableWaitMs + 1, String(always.started.length))
+})
+
+test('fanout: a failed setup of the box stops the fan-out with SetupFailed, and after the fix the attempt does not count (RD12)', async () => {
+  const { boxes, started } = fakeBoxes({ u1: ['setup', 'exit', 'exit', 'exit', 'ok'] })
+  const ledger = memoryLedger()
+  const { options } = fanOut(boxes, ledger)
+  await assert.rejects(
+    runUnits([unit('u1')], options),
+    (error) => error instanceof SetupFailed && /^the setup on the scan box of the unit u1 failed\. Fix the setup .*\n.*\[host\] the setup exited with code 1$/s.test(error.message),
+  )
+  const attempts = ledger.get<{ setup?: true }[]>(`attempts.unit.c0ffee.${'a'.repeat(64)}.u1`) ?? []
+  assert.deepEqual(attempts.map((attempt) => attempt.setup ?? false), [true])
+  // The resume after the fix: three failed attempts and a pass, because the setup attempt does not count.
+  const [result] = await runUnits([unit('u1')], options)
+  assert.equal(result?.status, 'done')
+  assert.equal(started.length, 5)
+
+  // A pool that cannot give a machine throws SetupFailed at the start, and no attempt is recorded.
+  const broken = { ...boxes, start: async () => Promise.reject(new SetupFailed('the lease cpu-1 failed: vast.ai has no offer')) }
+  const empty = memoryLedger()
+  await assert.rejects(runUnits([unit('u2')], fanOut(broken, empty).options), /vast\.ai has no offer/)
+  assert.equal(empty.get(`attempts.unit.c0ffee.${'a'.repeat(64)}.u2`), undefined)
 })
 
 test('fanout: a full pool waits one poll interval and tries again without counting an attempt', async () => {

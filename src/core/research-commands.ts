@@ -1,5 +1,6 @@
 import { commandOptions, quote, setupOnce, type Machine, type RepoConfig } from './checks.ts'
 import { fillCommand, type ResearchConfig } from './research.ts'
+import { SetupFailed, setupEnd, setupText } from './setup-check.ts'
 import { ServiceUnavailable, unavailableExit, unavailableText } from './unavailable.ts'
 
 /** The domain commands of stages 6 and 11 (section 6.3 of docs/specs/research-workflow.md). */
@@ -280,8 +281,9 @@ export async function runDomainCommand(
 
 /**
  * Runs the setup one time for each machine, then the command with the check environment and the timeout of
- * research.timeouts for `name`, else that of the checks. `problem` is set when the setup or the command failed. A
- * command that exits with unavailableExit throws ServiceUnavailable, so that its step does not end (RD11).
+ * research.timeouts for `name`, else that of the checks. `problem` is set when the command failed. A failed setup
+ * throws SetupFailed (RD12), and a command that exits with unavailableExit throws ServiceUnavailable (RD11), so that
+ * the step does not end.
  */
 async function runOnMachine(config: RepoConfig, machine: Machine, name: DomainCommand | 'plan' | 'fetch' | 'merge', command: string) {
   const options = commandOptions(config)
@@ -291,7 +293,7 @@ async function runOnMachine(config: RepoConfig, machine: Machine, name: DomainCo
     setups.set(machine, setup)
   }
   const failed = await setup()
-  if (failed) return { exit_code: failed.exit_code, output: failed.output, problem: exitProblem(`the setup ${config.setup}`, failed.exit_code) }
+  if (failed) throw new SetupFailed(setupText('a clean checkout', config.setup ?? '', setupEnd(failed.exit_code), failed.output))
   const { exit_code, output } = await machine.run(command, { ...options, timeoutMs: config.research?.timeouts?.[name] ?? options.timeoutMs })
   if (exit_code === unavailableExit) throw new ServiceUnavailable(unavailableText(name, output))
   return { exit_code, output, problem: exit_code === 0 ? null : exitProblem(name, exit_code) }

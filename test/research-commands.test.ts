@@ -23,6 +23,7 @@ import {
   unitCommand,
 } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { ServiceUnavailable } from '../src/core/unavailable.ts'
 
 const hash = (char: string) => char.repeat(64)
@@ -118,16 +119,17 @@ test('a domain command takes its own timeout from research.timeouts, and the set
   assert.equal(fallback.calls[0]?.timeoutMs, 30 * 60_000)
 })
 
-test('the setup runs one time for each machine, and a failed setup fails the command', async () => {
+test('the setup runs one time for each machine, and a failed setup throws SetupFailed with its output (RD12)', async () => {
   const { machine, calls } = fakeMachine({ 'make setup': { exit_code: 0, output: '' }, 'search': ok({ recall: 1, outputs: {} }) })
   const withSetup = { ...config, setup: 'make setup' }
   for (const name of ['known', 'inject', 'reproduce'] as const) await runDomainCommand(withSetup, machine, name, 'prereg/hyp-001-v1.md')
   assert.deepEqual(calls.map((call) => call.command.split(' ')[0]), ['make', 'search', 'search', 'search'])
 
-  const failed = await run({ 'make setup': { exit_code: 2, output: 'no compiler' } }, 'known', { setup: 'make setup' })
-  assert.equal(failed.exit_code, 2)
-  assert.equal(failed.output, 'no compiler')
-  assert.match(failed.problem ?? '', /the setup make setup exited with code 2/)
+  // The environment of the run is not a result: the step does not end, and the run stops with the cause.
+  await assert.rejects(
+    run({ 'make setup': { exit_code: 2, output: 'Python 3.10 is too old' } }, 'known', { setup: 'make setup' }),
+    (error) => error instanceof SetupFailed && error.message === 'the setup `make setup` on a clean checkout exited with code 2. Fix the setup of the notebook or of the machine, then resume the run (RD12):\nPython 3.10 is too old',
+  )
 })
 
 test('a known recall equal to the threshold passes, with the outputs of known and inject', async () => {
@@ -406,8 +408,7 @@ test('plan, fetch and merge take their own timeouts from research.timeouts, and 
   const other = fakeMachine(replies)
   await runFetch({ ...fanOutConfig, research: { ...fanOutResearch, timeouts: { plan: 60_000 } } }, other.machine, prereg, 'T-1')
   assert.equal(other.calls[0]?.timeoutMs, 5_000)
-  const failed = await runPlan({ ...fanOutConfig, setup: 'make setup' }, fakeMachine({ 'make setup': { exit_code: 2, output: 'no compiler' } }).machine, prereg)
-  assert.match(failed.problem ?? '', /the setup make setup exited with code 2/)
+  await assert.rejects(runPlan({ ...fanOutConfig, setup: 'make setup' }, fakeMachine({ 'make setup': { exit_code: 2, output: 'no compiler' } }).machine, prereg), SetupFailed)
   await assert.rejects(runPlan(config, other.machine, prereg), /has no plan command/)
 })
 
