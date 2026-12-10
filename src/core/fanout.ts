@@ -78,10 +78,10 @@ export type UnitConflict = { key: string; unit: string; first: string; second: s
  * `temporary`: the job exited with unavailableExit, so the attempt does not count, and the next one waits until `retryAt`.
  * `setup`: the setup of its box failed, so the attempt does not count, and the run stops (RD12).
  */
-type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true; temporary?: true; retryAt?: number; setup?: true }
+type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true; temporary?: true; retryAt?: number; setup?: true; limit?: number; timedOut?: true }
 
 /** `endedAt`: the end of the job that the box gave. `alive`: the kill of the job failed, so the job can still run. */
-type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string; temporary?: true; setup?: true }) & { endedAt?: number; alive?: true }
+type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string; temporary?: true; setup?: true; timedOut?: true }) & { endedAt?: number; alive?: true }
 
 const conflictsKey = 'unit-conflicts'
 
@@ -89,6 +89,19 @@ const conflictsKey = 'unit-conflicts'
 export function attemptLimit(expectedSeconds: number, unitTimeoutMs: number | undefined, maxUnitMs: number): number {
   return Math.max(1, Math.floor(Math.min(3 * expectedSeconds * 1000, unitTimeoutMs ?? Number.POSITIVE_INFINITY, maxUnitMs)))
 }
+
+/** The largest time limit of a later attempt: the smaller of research.timeouts.unit and the box limit. */
+const limitCap = (unitTimeoutMs: number | undefined, maxUnitMs: number) => Math.max(1, Math.floor(Math.min(unitTimeoutMs ?? Number.POSITIVE_INFINITY, maxUnitMs)))
+
+/** True when the attempt ran over its time limit. An attempt of an older ledger gives it only in its reason. */
+const timedOut = (attempt: Attempt) => attempt.timedOut === true || /in its time limit of \d+ ms|over its time limit of \d+ ms/.test(attempt.reason ?? '')
+
+/**
+ * The time limit of the next attempt: two times the limit for each earlier attempt that ran over its limit, up to
+ * `maxLimit`. Machines of one type differ in speed, so a unit that is slow on one machine is not a failed unit (RD13).
+ */
+const nextLimit = (job: Pick<Job, 'limit' | 'maxLimit'>, attempts: Attempt[]) =>
+  Math.max(job.limit, Math.min(job.maxLimit, job.limit * 2 ** attempts.filter(timedOut).length))
 
 /** The reason to refuse a plan, or null. A scan box never gets a target of the holdout file (RG1). */
 export function holdoutRefusal(targets: string[], holdout: string[]): string | null {
@@ -304,6 +317,7 @@ export function runUnits(units: PlanUnit[], fanOut: FanOut): Promise<UnitResult[
       key: unitKey(fanOut, unit.id),
       meter: (number) => `unit.${fanOut.prereg.hypothesis}.${fanOut.round}.${unit.id}.${number}`,
       limit: attemptLimit(unit.expected_seconds, fanOut.config.research?.timeouts?.unit, fanOut.boxes.maxUnitMs),
+      maxLimit: limitCap(fanOut.config.research?.timeouts?.unit, fanOut.boxes.maxUnitMs),
       command,
       retrySlot: (number) => slotName(fanOut.runId, unit.id, number),
       inputs: () => fanOut.inputs(unit),
@@ -365,6 +379,7 @@ export function runSweepFetches(targets: SweepTarget[], parallel: number, inputs
     key: sweepFetchKey(sweep, id),
     meter: (number) => `sweep-fetch.${sweep.prereg.hypothesis}.${id}.${number}`,
     limit: Math.max(1, Math.min(timeout, sweep.boxes.maxUnitMs)),
+    maxLimit: Math.max(1, Math.min(timeout, sweep.boxes.maxUnitMs)),
     command: sweepFetchCommand(sweep.config, sweep.prereg.path, target),
     egress: true,
     retrySlot: (number) => poolSlot(slots, id, number),
@@ -385,6 +400,7 @@ export function runSweepUnits(units: PlanUnit[], parallel: number, inputs: (unit
     key: sweepUnitKey(sweep, unit.id),
     meter: (number) => `sweep-unit.${sweep.prereg.hypothesis}.${unit.id}.${number}`,
     limit: attemptLimit(unit.expected_seconds, sweep.config.research?.timeouts?.unit, sweep.boxes.maxUnitMs),
+    maxLimit: limitCap(sweep.config.research?.timeouts?.unit, sweep.boxes.maxUnitMs),
     command: sweepUnitCommand(sweep.config, sweep.prereg.path, unit.id),
     retrySlot: (number) => poolSlot(slots, unit.id, number),
     inputs: () => inputs(unit),
@@ -407,7 +423,9 @@ type Job = {
   kind: 'unit' | 'fetch'
   key: string
   meter(number: number): string
+  /** The time limit of the first attempt, and the largest limit of a later attempt (`maxLimit`). */
   limit: number
+  maxLimit: number
   command: string
   egress?: true
   retrySlot(number: number): string
@@ -457,7 +475,9 @@ function jobLanes(keys: string[], pool: string, ledger: Ledger): Lanes {
  * goes to a new slot. A full pool is not an attempt. A replay polls the job of the last recorded attempt and does not
  * start it again. An exit with unavailableExit is not an attempt either: the job starts again after unavailableWaitMs,
  * and fails only when its service did not answer for unavailableWindowMs (RD11). A failed setup of the box, or a pool
- * that cannot give a machine, throws SetupFailed: the environment of the run is not a result of the unit (RD12).
+ * that cannot give a machine, throws SetupFailed: the environment of the run is not a result of the unit (RD12). After
+ * an attempt that ran over its time limit, the next attempt gets two times the limit (nextLimit), and the attempt
+ * counts only when its limit was already the largest (RD13).
  */
 async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResult> {
   const { ledger, boxes } = runner
@@ -477,7 +497,7 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
     let number = attempts.length
     if (attempt === undefined || attempt.reason !== undefined) {
       const waited = attempts.filter((item) => item.temporary)
-      const counted = attempts.filter((item) => !item.temporary && !item.setup).length
+      const counted = attempts.filter((item) => !item.temporary && !item.setup && !(timedOut(item) && (item.limit ?? job.limit) < job.maxLimit)).length
       if (counted > maxRestarts)
         return { id: job.name, status: 'failed', attempts: attempts.length, reason: `${counted} attempts failed. The last reason: ${attempt?.reason ?? ''}`, outputs: {} }
       const first = waited[0]?.startedAt
@@ -490,9 +510,10 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
       number = attempts.length + 1
       const slot = number === 1 ? (lane ??= lanes.take()) : job.retrySlot(number)
       inputs ??= await job.inputs()
+      const limit = nextLimit(job, attempts)
       let started: { job: string } | { full: true }
       try {
-        started = await boxes.start(slot, { inputs, command: job.command, timeoutMs: job.limit, ...(job.egress ? { egress: true as const } : {}) })
+        started = await boxes.start(slot, { inputs, command: job.command, timeoutMs: limit, ...(job.egress ? { egress: true as const } : {}) })
       } catch (error) {
         if (error instanceof SetupFailed) throw error
         const reason = `the start failed: ${message(error)}`
@@ -507,7 +528,8 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
         await pause()
         continue
       }
-      attempt = { slot, startedAt: now() }
+      attempt = { slot, startedAt: now(), ...(limit !== job.limit ? { limit } : {}) }
+      if (limit !== job.limit) runner.log(`${job.kind} ${job.name}, attempt ${number}: a time limit of ${limit} ms, after ${attempts.filter(timedOut).length} attempts over their limit`)
       ledger.put(attemptsKey, [...attempts, attempt])
       startCompute(ledger, `${key}.${number}`, job.meter(number), boxes.instance, attempt.startedAt)
     }
@@ -529,7 +551,10 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
       return recordUnitResult(ledger, key, { id: job.name, status: 'done', attempts: number, outputs: outcome.outputs, ...passes })
     }
     const temporary = outcome.temporary ? { temporary: true as const, retryAt: now() + unavailableWaitMs } : {}
-    ledger.put(attemptsKey, [...attempts.slice(0, number - 1), { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}), ...temporary, ...(outcome.setup ? { setup: true as const } : {}) }])
+    ledger.put(attemptsKey, [
+      ...attempts.slice(0, number - 1),
+      { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}), ...temporary, ...(outcome.setup ? { setup: true as const } : {}), ...(outcome.timedOut ? { timedOut: true as const } : {}) },
+    ])
     if (outcome.setup) throw new SetupFailed(outcome.reason)
     runner.log(`${job.kind} ${job.name}, attempt ${number}: ${outcome.reason}${outcome.temporary ? `. It starts again in ${Math.round(unavailableWaitMs / 60_000)} minutes, and the attempt does not count` : ''}`)
   }
@@ -541,7 +566,8 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
  */
 async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => number, pause: () => Promise<void>, seen: (at: number) => void): Promise<Outcome> {
   const { boxes } = runner
-  const { limit, kind } = job
+  const { kind } = job
+  const limit = attempt.limit ?? job.limit
   let seenAt = attempt.seenAt ?? attempt.startedAt
   let keptAt = seenAt
   for (;;) {
@@ -562,11 +588,11 @@ async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => num
         await pause()
         continue
       }
-      return stop(runner, job, attempt.slot, `the ${kind} ran over its time limit of ${limit} ms`)
+      return { ...(await stop(runner, job, attempt.slot, `the ${kind} ran over its time limit of ${limit} ms`)), timedOut: true }
     }
     const { exit_code: exitCode, output, ended_at: endedAt } = polled.result
     const ended = endedAt === undefined ? {} : { endedAt }
-    if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, ...ended }
+    if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, timedOut: true, ...ended }
     if (exitCode === unavailableExit) return { reason: unavailableText(`the ${kind}`, output), temporary: true, ...ended }
     if (exitCode === setupExit) return { reason: setupText(`the scan box of the ${kind} ${job.name}`, '', 'failed', output), setup: true, ...ended }
     if (exitCode !== 0) return { reason: `the ${kind} exited with code ${exitCode}`, ...ended }

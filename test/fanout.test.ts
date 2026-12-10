@@ -160,7 +160,7 @@ test('fanout: over-time, a lost box and a non-zero exit each count as an attempt
 })
 
 test('fanout: after 3 restarts the unit fails with the last reason, and a bad last line and a wrong hash count', async () => {
-  const { boxes, started } = fakeBoxes({ u1: ['bad-line', 'bad-hash', 'timeout', 'missing', 'ok'] })
+  const { boxes, started } = fakeBoxes({ u1: ['bad-line', 'bad-hash', 'exit', 'missing', 'ok'] })
   const { options } = fanOut(boxes, memoryLedger())
   const [result] = await runUnits([unit('u1')], options)
   assert.equal(result?.status, 'failed')
@@ -211,6 +211,36 @@ test('fanout: a failed setup of the box stops the fan-out with SetupFailed, and 
   const empty = memoryLedger()
   await assert.rejects(runUnits([unit('u2')], fanOut(broken, empty).options), /vast\.ai has no offer/)
   assert.equal(empty.get(`attempts.unit.c0ffee.${'a'.repeat(64)}.u2`), undefined)
+})
+
+test('fanout: after an attempt over its time limit, the next one gets two times the limit and the attempt does not count, up to the box limit (RD13)', async () => {
+  // The fake boxes have a limit of 60 s, and the first limit is 3 s: 3, 6, 12, 24, 48 and then 60 s.
+  const { boxes, started } = fakeBoxes({ u1: ['hang', 'timeout', 'hang', 'hang', 'hang', 'ok'] })
+  const ledger = memoryLedger()
+  const { options } = fanOut(boxes, ledger)
+  const [result] = await runUnits([unit('u1')], options)
+  assert.equal(result?.status, 'done')
+  assert.deepEqual(started.map((entry) => entry.timeoutMs), [3000, 6000, 12000, 24000, 48000, 60000])
+  const attempts = ledger.get<{ limit?: number; timedOut?: true }[]>(`attempts.unit.c0ffee.${'a'.repeat(64)}.u1`) ?? []
+  assert.deepEqual(attempts.map((attempt) => [attempt.limit ?? 3000, attempt.timedOut ?? false]), [[3000, true], [6000, true], [12000, true], [24000, true], [48000, true], [60000, false]])
+
+  // At the box limit, an attempt over the limit counts, so a unit that never ends fails.
+  const never = fakeBoxes({ u2: Array<Kind>(20).fill('hang') })
+  const [failed] = await runUnits([unit('u2')], fanOut(never.boxes, memoryLedger()).options)
+  assert.equal(failed?.status, 'failed')
+  assert.match(failed?.reason ?? '', /^4 attempts failed\. The last reason: the unit ran over its time limit of 60000 ms$/)
+  assert.equal(never.started.length, 9)
+})
+
+test('fanout: an attempt over its time limit in an older ledger, with only its reason, also doubles the next limit', async () => {
+  const ledger = memoryLedger()
+  const key = `attempts.unit.c0ffee.${'a'.repeat(64)}.u1`
+  const old = (n: number) => ({ slot: `run-1/u1-${n}`, startedAt: 1, reason: 'the unit did not finish in its time limit of 3000 ms' })
+  ledger.put(key, [old(1), old(2), { slot: 'run-1/u1-3', startedAt: 1, reason: 'the box of run-1/u1-3 lost the job' }])
+  const { boxes, started } = fakeBoxes({ u1: ['ok'] })
+  const [result] = await runUnits([unit('u1')], fanOut(boxes, ledger).options)
+  assert.equal(result?.status, 'done')
+  assert.deepEqual(started.map((entry) => [entry.slot, entry.timeoutMs]), [['run-1/u1-4', 12000]])
 })
 
 test('fanout: a full pool waits one poll interval and tries again without counting an attempt', async () => {
