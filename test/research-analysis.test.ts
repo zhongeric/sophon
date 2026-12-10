@@ -90,15 +90,17 @@ for (const operation of ['remove', 'rename'] as const) {
   })
 }
 
-test('research: an analysis that fails two times blocks the run before the push', { timeout: 300_000 }, async (t) => {
+test('research: an analysis that fails two times blocks the run, which pushes its branch and opens a draft PR (RD10)', { timeout: 300_000 }, async (t) => {
   const { result, origin, pulls, turns } = await analysisRun(t, 'a2', { noAnalysis: true })
   assert.equal(result.status, 'blocked', result.report)
-  assert.match(result.report, /Analysis round 2 of hyp-001 failed: analyze gives no output\. The run did not push the branch and opened no PR\./)
-  assert.match(result.report, /\(local, not pushed\)/)
+  assert.match(result.report, /Analysis round 2 of hyp-001 failed: analyze gives no output\. The branch and a draft PR keep the work of the run/)
+  assert.match(result.report, /\(pushed at [0-9a-f]{12}\)/)
   assert.equal(builderTurns(turns).length, 3)
   assert.ok(!turns.some((turn) => turn.role === 'skeptic'))
-  assert.equal(refs(origin), 'refs/heads/main\n')
-  assert.deepEqual(pulls.opened, [])
+  assert.equal(refs(origin), 'refs/heads/factory/research-a2\nrefs/heads/main\n')
+  assert.deepEqual(pulls.opened.map((pr) => pr.head), ['factory/research-a2'])
+  assert.match(pulls.opened[0]?.body ?? '', /The first end: blocked\. Analysis round 2 of hyp-001 failed/)
+  assert.deepEqual(pulls.ready, [])
 })
 
 test('research: after an analyst change, only the analysis runs again when the reads of known and inject are outside analysis/<id>/', { timeout: 300_000 }, async (t) => {
@@ -128,11 +130,12 @@ test('research: the analysis build runs no ci commands of the notebook', { timeo
   assert.match(result.report, /Analysis round \d at [0-9a-f]{12}: PASS/)
 })
 
-test('research: a reproduction without the analysis hash blocks the run before the push', { timeout: 300_000 }, async (t) => {
+test('research: a reproduction without the analysis hash blocks the run, and its PR stays draft', { timeout: 300_000 }, async (t) => {
   const { result, origin, pulls } = await analysisRun(t, 'a4', {}, { reproduce: `OMIT_ANALYSIS=1 ${researchConfig.commands.reproduce}` })
   assert.equal(result.status, 'blocked', result.report)
-  assert.match(result.report, /The reproduction on a clean checkout of [0-9a-f]{12} failed/)
+  assert.match(result.report, /The reproduction on a clean checkout of [0-9a-f]{12} failed, so the PR stays draft/)
   assert.match(result.report, /out\/hyp-001\/analysis\.txt: reproduce gave no hash/)
-  assert.equal(refs(origin), 'refs/heads/main\n')
-  assert.deepEqual(pulls.opened, [])
+  assert.equal(refs(origin), 'refs/heads/factory/research-a4\nrefs/heads/main\n')
+  assert.equal(pulls.opened.length, 1)
+  assert.deepEqual(pulls.ready, [])
 })

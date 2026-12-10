@@ -256,6 +256,7 @@ export function fakePulls(ci: boolean[] = [false], options: { stale?: boolean; m
   const state = {
     opened: [] as { head: string; title: string; body: string }[],
     ready: [] as number[],
+    updated: [] as { pr: number; body: string }[],
     merges: [] as MergeCall[],
     comments: [] as string[],
     shas: [] as string[],
@@ -272,6 +273,9 @@ export function fakePulls(ci: boolean[] = [false], options: { stale?: boolean; m
     },
     async ready(pr) {
       state.ready.push(pr)
+    },
+    async update(pr, { body }) {
+      state.updated.push({ pr, body })
     },
     async merge(pr, { method, sha }) {
       const call = { pr, method, sha }
