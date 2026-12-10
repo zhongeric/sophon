@@ -76,6 +76,8 @@ A fan-out uses the commands of section 6.3:
   egress. A unit whose fetch failed fails without a start. The data files go to the data store.
 - Each unit and each stage 7 fetch is a ledger step. A unit over its time limit, on a lost box, or with a non-zero exit
   starts again on another box, at most 3 times, then `merge` gets it as failed. Exit code 75 is not an attempt (RD11).
+  After an attempt over its time limit, the next attempt gets two times that limit, up to the box limit and
+  `timeouts.unit`. Such an attempt counts only when its limit was already the largest (RD13).
 - `merge` runs on a new clean checkout, with the declared outputs of each done fetch at their paths. A `fetch` output
   in the units directory, or a file and a directory at the same path, fails the round.
 
@@ -295,6 +297,7 @@ The last line of a command output that is not empty is a JSON object:
 | RD10 | A blocked run keeps its work local, or publishes it | Publishes it. The progress of each run is visible to later runs: a record on the base branch, and the branch and a draft PR of a run with a frozen prereg. A later run builds on it, and does not repeat a dead end. |
 | RD11 | An outside service that does not answer: a failed round, or a wait | A wait. A domain command exits 75, and the host runs the step again later (section 6.3). A slow or down archive is not a result of the research, so it never ends a run as blocked. The domain says which failures are temporary, so the host needs no rule of any archive. |
 | RD12 | A failed setup: a failed round, or a stop of the run | A stop, with the cause. A setup is the environment of the run: a version that does not match or a missing tool is never a research result, and the builder cannot fix it. The run checks the setup on each kind of machine before its first turn, so that such an error stops it in the first minutes and not after hours of work. |
+| RD13 | A unit over its time limit: a failed attempt, or a longer limit | A longer limit. Rented machines of one type differ in speed by 3 to 5 times (the CPU leases of droplet runs R3 and R4), and the expected time of a unit comes from the domain before it sees the data. A slow machine is the environment of the run, not a failed unit, so each timeout doubles the next limit, and only a timeout at the largest limit counts. |
 
 ## 10. Gaps
 
