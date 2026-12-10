@@ -19,8 +19,8 @@ const offer = (id: number, usd: number): VastOffer => ({ id, dph_total: usd, gpu
 
 /**
  * A vast.ai account in memory. An instance runs after `boot` looks at it ('never': it never runs). `offers` gives the
- * answer of each search, and the last one again. With `network.offline`, each call of an instance fails, as when the
- * host has lost its network.
+ * answer of each search, and the last one again. With `network.offline`, each search and each call of an instance
+ * fails, as when the host has lost its network.
  */
 function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; instances?: VastInstance[]; refuse?: number[]; lose?: number[] } = {}) {
   const instances = new Map<number, VastInstance & { looks: number }>((options.instances ?? []).map((item) => [item.id, { ...item, looks: 0 }]))
@@ -33,6 +33,7 @@ function fakeVast(options: { offers?: VastOffer[][]; boot?: number | 'never'; in
   }
   const api: VastApi = {
     async offers(query) {
+      if (network.offline) throw new Error('vast.ai GET /api/v0/bundles/ failed: fetch failed')
       record.queries.push(query)
       return (searches.length > 1 ? searches.shift() : searches[0]) ?? []
     },
@@ -386,6 +387,30 @@ test('leases: when the host loses its network, a failed poll counts as running u
   vast.network.offline = true
   clock.now += leaseEndMs + 60_000
   assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
+})
+
+test('leases: a pool that had a lease waits through a long outage: a failed rent fails no start, and the pool rents again after 5 minutes', async (t) => {
+  const vast = fakeVast()
+  const state: LeaseState = { running: true }
+  const { pool, clock } = leases(t, vast, state)
+  const boxes = pool('gpu', gpu)
+  await started(boxes, 'p/lane_0', unit('sleep 1'))
+  // An outage past the end time: the lease ends, and the rent for the next slot fails.
+  state.fail = true
+  vast.network.offline = true
+  clock.now += leaseEndMs + 60_000
+  assert.deepEqual(await boxes.poll('p/lane_0'), { state: 'missing' })
+  for (let tries = 0; tries < 200; tries++) {
+    assert.deepEqual(await boxes.start('p/p_2', unit('true')), { full: true })
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.deepEqual(vast.record.created.length, 1)
+  // The network comes back. After the wait of a failed rent, the slot gets a new lease.
+  state.fail = false
+  vast.network.offline = false
+  clock.now += 5 * 60_000
+  await started(boxes, 'p/p_2', unit('true'))
+  assert.deepEqual(vast.record.created.length, 2)
 })
 
 test('leases: a lease that cannot kill its job ends, and the next start rents a new lease, so the fan-out does not wait for ever', async (t) => {

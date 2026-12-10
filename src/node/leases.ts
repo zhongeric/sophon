@@ -233,6 +233,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
   let generation = 0
   let retryAt = 0
   let broken: string | undefined
+  /** A lease of the pool got ready, so its machine and its offers work: a later failed rent is an outage. */
+  let worked = false
 
   const slotOf = (lease: Lease, slot: string) =>
     scanSlot(lease.box!, { read: () => states.get(slot) ?? null, save: (state) => void states.set(slot, state) }, slot, { env: lease.env, maxUnitMs: leaseMaxUnitMs })
@@ -424,6 +426,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
         checkReleased(lease)
         if (lease.state === 'ended') return
         lease.state = 'ready'
+        worked = true
         bind(lease, undefined)
         options.log(`lease ${lease.tag}: ready`)
         return
@@ -434,7 +437,9 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
       const reason = `the lease ${lease.tag} failed: ${errorMessage(error)}`
       await end(lease, reason)
       retryAt = now() + rentRetryMs
-      if (leases.length === 0) broken = reason
+      // An outage of the host or of vast.ai must not use the attempts of the units, so only a pool that never had a
+      // lease fails its starts.
+      if (leases.length === 0 && !worked) broken = reason
     }
   }
 
