@@ -76,6 +76,7 @@ import { runSweep, type SweepResult } from '../research-sweep.ts'
 import { fansOut, type ResearchDomain } from '../research.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
+import { ServiceUnavailable } from '../unavailable.ts'
 import {
   budgetGate,
   checkPriced,
@@ -960,7 +961,8 @@ async function postNotice(deps: ResearchDeps, runId: string, notice: string): Pr
 
 /**
  * Runs a command on a run box under a compute entry of `step` and the box copy, when the platform meters run boxes. A
- * planned stop or a pause keeps the entry open, because the next call on the same copy continues the same job. A new
+ * planned stop or a pause keeps the entry open, because the next call on the same copy continues the same job. A
+ * ServiceUnavailable ends the entry: the command ended, and the run waits before it runs the command again. A new
  * copy runs the command again, so it gets a new entry, and the open entry of the earlier copy ends. The entry ends at
  * the end of the job when the box keeps it, so that the time of a pause after the job does not count.
  */
@@ -976,7 +978,7 @@ async function metered<T>(deps: ResearchDeps, step: string, box: Pick<ResearchBo
   try {
     result = await run()
   } catch (error) {
-    if (!(error instanceof PlannedStop || error instanceof PausedError)) finishCompute(deps.ledger, key)
+    if (!(error instanceof PlannedStop || error instanceof PausedError) || error instanceof ServiceUnavailable) finishCompute(deps.ledger, key)
     throw error
   }
   // The clock of the box is not the clock of the host, so the end is never after this call.

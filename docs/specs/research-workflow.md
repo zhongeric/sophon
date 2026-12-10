@@ -75,7 +75,7 @@ A fan-out uses the commands of section 6.3:
 - Stage 7: `fetch` runs on scan boxes with egress, in a pool of `fetch_parallel`. The units run on scan boxes without
   egress. A unit whose fetch failed fails without a start. The data files go to the data store.
 - Each unit and each stage 7 fetch is a ledger step. A unit over its time limit, on a lost box, or with a non-zero exit
-  starts again on another box, at most 3 times, then `merge` gets it as failed.
+  starts again on another box, at most 3 times, then `merge` gets it as failed. Exit code 75 is not an attempt (RD11).
 - `merge` runs on a new clean checkout, with the declared outputs of each done fetch at their paths. A `fetch` output
   in the units directory, or a file and a directory at the same path, fails the round.
 
@@ -219,6 +219,11 @@ The last line of a command output that is not empty is a JSON object:
   paths, the host does not run the calibration again (stages 6 and 9).
 - A non-zero exit, a timeout, or a last line without this shape fails the round. The failure text gives the end of the
   output.
+- Exit code 75 (EX_TEMPFAIL) is not a failure: an outside service that the command needs did not answer after the
+  retries of the command, for example a timeout, a lost connection or an HTTP 5xx (RD11). The step does not end, and the
+  run runs it again after 10 minutes. The Node host waits in its process for up to 24 hours, then pauses the run (exit
+  3), and `--run` resumes it. On Cloudflare, the run pauses, and its alarm tries again 10 minutes later. A unit or a
+  stage 7 fetch that exits 75 starts again after 10 minutes without an attempt, and fails after 24 hours.
 - An analysis also fails when its `outputs` is empty, or when it gives a calibration output path with a different hash.
   `analyze` does not read the holdout.
 - `reproduce` on a clean checkout must give the same hashes as the calibration and the analysis. A missing hash fails.
@@ -283,6 +288,7 @@ The last line of a command output that is not empty is a JSON object:
 | RD8 | One model tier, or tiers | One allowed list for all workflows (SD10 of the swarm spec). The family swap applies to skeptics. |
 | RD9 | Web search for research roles: off under the holdout lock, or open | Open. Web search runs at the provider, outside the egress and the lock. The user accepts that it can reach holdout data (RG10). |
 | RD10 | A blocked run keeps its work local, or publishes it | Publishes it. The progress of each run is visible to later runs: a record on the base branch, and the branch and a draft PR of a run with a frozen prereg. A later run builds on it, and does not repeat a dead end. |
+| RD11 | An outside service that does not answer: a failed round, or a wait | A wait. A domain command exits 75, and the host runs the step again later (section 6.3). A slow or down archive is not a result of the research, so it never ends a run as blocked. The domain says which failures are temporary, so the host needs no rule of any archive. |
 
 ## 10. Gaps
 

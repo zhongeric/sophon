@@ -23,6 +23,7 @@ import {
   unitCommand,
 } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
+import { ServiceUnavailable } from '../src/core/unavailable.ts'
 
 const hash = (char: string) => char.repeat(64)
 const research: ResearchConfig = {
@@ -168,6 +169,15 @@ test('a non-zero exit, a timeout and an output without a JSON last line each fai
     const failedOutput = reason.source.includes('inject') || reason.source.includes('SHA') ? injectReply.output : knownReply.output
     assert.ok(verdict.tail.includes(failedOutput.trim()), verdict.tail)
   }
+})
+
+test('a command that exits 75 throws ServiceUnavailable with the end of its output, so that its step does not end (RD11)', async () => {
+  const reply = { exit_code: 75, output: 'fetching ztf-a\nerror: IRSA timed out after 3 attempts' }
+  const unavailable = (name: string) => (error: unknown) =>
+    error instanceof ServiceUnavailable && error.message === `${name} exited with code 75: a service that it needs did not answer (fetching ztf-a error: IRSA timed out after 3 attempts)`
+  await assert.rejects(run({ 'search known': reply }, 'known'), unavailable('known'))
+  const { machine } = fakeMachine({ 'nb fetch': reply })
+  await assert.rejects(runFetch({ ...config, research: { ...research, commands: { ...research.commands, fetch: 'nb fetch {prereg} {target}' } } }, machine, 'prereg/hyp-001-v1.md', 'ztf-a'), unavailable('fetch'))
 })
 
 test('the tail keeps the end of a long output', async () => {

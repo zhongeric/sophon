@@ -17,6 +17,7 @@ import {
   type PlanUnit,
   type UnitsManifest,
 } from './research-commands.ts'
+import { unavailableExit, unavailableText, unavailableWaitMs, unavailableWindowMs } from './unavailable.ts'
 import { finishCompute, startCompute, type InstanceSpec } from './usage.ts'
 
 /** A file that the host writes into a unit directory or a checkout, by its path relative to the root. It has no mode, so it is not executable. */
@@ -72,10 +73,11 @@ export type UnitConflict = { key: string; unit: string; first: string; second: s
  * One attempt of a unit, recorded before the first poll. `seenAt`: the last poll that saw the job run, kept at most once
  * a minute. `reason` marks a failure. `alive` keeps its slot busy.
  */
-type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true }
+/** `temporary`: the job exited with unavailableExit, so the attempt does not count, and the next one waits until `retryAt`. */
+type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true; temporary?: true; retryAt?: number }
 
 /** `endedAt`: the end of the job that the box gave. `alive`: the kill of the job failed, so the job can still run. */
-type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string }) & { endedAt?: number; alive?: true }
+type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string; temporary?: true }) & { endedAt?: number; alive?: true }
 
 const conflictsKey = 'unit-conflicts'
 
@@ -449,7 +451,8 @@ function jobLanes(keys: string[], pool: string, ledger: Ledger): Lanes {
  * Runs one job until it is done, or until it failed 1 + maxRestarts times. Over the time limit, a lost box, a non-zero
  * exit, a bad last line and a hash mismatch each fail the attempt. The first attempt runs in a lane, and each next attempt
  * goes to a new slot. A full pool is not an attempt. A replay polls the job of the last recorded attempt and does not
- * start it again.
+ * start it again. An exit with unavailableExit is not an attempt either: the job starts again after unavailableWaitMs,
+ * and fails only when its service did not answer for unavailableWindowMs (RD11).
  */
 async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResult> {
   const { ledger, boxes } = runner
@@ -468,8 +471,16 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
     let attempt = attempts.at(-1)
     let number = attempts.length
     if (attempt === undefined || attempt.reason !== undefined) {
-      if (attempts.length > maxRestarts)
-        return { id: job.name, status: 'failed', attempts: attempts.length, reason: `${attempts.length} attempts failed. The last reason: ${attempt?.reason ?? ''}`, outputs: {} }
+      const waited = attempts.filter((item) => item.temporary)
+      if (attempts.length - waited.length > maxRestarts)
+        return { id: job.name, status: 'failed', attempts: attempts.length, reason: `${attempts.length - waited.length} attempts failed. The last reason: ${attempt?.reason ?? ''}`, outputs: {} }
+      const first = waited[0]?.startedAt
+      if (attempt?.temporary && first !== undefined && now() - first >= unavailableWindowMs)
+        return { id: job.name, status: 'failed', attempts: attempts.length, reason: `a service did not answer for ${Math.round(unavailableWindowMs / 3_600_000)} hours. The last reason: ${attempt.reason ?? ''}`, outputs: {} }
+      if (attempt?.retryAt !== undefined && now() < attempt.retryAt) {
+        await pause()
+        continue
+      }
       number = attempts.length + 1
       const slot = number === 1 ? (lane ??= lanes.take()) : job.retrySlot(number)
       inputs ??= await job.inputs()
@@ -510,8 +521,9 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
       const passes = outcome.tls_passes === undefined ? {} : { tls_passes: outcome.tls_passes }
       return recordUnitResult(ledger, key, { id: job.name, status: 'done', attempts: number, outputs: outcome.outputs, ...passes })
     }
-    ledger.put(attemptsKey, [...attempts.slice(0, number - 1), { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}) }])
-    runner.log(`${job.kind} ${job.name}, attempt ${number}: ${outcome.reason}`)
+    const temporary = outcome.temporary ? { temporary: true as const, retryAt: now() + unavailableWaitMs } : {}
+    ledger.put(attemptsKey, [...attempts.slice(0, number - 1), { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}), ...temporary }])
+    runner.log(`${job.kind} ${job.name}, attempt ${number}: ${outcome.reason}${outcome.temporary ? `. It starts again in ${Math.round(unavailableWaitMs / 60_000)} minutes, and the attempt does not count` : ''}`)
   }
 }
 
@@ -547,6 +559,7 @@ async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => num
     const { exit_code: exitCode, output, ended_at: endedAt } = polled.result
     const ended = endedAt === undefined ? {} : { endedAt }
     if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, ...ended }
+    if (exitCode === unavailableExit) return { reason: unavailableText(`the ${kind}`, output), temporary: true, ...ended }
     if (exitCode !== 0) return { reason: `the ${kind} exited with code ${exitCode}`, ...ended }
     const parsed = job.parse(output)
     if (parsed.problem !== null) return { reason: parsed.problem, ...ended }
