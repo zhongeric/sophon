@@ -165,7 +165,11 @@ test('--full sends a TypeScript change to the strict loop', async (t) => {
   const repo = fixtureRepo()
   const input = { ...(await loopInput(repo, 'full')), full: true }
   const turns: Turn[] = []
-  const result = await runLoop(repo, 'full', runsDir(t), { dispatch: scriptedDispatch(script, turns), input })
+  const dispatch = scriptedDispatch((turn) => {
+    if (turn.role === 'questions' && turn.output === null) return { cell: "await tools.submit_questions({ questions: [], changeType: 'mechanical' })" }
+    return script(turn)
+  }, turns)
+  const result = await runLoop(repo, 'full', runsDir(t), { dispatch, input })
 
   assert.equal(result.pass, true, result.report)
   for (const role of ['minimize', 'rules', 'bugs', 'anti-slop', 'late-minimize', 'late-rules', 'late-bugs']) assert.ok(turns.some((turn) => turn.role === role), `${role} did not run`)
@@ -185,6 +189,8 @@ test('a resumed run whose triage record has no loop, from before D20, runs the s
   assert.equal(recorded.result.loop, 'standard')
   const { loop: _loop, ...old } = recorded.result
   ledger.put('step:triage', { result: old })
+  const intake = ledger.get<{ result: { questions: unknown[] } }>('step:step1.questions')!
+  ledger.put('step:step1.questions', { result: intake.result.questions })
 
   replies.ask = '/answer recommended'
   const turns: Turn[] = []
@@ -546,11 +552,11 @@ test('a resumed run does not repeat finished steps', async (t) => {
   assert.ok(second.some((turn) => turn.role === 'patch'))
 })
 
-test('a planned stop in step 1 ends the call only after the questions agent settled', async (t) => {
-  const repo = fixtureRepo()
+test('a planned stop on a strict path waits for the parallel questions agent', async (t) => {
+  const repo = fixtureRepo({ strict: true })
   const input = await loopInput(repo, 'stop')
   const run = await nodeRun({ config: input.config, runId: 'stop', runsDir: runsDir(t), source: gitSource(repo) })
-  const reviewed = () => ['rules', 'bugs', 'cleanup'].every((id) => run.ledger.get(`step:step1.${id}`) !== undefined)
+  const reviewed = () => ['rules', 'bugs', 'minimize', 'anti-slop'].every((id) => run.ledger.get(`step:step1.${id}`) !== undefined)
   // Each turn of step 1 fits in the budget until the step 1 reviewers finished. Then the budget is spent, so the step 1
   // host check stops the run.
   const ledger = callBudget(run.ledger, { budgetMs: 600_000, startedAt: 0, now: () => (reviewed() ? 700_000 : 0) })
@@ -882,6 +888,44 @@ const largeScript: Script = ({ role, output, request }) => {
       return { cell: findings([]) }
   }
 }
+
+test('a mechanical replacement across large files gets one whole-diff reviewer and final checks', async (t) => {
+  const repo = largeRepo(t)
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo }).toString().trim()
+  const from = git('rev-parse', 'HEAD')
+  for (const path of ['src/alpha/a.ts', 'src/beta/b.ts']) {
+    const file = join(repo, path)
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(' = ', '  = '))
+  }
+  git('-c', 'commit.gpgsign=false', 'commit', '-qam', 'align assignments')
+  const turns: Turn[] = []
+  const dispatch = scriptedDispatch((turn) => {
+    if (turn.output === null && turn.role === 'questions') return { cell: "await tools.submit_questions({ questions: [], changeType: 'mechanical' })" }
+    if (turn.output === null && turn.role === 'bugs') return { cell: 'await tools.submit_findings({ findings: [] })' }
+    return largeScript(turn)
+  }, turns)
+  const result = await runLoop(repo, 'mechanical', runsDir(t), { from, dispatch })
+  assert.equal(result.pass, true, result.report)
+  const first = turns.filter((turn) => turn.output === null)
+  assert.deepEqual(first.map((turn) => turn.role), ['questions', 'bugs', 'intent'])
+  assert.doesNotMatch(first[1]!.request, /Your files, /)
+  assert.match(result.report, /TRIAGE path=full reason=mechanical loop=mechanical/)
+  assert.match(result.report, /Checks green: smoke=pass/)
+})
+
+test('a small change to a public contract takes the architectural route before any reviewer starts', async (t) => {
+  const turns: Turn[] = []
+  const dispatch = scriptedDispatch((turn) => {
+    if (turn.output === null && turn.role === 'questions') return { cell: "await tools.submit_questions({ questions: [], changeType: 'architectural' })" }
+    return script(turn)
+  }, turns)
+  const result = await runLoop(fixtureRepo(), 'architecture', runsDir(t), { dispatch })
+  assert.equal(result.pass, true, result.report)
+  assert.equal(turns[0]!.role, 'questions')
+  assert.ok(turns.some((turn) => turn.role === 'bugs' && turn.request.includes('Trace changed contracts across components')))
+  assert.match(result.report, /TRIAGE path=full reason=architectural loop=strict/)
+  for (const role of ['rules', 'bugs', 'minimize', 'anti-slop', 'late-rules', 'intent']) assert.ok(turns.some((turn) => turn.role === role), role)
+})
 
 test('a large change splits the bugs review across reviewers, and patch agents work on separate files at the same time', async (t) => {
   const repo = largeRepo(t)
