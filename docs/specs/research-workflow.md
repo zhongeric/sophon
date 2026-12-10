@@ -224,6 +224,11 @@ The last line of a command output that is not empty is a JSON object:
   run runs it again after 10 minutes. The Node host waits in its process for up to 24 hours, then pauses the run (exit
   3), and `--run` resumes it. On Cloudflare, the run pauses, and its alarm tries again 10 minutes later. A unit or a
   stage 7 fetch that exits 75 starts again after 10 minutes without an attempt, and fails after 24 hours.
+- A failed setup is not a failure of the round either: the setup is the environment of the run, not its research
+  (RD12). Before its first agent turn, the run runs the setup of the config one time on a clean checkout of the base,
+  and on a scan box when it has a sweep. A failed setup there, on a later checkout, or on a scan box (whose job then
+  exits 78, EX_CONFIG), and a lease pool that never got a machine, throw SetupFailed. The step does not end, and the run
+  stops with the setup, where it ran, and the end of its output. The owner fixes the setup and resumes the run.
 - An analysis also fails when its `outputs` is empty, or when it gives a calibration output path with a different hash.
   `analyze` does not read the holdout.
 - `reproduce` on a clean checkout must give the same hashes as the calibration and the analysis. A missing hash fails.
@@ -289,6 +294,7 @@ The last line of a command output that is not empty is a JSON object:
 | RD9 | Web search for research roles: off under the holdout lock, or open | Open. Web search runs at the provider, outside the egress and the lock. The user accepts that it can reach holdout data (RG10). |
 | RD10 | A blocked run keeps its work local, or publishes it | Publishes it. The progress of each run is visible to later runs: a record on the base branch, and the branch and a draft PR of a run with a frozen prereg. A later run builds on it, and does not repeat a dead end. |
 | RD11 | An outside service that does not answer: a failed round, or a wait | A wait. A domain command exits 75, and the host runs the step again later (section 6.3). A slow or down archive is not a result of the research, so it never ends a run as blocked. The domain says which failures are temporary, so the host needs no rule of any archive. |
+| RD12 | A failed setup: a failed round, or a stop of the run | A stop, with the cause. A setup is the environment of the run: a version that does not match or a missing tool is never a research result, and the builder cannot fix it. The run checks the setup on each kind of machine before its first turn, so that such an error stops it in the first minutes and not after hours of work. |
 
 ## 10. Gaps
 

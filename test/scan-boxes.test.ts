@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:f
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { setupExit } from '../src/core/setup-check.ts'
 import { localScanBoxes, writeInputs } from '../src/node/scan-boxes.ts'
 import { tempDir } from './support/temp.ts'
 
@@ -37,7 +38,7 @@ test('local scan boxes: setup creates files and environment for each fresh unit 
   }
 })
 
-test('local scan boxes: a failed setup prevents the unit command', async (t) => {
+test('local scan boxes: a failed setup prevents the unit command, and the job ends with setupExit and the setup code (RD12)', async (t) => {
   const dir = tempDir(t, 'scan-boxes-')
   const boxes = localScanBoxes(dir, { stack: 'python', checks: {}, setup: '(exit 7) # dependencies' })
   try {
@@ -49,7 +50,8 @@ test('local scan boxes: a failed setup prevents the unit command', async (t) => 
     }
     assert.equal(state.state, 'done')
     if (state.state !== 'done') throw new Error('the unit is missing')
-    assert.equal(state.result.exit_code, 7)
+    assert.equal(state.result.exit_code, setupExit)
+    assert.match(state.result.output, /\[host\] the setup exited with code 7$/)
     assert.equal(existsSync(join(dir, 'run', 'u1', 'output')), false)
   } finally {
     await boxes.kill('run/u1')

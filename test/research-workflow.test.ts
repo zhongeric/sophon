@@ -5,6 +5,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { coreSections, freezePrereg } from '../src/core/prereg.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { StopError } from '../src/core/stop.ts'
 import { defaultResearchModels, research } from '../src/core/workflows/research.ts'
 import { worktreePath } from '../src/node/git.ts'
@@ -191,6 +192,18 @@ test('research: with the standing answers of the notebook, the run confirms, pic
     result.frozen.map((entry) => entry.path),
     ['prereg/hyp-001-v2.md'],
   )
+})
+
+test('research: a setup that fails on a clean checkout stops the run with the cause before its first turn (RD12)', { timeout: 120_000 }, async (t) => {
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, setup: 'echo "Python 3.10 is too old" >&2; exit 1', research: researchConfig } })
+  const turns: Turn[] = []
+  const input = researchInput(base, 'setup-1')
+  const options = { channel: memoryChannel({ pick: '/answer\nQ1: none' }).channel, dispatch: scriptedDispatch(researchScript(), turns) }
+  await assert.rejects(
+    runResearch(repo, runsDir(t), input, options),
+    (error) => error instanceof SetupFailed && /^the setup `echo .*` on a clean checkout exited with code 1\. Fix the setup .*\nPython 3\.10 is too old$/s.test(error.message),
+  )
+  assert.deepEqual(turns, [])
 })
 
 test('research: a fresh run creates the next version when the base has an identical prereg', { timeout: 120_000 }, async (t) => {
