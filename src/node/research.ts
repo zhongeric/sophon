@@ -11,6 +11,7 @@ import { defaultEndpoints, type Credentials } from '../core/providers.ts'
 import { commentChannel, PausedError, type Channel } from '../core/questions.ts'
 import type { ModelChoice } from '../core/roles.ts'
 import { StopError } from '../core/stop.ts'
+import { untilAvailable } from '../core/unavailable.ts'
 import { parseBudget, parsePrices } from '../core/usage.ts'
 import { allowedModelsFrom, mergeModels } from '../core/workflows/code-review-loop.ts'
 import { defaultResearchModels, research, researchProviders, type ResearchInput, type ResearchModels } from '../core/workflows/research.ts'
@@ -124,7 +125,9 @@ async function main(shown: HostTerminal): Promise<number> {
   })
   deps.ledger.put('repo', repo)
   try {
-    const result = await research(input, { ...deps, ledger: stageLedger(deps.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` })) })
+    // A service that a domain command needs did not answer: the run waits and runs from its ledger again (RD11).
+    const ledger = stageLedger(deps.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` }))
+    const result = await untilAvailable(() => research(input, { ...deps, ledger }), { wait: (ms) => sleep(ms), log })
     const report = join(deps.dir, 'report.md')
     shown.end({ state: result.status === 'ready' ? 'done' : 'error', message: `${result.status.toUpperCase()}: ${result.pr?.url ?? report}` })
     console.log(`${result.status.toUpperCase()}: ${report}${result.branch ? `\nbranch: ${result.branch}` : ''}${result.pr ? `\n${result.pr.url}` : ''}`)

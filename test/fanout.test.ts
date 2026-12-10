@@ -22,6 +22,7 @@ import {
 } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { PlannedStop } from '../src/core/planned-stop.ts'
+import { unavailableWaitMs, unavailableWindowMs } from '../src/core/unavailable.ts'
 import type { PlanUnit } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
 import { computeOf } from '../src/core/usage.ts'
@@ -55,9 +56,10 @@ const unit = (id: string, targets: string[] = []): PlanUnit => ({ id, targets, e
 
 /**
  * What each attempt of a unit does, in order: done after one running poll (ok), a bad last line, a wrong hash, exit 2,
- * exit null, the box loses the job, it runs until the kill, the start is full, the start throws, or the first poll throws.
+ * exit 75 (a service did not answer), exit null, the box loses the job, it runs until the kill, the start is full, the
+ * start throws, or the first poll throws.
  */
-type Kind = 'ok' | 'bad-line' | 'bad-hash' | 'exit' | 'timeout' | 'missing' | 'hang' | 'full' | 'start-error' | 'poll-error'
+type Kind = 'ok' | 'bad-line' | 'bad-hash' | 'exit' | 'unavailable' | 'timeout' | 'missing' | 'hang' | 'full' | 'start-error' | 'poll-error'
 
 function fakeBoxes(kinds: Record<string, Kind[]>) {
   const started: { slot: string; command: string; timeoutMs: number; inputs: string[] }[] = []
@@ -87,6 +89,7 @@ function fakeBoxes(kinds: Record<string, Kind[]>) {
       if (state.kind === 'poll-error') throw new Error('the poll RPC failed')
       if (state.kind === 'hang' || state.polls === 1) return { state: 'running' }
       if (state.kind === 'exit') return done(2, 'boom')
+      if (state.kind === 'unavailable') return done(75, 'error: IRSA timed out after 3 attempts')
       if (state.kind === 'timeout') return done(null, '[host] killed')
       const text = `rows of ${slot}`
       files.set(`${slot}:out.txt`, bytes(text))
@@ -163,6 +166,27 @@ test('fanout: after 3 restarts the unit fails with the last reason, and a bad la
   assert.deepEqual(result?.outputs, {})
   assert.match(result?.reason ?? '', /^4 attempts failed\. The last reason: the box of run-1\/u1-4 lost the job$/)
   assert.equal(started.length, 4)
+})
+
+test('fanout: a job whose service does not answer (exit 75) starts again after 10 minutes and uses no attempt, and fails after 24 hours (RD11)', async () => {
+  const { boxes, started } = fakeBoxes({ u1: ['unavailable', 'unavailable', 'exit', 'exit', 'exit', 'ok'] })
+  const ledger = memoryLedger()
+  const { options, clock } = fanOut(boxes, ledger)
+  const before = clock.now
+  const [result] = await runUnits([unit('u1')], options)
+  assert.equal(result?.status, 'done')
+  assert.equal(started.length, 6)
+  assert.ok(clock.now - before >= 2 * unavailableWaitMs)
+  const attempts = ledger.get<{ reason?: string; temporary?: true }[]>(`attempts.unit.c0ffee.${'a'.repeat(64)}.u1`) ?? []
+  assert.deepEqual(attempts.map((attempt) => attempt.temporary ?? false), [true, true, false, false, false, false])
+  assert.equal(attempts[0]?.reason, 'the unit exited with code 75: a service that it needs did not answer (error: IRSA timed out after 3 attempts)')
+
+  const always = fakeBoxes({ u2: Array<Kind>(400).fill('unavailable') })
+  const { options: second } = fanOut(always.boxes, memoryLedger())
+  const [failed] = await runUnits([unit('u2')], second)
+  assert.equal(failed?.status, 'failed')
+  assert.match(failed?.reason ?? '', /^a service did not answer for 24 hours\. The last reason: the unit exited with code 75/)
+  assert.ok(always.started.length > 100 && always.started.length <= unavailableWindowMs / unavailableWaitMs + 1, String(always.started.length))
 })
 
 test('fanout: a full pool waits one poll interval and tries again without counting an attempt', async () => {

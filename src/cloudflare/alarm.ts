@@ -3,6 +3,7 @@ import type { Ledger } from '../core/ledger.ts'
 import { crashRestartsKey, PlannedStop, plannedStopsKey } from '../core/planned-stop.ts'
 import { PausedError } from '../core/questions.ts'
 import { StopError } from '../core/stop.ts'
+import { ServiceUnavailable, unavailableWaitMs } from '../core/unavailable.ts'
 import { refusedCredential } from './github.ts'
 import { resetJobStarts } from './jobs.ts'
 
@@ -73,6 +74,11 @@ export function afterError(ledger: Ledger, error: unknown, options: { now: numbe
     // A planned stop is not a failure: attempts and restarts stay, and the next call starts at once.
     ledger.put(plannedStopsKey, (ledger.get<number>(plannedStopsKey) ?? 0) + 1)
     return { state: 'queued', note: `${message}. The run continues in the next alarm call.`, next: options.now, attempts: null, restart: null }
+  }
+  // A service that a domain command needs did not answer: the run pauses and tries the step again later (RD11).
+  if (error instanceof ServiceUnavailable) {
+    ledger.put('attempts', 0)
+    return { state: 'paused', note: message, next: options.now + unavailableWaitMs, attempts: null, restart: null }
   }
   if (error instanceof PausedError) {
     ledger.put('attempts', 0)

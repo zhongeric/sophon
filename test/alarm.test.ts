@@ -3,11 +3,20 @@ import { test } from 'node:test'
 import { crashRestartsKey, PlannedStop, plannedStopsKey } from '../src/core/planned-stop.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
+import { ServiceUnavailable, unavailableWaitMs } from '../src/core/unavailable.ts'
 import { afterError, alarmBudgetMs, countRestart, initCounters, maxErrorRestarts, maxRestarts, preflightKey, progressLedger, restartAtKey } from '../src/cloudflare/alarm.ts'
 import { GitHubError } from '../src/cloudflare/github.ts'
 import { memoryLedger } from './support/ledger.ts'
 
 const options = { now: 1_000, pauseSeconds: undefined }
+
+test('a service that does not answer pauses the run until the next try, 10 minutes later, and counts no attempt (RD11)', () => {
+  const ledger = memoryLedger()
+  ledger.put('attempts', 2)
+  const outcome = afterError(ledger, new ServiceUnavailable('fetch exited with code 75: a service that it needs did not answer'), options)
+  assert.deepEqual(outcome, { state: 'paused', note: 'fetch exited with code 75: a service that it needs did not answer', next: 1_000 + unavailableWaitMs, attempts: null, restart: null })
+  assert.equal(ledger.get('attempts'), 0)
+})
 
 test('a planned stop queues the run with the next alarm now, counts the stop, and keeps attempts and restarts', () => {
   const ledger = progressLedger(memoryLedger())
