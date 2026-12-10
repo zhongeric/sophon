@@ -189,7 +189,7 @@ function firstPrompt(record: UnitRecord, allowedModels: string[]): string {
       '',
       `Write your script in /repo/${programDir}/. Use run_program to run it on your shards. Start build units for the failed shards, then call wait_reports. When the work is done, call report.`,
     ].join('\n')
-  return [...head, '', 'Edit the files of your scope in /repo. Use run_oracle while you work. Then call report.'].join('\n')
+  return [...head, '', 'Edit the files of your scope in /repo. Call report when the unit is ready.'].join('\n')
 }
 
 function reportLines({ child, report }: ChildReport): string[] {

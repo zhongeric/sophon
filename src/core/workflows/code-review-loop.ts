@@ -164,7 +164,7 @@ export type LoopResult = {
 
 /**
  * The code review loop, with its order and hard rules in code. Triage picks the light
- * loop for a docs or tests only change: one fresh reviewer that also fixes. Else one of the two full loops runs (D20).
+ * loop for a docs or tests only change: one fresh reviewer that also fixes. A mechanical edit gets one whole-diff reviewer.
  * The strict loop: four read-only reviewers, the gate, patch, a model-swapped second pass on the new diff, and a late
  * bugs pass. The standard loop: three read-only reviewers, the gate, patch, and the late bugs pass. On a large diff, the
  * bugs review splits across reviewers, and patch agents work on separate files at the same time. The static rules of
@@ -201,24 +201,38 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
   const start = reviewedFrom(frozen)
   // Triage also sees deleted files and the old path of each rename, so that a removal of code gets the full loop.
   const touched = await repo.touchedFiles(start, frozen.head)
-  const triageRecord = await step(ledger, 'triage', () => triage(touched, async (path) => (await repo.tree.stat(`/${path}`)) !== null, input.full === true))
-  // A triage record from before D20 has no loop. That run started the strict loop, so its resume keeps it.
-  const loop: Loop | null = triageRecord.path === 'full' ? (triageRecord.loop ?? 'strict') : null
-  const triaged: Triage = loop ? { ...triageRecord, loop } : triageRecord
-  const active = profilesById(triaged.profiles)
-  const context: RunContext = {
+  const contextFor = (stackGuides: string[]): RunContext => ({
     host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: budget.check, clock: deps.clock },
     repo,
     frozen,
     config: input.config,
     ask: input.ask,
     stack,
-    stackGuides: triaged.guides,
+    stackGuides,
     guides: deps.guides,
     tests: deps.checker.tests,
     agentChecks: deps.checker.agentChecks,
     ci: deps.checker.ci,
+  })
+  const step1Range = { from: start, to: frozen.head }
+  const intake = async (context: RunContext, classify: boolean) => {
+    const result = await step(ledger, 'step1.questions', () => askQuestions(context, 'step1.questions', input.models.step1.questions, step1Range, classify))
+    // Older question steps and tool outputs hold only the list.
+    return Array.isArray(result) ? { questions: result, changeType: 'ordinary' as const } : result
   }
+  const triageRecord = await step(ledger, 'triage', async (): Promise<Triage> => {
+    const base = await triage(touched, async (path) => (await repo.tree.stat(`/${path}`)) !== null, input.full === true)
+    if (base.loop !== 'standard' || base.reason === 'empty-diff') return base
+    const { changeType } = await intake(contextFor(base.guides), true)
+    if (changeType === 'architectural') return { ...base, loop: 'strict', reason: changeType }
+    if (changeType === 'mechanical') return { ...base, loop: 'mechanical', reason: changeType }
+    return base
+  })
+  // A triage record from before D20 has no loop. That run started the strict loop, so its resume keeps it.
+  const loop: Loop | null = triageRecord.path === 'full' ? (triageRecord.loop ?? 'strict') : null
+  const triaged: Triage = loop ? { ...triageRecord, loop } : triageRecord
+  const active = profilesById(triaged.profiles)
+  const context = contextFor(triaged.guides)
   deps.log(`froze ${frozen.head.slice(0, 12)} over base ${frozen.base.slice(0, 12)}: ${touched.length} files, ${frozen.location}`)
   deps.log(triageLine(triaged))
 
@@ -285,22 +299,25 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
 
   // Step 1: read-only reviewers in parallel on the frozen change, then the gate and the patch.
   const runStep1 = async (roles: readonly Step1Role[]) => {
-    const step1Range = { from: start, to: frozen.head }
-    const note = frozen.from ? 'This pass reviews only the changes after an earlier review pass of this change. That pass reviewed the rest of the change.' : ''
-    const asked = step(ledger, 'step1.questions', () => askQuestions(context, 'step1.questions', input.models.step1.questions, step1Range)).then((list) =>
-      questions.post('ask', list),
-    )
+    const prior = frozen.from ? 'This pass reviews only the changes after an earlier review pass of this change. That pass reviewed the rest of the change.' : ''
+    const focus = {
+      architectural: 'Trace changed contracts across components. Check callers and data ownership where the change crosses a boundary.',
+      mechanical: 'Review the whole edit for missed uses, behavior changes, and repository rules.',
+    }
+    const kind = triaged.reason
+    const note = [prior, kind === 'architectural' || kind === 'mechanical' ? focus[kind] : ''].filter(Boolean).join(' ')
+    const asked = intake(context, false).then(({ questions: list }) => questions.post('ask', list))
     // When a step 1 reviewer rejects first, the loop does not await `asked`. This handler prevents an unhandled rejection,
     // and `await asked` below still gets the error.
     asked.catch(() => undefined)
     // The bugs review is the slowest track: on a large diff, the host splits it across reviewers.
     const reviewed = settleAll(
       roles.map((id) =>
-        step(ledger, `step1.${id}`, () => (id === 'bugs' ? splitReview : review)(context, `step1.${id}`, reviewRoles[id], input.models.step1[id], step1Range, note)),
+        step(ledger, `step1.${id}`, () => (id === 'bugs' && loop !== 'mechanical' ? splitReview : review)(context, `step1.${id}`, reviewRoles[id], input.models.step1[id], step1Range, note)),
       ),
     )
     const checked = reviewed.then(() => hostCheck('step1.host', step1Range, 'host'))
-    // The questions agent also runs in step 1: it settles before a failure ends the call.
+    // On a fixed route the questions agent runs beside the reviewers. It settles before a failure ends the call.
     await settleAll<unknown>([checked, asked])
     const step1 = await reviewed
     const host1 = await checked
@@ -334,7 +351,7 @@ export async function codeReviewLoop(input: LoopInput, deps: LoopDeps): Promise<
 
   // The standard loop (D20): step 1, then the late bugs pass. The late bugs host check sees the step 1 patch.
   const standardLoop = async () => {
-    const { findings, gate1, patch1 } = await runStep1(['rules', 'bugs', 'cleanup'])
+    const { findings, gate1, patch1 } = await runStep1(loop === 'mechanical' ? ['bugs'] : ['rules', 'bugs', 'cleanup'])
     const late = await lateBugs(patch1.after, patch1, 'Late bugs')
     const steps = [findings, gateLine('Step 1 gate', gate1), patchLine('Step 1 patch', patch1), gateLine('Late bugs gate', late.gate), patchLine('Late bugs patch', late.patch)]
     return { current: late.current, secondPass: patch1.changed, steps }
@@ -456,6 +473,9 @@ function evaluate(run: {
   const failed = run.checks.filter((check) => check.status === 'fail')
   const refused = run.rejections.filter((rejection) => !rejection.accepted)
   const passes: Record<Loop, Criterion[]> = {
+    mechanical: [
+      { name: 'One reviewer checked the whole mechanical change', ok: true, detail: run.secondPass ? 'the late bugs pass checked the fixes' : 'the review needed no fixes' },
+    ],
     strict: [
       {
         name: 'Step 1 and Step 2 ran with context-free reviewers',

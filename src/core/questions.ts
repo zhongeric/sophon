@@ -137,13 +137,23 @@ export const questionsSchema = {
   },
 }
 
+export type ReviewIntake = { questions: Question[]; changeType: 'mechanical' | 'architectural' | 'ordinary' }
+
 export const submitQuestions: Contracts.HostTool = {
   name: 'submit_questions',
   description:
     'Submit your open questions, one time. Submit an empty list when the ask settles everything. ' +
     'Give each question a level by D11: only a user question goes to the user, and it needs its rule. The host takes the recommendation of a run question at once. ' +
     'Each question needs at least two options, and the recommendation must be one of the options, word for word.',
-  parameters: { type: 'object', properties: { questions: questionsSchema }, required: ['questions'], additionalProperties: false },
+  parameters: {
+    type: 'object',
+    properties: {
+      questions: questionsSchema,
+      changeType: { type: 'string', enum: ['mechanical', 'architectural', 'ordinary'], description: 'The type of the frozen change, when asked for triage' },
+    },
+    required: ['questions'],
+    additionalProperties: false,
+  },
 }
 
 export function checkQuestions(input: unknown): Question[] {

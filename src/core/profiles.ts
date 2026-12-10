@@ -358,8 +358,8 @@ export function isLight(path: string, active: Profile[]): boolean {
   return governing.length > 0 && governing.every((profile) => profile.light?.test(path) ?? false)
 }
 
-/** The two forms of the full loop (D20). The strict loop adds the minimize, anti-slop, late-minimize and late-rules passes. */
-export type Loop = 'strict' | 'standard'
+/** The forms of the full loop (D20). The strict loop adds the minimize, anti-slop, late-minimize and late-rules passes. */
+export type Loop = 'strict' | 'standard' | 'mechanical'
 
 /** One strict path selects the strict loop for the whole change: Solidity src/ and script/, agent prompts and rule files. */
 const strictPaths = [/^(src|script)\/.*\.sol$/, new RegExp(`^${agentFiles}`, 'i')]
@@ -372,7 +372,7 @@ export type Triage = {
   path: 'light' | 'full'
   /** Only with the full path. A triage record from before D20 has no loop. */
   loop?: Loop
-  reason: 'docs-or-tests-only' | 'not-docs-or-tests' | 'empty-diff' | 'full-asked'
+  reason: 'docs-or-tests-only' | 'not-docs-or-tests' | 'empty-diff' | 'full-asked' | 'mechanical' | 'architectural'
   /** With not-docs-or-tests: the files that need the full loop. */
   files: string[]
   /** The profiles whose markers exist. */
