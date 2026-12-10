@@ -44,11 +44,12 @@ const viewedOnly = (local: Branches): Branches => {
 
 /**
  * One run on a notebook with research.records, and the merge permission unless `merge` is false. With `moved`, main
- * on origin moves before the run, and the branches follow the rule of Cloudflare.
+ * on origin moves before the run, and the branches follow the rule of Cloudflare. With `ignored`, the .gitignore of
+ * the notebook ignores each runs/ directory, also the records directory.
  */
-async function recordRun(t: TempOwner, runId: string, options: ResearchScriptOptions & { merge?: false; pick?: string; moved?: true } = {}) {
+async function recordRun(t: TempOwner, runId: string, options: ResearchScriptOptions & { merge?: false; pick?: string; moved?: true; ignored?: true } = {}) {
   const config = { checks: { smoke: 'true' }, ...(options.merge === false ? {} : { merge: 'squash' }), research: { ...researchConfig, records: 'research/runs' } }
-  const { repo, origin, base } = notebook({ config })
+  const { repo, origin, base } = notebook({ config, ...(options.ignored ? { committed: { '.gitignore': 'runs/\n' } } : {}) })
   const moved = options.moved ? moveOrigin(t, origin) : undefined
   const turns: Turn[] = []
   const pulls = fakePulls()
@@ -122,4 +123,11 @@ test('records: a run that stops before a freeze writes a record of its surveys a
   assert.match(record, /## Hypotheses/)
   assert.match(record, /## Next step\n\nNo prereg froze\. A later run starts from the surveys and the hypotheses above/)
   assert.deepEqual(pulls.opened.map((pr) => pr.head), [recordBranch])
+})
+
+test('records: a records directory that the .gitignore ignores fails the record with the cause, and opens no PR', { timeout: 300_000 }, async (t) => {
+  const { result, pulls } = await recordRun(t, 'rec5', { pick: '/answer\nQ1: none', ignored: true })
+  assert.equal(result.status, 'stopped', result.report)
+  assert.match(result.report, /- Record: research\/runs\/rec5\.md failed: the commit has no research\/runs\/rec5\.md, because the \.gitignore of the notebook ignores it/)
+  assert.deepEqual(pulls.opened, [])
 })

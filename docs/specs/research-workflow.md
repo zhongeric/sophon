@@ -197,7 +197,8 @@ reads it from the base branch, so a run cannot change its own rails.
 - `timeouts`: the timeout in ms of each command. A missing key takes `timeout_ms`, or 30 minutes. A unit does not use
   these two. Its limit is the smallest of 3 times its `expected_seconds`, `timeouts.unit`, and the 60-minute box limit.
 - `feeds`: the sources of scout (section 3).
-- `records`: the directory of the run records (section 3, End, and RD10), for example `research/runs`. Optional.
+- `records`: the directory of the run records (section 3, End, and RD10), for example `research/runs`. Optional. Git
+  must not ignore it: a record that the `.gitignore` of the notebook ignores fails with that cause.
 - The domain guides add to the generic guides of the roles (`agents/research/*.md`), as profile guides do.
 
 The last line of a command output that is not empty is a JSON object:

@@ -499,7 +499,11 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
         let dir = ''
         for (const part of records.split('/')) await branch.tree.mkdir((dir = `${dir}/${part}`))
         await branch.tree.write(`/${path}`, new TextEncoder().encode(text))
+        const before = await branch.head()
         await branch.commit(`agent-factory: the record of ${input.runId} (${status})`)
+        // A commit adds no file that the .gitignore of the notebook ignores.
+        if (!(await branch.changedFiles(before, await branch.head())).includes(path))
+          throw new Error(`the commit has no ${path}, because the .gitignore of the notebook ignores it. Give research.records a directory that git does not ignore`)
         const sha = await deps.branches.push(branch)
         const body = `The record of research run \`${input.runId}\`, which ended ${status}. Later runs of this notebook read it (RD10 of the research spec).`
         return { pr: await deps.pulls.open({ head: name, title: `Record of research run ${input.runId}: ${status}`, body }), sha }
