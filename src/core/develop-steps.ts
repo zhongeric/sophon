@@ -311,7 +311,7 @@ export async function build(context: DevelopContext, task: BuildTask): Promise<B
       },
     },
     run_checks: {
-      definition: runChecksTool('the files that the work changed', ' The targeted tests run when you submit. While you work, use run_tests for the test files.'),
+      definition: runChecksTool('the files that the work changed', ' The targeted tests run when you submit.'),
       call: () =>
         command(async () => {
           const changed = [...new Set([...(await branch.changedFiles(task.base, await branch.head())), ...(await branch.pending()).changed])]

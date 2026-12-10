@@ -6,7 +6,7 @@ import { assignIds, checkFindings, parseLocation, submitFindings, type Finding }
 import { step } from './ledger.ts'
 import { maxTaskTurns, minCommandMs, PlannedStop, settleAll } from './planned-stop.ts'
 import type { Checker, Frozen, Guides, Repo } from './platform.ts'
-import { checkQuestions, decisionsFile, decisionsLine, submitQuestions, type Question } from './questions.ts'
+import { checkQuestions, decisionsFile, decisionsLine, submitQuestions, type Question, type ReviewIntake } from './questions.ts'
 import { instructions, reviewRoles, type ModelChoice, type Role } from './roles.ts'
 import { bugsShards, diffFiles, diffOf, fileOwners, patchGroups, type PatchGroup } from './split.ts'
 import { allowFiles, createWorkspace, fileHash, guard, readOnly, recordEdits } from './workspace.ts'
@@ -628,13 +628,23 @@ export async function intent(context: RunContext, id: string, model: ModelChoice
   return runTurn(context.host, spec(context, id, reviewRoles.intent, model, workspace, tools), prompt, 'submit_verdict')
 }
 
-/** A read-only agent that finds the decisions that only the user can make. Runs beside the step 1 reviewers. */
-export async function askQuestions(context: RunContext, id: string, model: ModelChoice, range: Range): Promise<Question[]> {
+/** A read-only agent that finds the decisions that only the user can make, and the change type when the host needs it for triage. */
+export async function askQuestions(context: RunContext, id: string, model: ModelChoice, range: Range, classify: boolean): Promise<ReviewIntake | Question[]> {
   const inputs = await reviewInputs(context, range)
   const workspace = await createWorkspace({ repo: reviewTree(context), review: inputs.files, guides: context.guides.mounts })
-  const tools = submitOnce(context.host, `output:${id}`, submitQuestions, async (input) => checkQuestions(input))
+  const tools = submitOnce(context.host, `output:${id}`, submitQuestions, async (input): Promise<ReviewIntake> => {
+    const questions = checkQuestions(input)
+    const kind = (input as { changeType?: unknown }).changeType
+    return { questions, changeType: classify && (kind === 'architectural' || kind === 'mechanical') ? kind : 'ordinary' }
+  })
   const prompt = [
     'Find the decisions in this change that only the user can make.',
+    ...(classify ? [
+      'Also submit changeType. Classify the actual diff, including deleted files and exceptions to repeated edits.',
+      'Use architectural for a change to component boundaries, public contracts, data ownership, or how components interact, even in a small diff.',
+      'Use mechanical only when one uniform edit explains the whole diff and preserves behavior and contracts, such as an internal rename across its callers.',
+      'Use ordinary for other changes or when uncertain. Use the highest-impact change in a mixed diff. Keep this first look brief.',
+    ] : []),
     '',
     '- Original ask: /review/ask.md',
     `- Diff: /review/diff.patch, from ${range.from.slice(0, 12)} to ${range.to.slice(0, 12)}`,

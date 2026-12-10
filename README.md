@@ -23,9 +23,9 @@ strict:   step 1: minimize │ rules │ bugs ×1-4 │ anti-slop ─▶ gate �
           ─▶ late bugs on every fix, other family ─▶ gate ─▶ patch ─▶ commit ─▶ checks ─▶ intent ─▶ PASS or FAIL
 ```
 
-- **Triage** after the freeze. Light: a change to docs and tests only. Strict: Solidity `src/` and `script/`, `agents/`,
-  `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING*`, or `--full`. Standard: all other changes.
-- **Step 1** reviewers are read-only and run at the same time. A diff over 600 lines gets up to 4 bugs reviewers.
+- **Triage** keeps docs and tests light. Solidity `src/` and `script/`, `agents/`, rule files, and `--full` get strict review.
+- For other code changes, the questions agent classifies the frozen diff before review. An architectural change gets strict review. A uniform, behavior-preserving edit gets one bugs reviewer across all files, then the usual gates, checks, and intent review.
+- Other changes get standard review. Standard and strict reviews can use up to four bugs reviewers on large diffs.
 
 ## Rules the host enforces
 
