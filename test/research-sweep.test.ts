@@ -7,6 +7,7 @@ import type { InputFile, ScanBoxes } from '../src/core/fanout.ts'
 import type { Plan } from '../src/core/research-commands.ts'
 import type { ResearchConfig } from '../src/core/research.ts'
 import { runSweep, type SweepBox, type SweepContext } from '../src/core/research-sweep.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { StopError } from '../src/core/stop.ts'
 import { research as researchRun } from '../src/core/workflows/research.ts'
 import { nodeResearch } from '../src/node/platform.ts'
@@ -358,6 +359,40 @@ async function stopsWith(t: TempOwner, runId: string, change: (deps: Deps) => vo
     return { error, turns }
   }
 }
+
+test('sweep: the setup check runs the setup script of the notebook on a clean checkout and on a scan box with the files of the base (RD12)', { timeout: 120_000 }, async (t) => {
+  /** A sweep notebook whose setup is bin/setup.sh, and the run until its first model turn, which throws. */
+  const check = async (runId: string, script: string) => {
+    const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, setup: 'sh bin/setup.sh', research: sweepConfig() }, committed: { 'bin/setup.sh': script } })
+    const input = researchInput(base, runId)
+    const deps = await nodeResearch({
+      channel: memoryChannel().channel,
+      credentials,
+      dispatch: async () => Promise.reject(new Error('the first model turn')),
+      env: { ARCHIVE_TOKEN: 'token-1' },
+      fetch: archive().fetch,
+      input,
+      log: () => {},
+      module,
+      prices,
+      pulls: fakePulls().pulls,
+      repo,
+      reviewChannel: async () => memoryChannel().channel,
+      runsDir: tempDir(t, 'factory-sweep-runs-'),
+    })
+    const error = await researchRun(input, deps).then(() => null, (caught: unknown) => caught)
+    return { error, checked: deps.ledger.get(`step:setup-check.${base}`) !== undefined }
+  }
+  // The script and the files that it reads are in the checkout and in the scan box, so the run gets to its first turn.
+  const passed = await check('c1', 'test -f research/run.mjs\n')
+  assert.match(String(passed.error), /the first model turn/)
+  assert.equal(passed.checked, true)
+  // A scan box has no .git: a setup that needs one fails there, and the run stops before its first turn.
+  const failed = await check('c2', 'test -e .git || { echo "no .git in the scan box" >&2; exit 5; }\n')
+  assert.ok(failed.error instanceof SetupFailed, String(failed.error))
+  assert.match(failed.error.message, /^the setup `sh bin\/setup\.sh` on a scan box failed\..*no \.git in the scan box\n\[host\] the setup exited with code 5$/s)
+  assert.equal(failed.checked, false)
+})
 
 test('sweep: a sweep config stops at the start without scan boxes, without egress or without a data store', { timeout: 120_000 }, async (t) => {
   const cases: [string, (deps: Deps) => void, RegExp][] = [
