@@ -8,6 +8,7 @@ import type { Box, BoxResult } from '../src/core/box.ts'
 import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { MachineSpec } from '../src/core/machines.ts'
 import { leaseEndMs, leaseIdleMs, offerQuery, parseLeaseLabel, rankOffers, vastLeases, watchdogScript } from '../src/node/leases.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { sshBox } from '../src/node/ssh.ts'
 import { VastRefused, type VastApi, type VastCreate, type VastInstance, type VastOffer } from '../src/node/vast.ts'
 import { localContainer } from './support/container.ts'
@@ -273,7 +274,7 @@ test('leases: a CPU machine rents the lowest price for each core of any GPU, nev
   assert.equal(state.envs?.[0]?.CUDA_VISIBLE_DEVICES, '')
 })
 
-test('leases: a pool with no offer fails each start with the reason, and a release lets it rent again', async (t) => {
+test('leases: a pool with no offer fails each start with SetupFailed and the reason, and a release lets it rent again', async (t) => {
   const vast = fakeVast({ offers: [[offer(9, 0.9)]] })
   const { pool } = leases(t, vast)
   const boxes = pool('gpu', gpu)
@@ -284,6 +285,8 @@ test('leases: a pool with no offer fails each start with the reason, and a relea
     await new Promise((resolve) => setImmediate(resolve))
   }
   assert.match(String(error), /the lease gpu-1 failed: vast\.ai has no offer of 1 x RTX_4090 at most \$0\.6 for each hour/)
+  // The machine of the config is the setup of the run, not a result of a unit (RD12).
+  assert.ok(error instanceof SetupFailed)
   assert.deepEqual(vast.record.created, [])
   await boxes.release?.()
   assert.deepEqual(await boxes.start('p/lane_0', unit('true')), { full: true })

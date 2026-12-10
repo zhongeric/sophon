@@ -17,6 +17,7 @@ import {
   type PlanUnit,
   type UnitsManifest,
 } from './research-commands.ts'
+import { SetupFailed, setupExit, setupText } from './setup-check.ts'
 import { unavailableExit, unavailableText, unavailableWaitMs, unavailableWindowMs } from './unavailable.ts'
 import { finishCompute, startCompute, type InstanceSpec } from './usage.ts'
 
@@ -73,11 +74,14 @@ export type UnitConflict = { key: string; unit: string; first: string; second: s
  * One attempt of a unit, recorded before the first poll. `seenAt`: the last poll that saw the job run, kept at most once
  * a minute. `reason` marks a failure. `alive` keeps its slot busy.
  */
-/** `temporary`: the job exited with unavailableExit, so the attempt does not count, and the next one waits until `retryAt`. */
-type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true; temporary?: true; retryAt?: number }
+/**
+ * `temporary`: the job exited with unavailableExit, so the attempt does not count, and the next one waits until `retryAt`.
+ * `setup`: the setup of its box failed, so the attempt does not count, and the run stops (RD12).
+ */
+type Attempt = { slot: string; startedAt: number; seenAt?: number; reason?: string; alive?: true; temporary?: true; retryAt?: number; setup?: true }
 
 /** `endedAt`: the end of the job that the box gave. `alive`: the kill of the job failed, so the job can still run. */
-type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string; temporary?: true }) & { endedAt?: number; alive?: true }
+type Outcome = ({ outputs: DomainOutputs; tls_passes?: number } | { reason: string; temporary?: true; setup?: true }) & { endedAt?: number; alive?: true }
 
 const conflictsKey = 'unit-conflicts'
 
@@ -452,7 +456,8 @@ function jobLanes(keys: string[], pool: string, ledger: Ledger): Lanes {
  * exit, a bad last line and a hash mismatch each fail the attempt. The first attempt runs in a lane, and each next attempt
  * goes to a new slot. A full pool is not an attempt. A replay polls the job of the last recorded attempt and does not
  * start it again. An exit with unavailableExit is not an attempt either: the job starts again after unavailableWaitMs,
- * and fails only when its service did not answer for unavailableWindowMs (RD11).
+ * and fails only when its service did not answer for unavailableWindowMs (RD11). A failed setup of the box, or a pool
+ * that cannot give a machine, throws SetupFailed: the environment of the run is not a result of the unit (RD12).
  */
 async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResult> {
   const { ledger, boxes } = runner
@@ -472,8 +477,9 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
     let number = attempts.length
     if (attempt === undefined || attempt.reason !== undefined) {
       const waited = attempts.filter((item) => item.temporary)
-      if (attempts.length - waited.length > maxRestarts)
-        return { id: job.name, status: 'failed', attempts: attempts.length, reason: `${attempts.length - waited.length} attempts failed. The last reason: ${attempt?.reason ?? ''}`, outputs: {} }
+      const counted = attempts.filter((item) => !item.temporary && !item.setup).length
+      if (counted > maxRestarts)
+        return { id: job.name, status: 'failed', attempts: attempts.length, reason: `${counted} attempts failed. The last reason: ${attempt?.reason ?? ''}`, outputs: {} }
       const first = waited[0]?.startedAt
       if (attempt?.temporary && first !== undefined && now() - first >= unavailableWindowMs)
         return { id: job.name, status: 'failed', attempts: attempts.length, reason: `a service did not answer for ${Math.round(unavailableWindowMs / 3_600_000)} hours. The last reason: ${attempt.reason ?? ''}`, outputs: {} }
@@ -488,6 +494,7 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
       try {
         started = await boxes.start(slot, { inputs, command: job.command, timeoutMs: job.limit, ...(job.egress ? { egress: true as const } : {}) })
       } catch (error) {
+        if (error instanceof SetupFailed) throw error
         const reason = `the start failed: ${message(error)}`
         // The box can start the job before the error.
         const alive = !(await kill(runner, job, slot))
@@ -522,7 +529,8 @@ async function runJob(job: Job, runner: Runner, lanes: Lanes): Promise<UnitResul
       return recordUnitResult(ledger, key, { id: job.name, status: 'done', attempts: number, outputs: outcome.outputs, ...passes })
     }
     const temporary = outcome.temporary ? { temporary: true as const, retryAt: now() + unavailableWaitMs } : {}
-    ledger.put(attemptsKey, [...attempts.slice(0, number - 1), { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}), ...temporary }])
+    ledger.put(attemptsKey, [...attempts.slice(0, number - 1), { ...attempt, reason: outcome.reason, ...(outcome.alive ? { alive: true } : {}), ...temporary, ...(outcome.setup ? { setup: true as const } : {}) }])
+    if (outcome.setup) throw new SetupFailed(outcome.reason)
     runner.log(`${job.kind} ${job.name}, attempt ${number}: ${outcome.reason}${outcome.temporary ? `. It starts again in ${Math.round(unavailableWaitMs / 60_000)} minutes, and the attempt does not count` : ''}`)
   }
 }
@@ -560,6 +568,7 @@ async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => num
     const ended = endedAt === undefined ? {} : { endedAt }
     if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, ...ended }
     if (exitCode === unavailableExit) return { reason: unavailableText(`the ${kind}`, output), temporary: true, ...ended }
+    if (exitCode === setupExit) return { reason: setupText(`the scan box of the ${kind} ${job.name}`, '', 'failed', output), setup: true, ...ended }
     if (exitCode !== 0) return { reason: `the ${kind} exited with code ${exitCode}`, ...ended }
     const parsed = job.parse(output)
     if (parsed.problem !== null) return { reason: parsed.problem, ...ended }

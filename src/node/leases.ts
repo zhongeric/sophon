@@ -7,6 +7,7 @@ import { errorMessage } from '../core/errors.ts'
 import type { ScanBoxes } from '../core/fanout.ts'
 import { describeMachine, machineInstance, type LeasePool, type MachineSpec } from '../core/machines.ts'
 import { scanSlot, type SlotState } from '../core/scan-slot.ts'
+import { SetupFailed } from '../core/setup-check.ts'
 import { sshBox, sshRun, type SshIdentity, type SshTarget } from './ssh.ts'
 import { VastRefused, type VastApi, type VastInstance, type VastOffer } from './vast.ts'
 
@@ -450,7 +451,8 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
     egress: false,
     async start(slot, unit) {
       if (unit.egress) throw new Error(`a lease has no host egress, so the job of ${slot} cannot start`)
-      if (broken !== undefined) throw new Error(broken)
+      // A pool that never had a lease cannot give this machine: the setup of the run, not a failed unit (RD12).
+      if (broken !== undefined) throw new SetupFailed(broken)
       const bound = slots.get(slot)
       const lease = bound?.state === 'ready' && (bound.job === undefined || bound.job === slot) ? bound : leases.find((item) => item.state === 'ready' && item.job === undefined)
       if (lease === undefined) {

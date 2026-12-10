@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { commandOptions, type RepoConfig } from '../core/checks.ts'
 import type { InputFile, ScanBoxes, ScanPoll } from '../core/fanout.ts'
+import { setupEnd, setupExit } from '../core/setup-check.ts'
 import { sweepEgressServer } from './sweep-egress.ts'
 
 const outputTailChars = 20_000
@@ -73,6 +74,7 @@ export function writeInputs(root: string, files: InputFile[]): void {
 /**
  * The scan boxes of this machine. Each slot is a directory under `dir`. Units get the check environment, without host secrets.
  * The setup of the config runs in the shell of each unit, and a start returns after the setup, so the unit time limit starts there.
+ * A job whose setup failed ends with setupExit, so the host tells it from a failed unit (RD12).
  * A start is never full. A host restart loses all jobs. With an `egress` handler, a job started with `egress: true` gets
  * AGENT_FACTORY_EGRESS, the base URL of a local proxy over the handler. The local machine has no network isolation.
  */
@@ -128,6 +130,7 @@ export function localScanBoxes(
       child.stdout?.on('data', collect)
       child.stderr?.on('data', collect)
       let timedOut = false
+      let setupPassed = !config.setup
       let ready: () => void = () => {}
       const setupDone = new Promise<void>((done) => {
         ready = () => done()
@@ -146,6 +149,7 @@ export function localScanBoxes(
         let timer = config.setup ? limit(commandOptions(config).timeoutMs, 'the setup was') : limit(unit.timeoutMs, 'the unit was')
         if (!config.setup) ready()
         child.stdio[3]?.once('data', () => {
+          setupPassed = true
           clearTimeout(timer)
           timer = limit(unit.timeoutMs, 'the unit was')
           ready()
@@ -155,7 +159,10 @@ export function localScanBoxes(
           clearTimeout(timer)
           ready()
           if (pid !== undefined) groups.delete(pid)
-          job.result = { exit_code: timedOut ? null : code, output, ended_at: Date.now() }
+          const exitCode = timedOut ? null : code
+          job.result = setupPassed
+            ? { exit_code: exitCode, output, ended_at: Date.now() }
+            : { exit_code: setupExit, output: `${output}\n[host] the setup ${setupEnd(exitCode)}`, ended_at: Date.now() }
           done()
         }
         child.on('error', (error) => {

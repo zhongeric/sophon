@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { crashRestartsKey, PlannedStop, plannedStopsKey } from '../src/core/planned-stop.ts'
 import { PausedError } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
+import { SetupFailed } from '../src/core/setup-check.ts'
 import { ServiceUnavailable, unavailableWaitMs } from '../src/core/unavailable.ts'
 import { afterError, alarmBudgetMs, countRestart, initCounters, maxErrorRestarts, maxRestarts, preflightKey, progressLedger, restartAtKey } from '../src/cloudflare/alarm.ts'
 import { GitHubError } from '../src/cloudflare/github.ts'
@@ -16,6 +17,11 @@ test('a service that does not answer pauses the run until the next try, 10 minut
   const outcome = afterError(ledger, new ServiceUnavailable('fetch exited with code 75: a service that it needs did not answer'), options)
   assert.deepEqual(outcome, { state: 'paused', note: 'fetch exited with code 75: a service that it needs did not answer', next: 1_000 + unavailableWaitMs, attempts: null, restart: null })
   assert.equal(ledger.get('attempts'), 0)
+})
+
+test('a failed setup stops the run until the admin resume after the fix (RD12)', () => {
+  const outcome = afterError(memoryLedger(), new SetupFailed('the setup on a clean checkout exited with code 1'), options)
+  assert.deepEqual(outcome, { state: 'error', note: 'the setup on a clean checkout exited with code 1', next: null, attempts: 1, restart: null })
 })
 
 test('a planned stop queues the run with the next alarm now, counts the stop, and keeps attempts and restarts', () => {
