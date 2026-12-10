@@ -381,7 +381,7 @@ test('sweep: the setup check runs the setup script of the notebook on a clean ch
       runsDir: tempDir(t, 'factory-sweep-runs-'),
     })
     const error = await researchRun(input, deps).then(() => null, (caught: unknown) => caught)
-    return { error, checked: deps.ledger.get(`step:setup-check.${base}`) !== undefined }
+    return { error, checked: deps.ledger.get(`step:setup-check.${base}`) !== undefined, input: deps.ledger.get('input') }
   }
   // The script and the files that it reads are in the checkout and in the scan box, so the run gets to its first turn.
   const passed = await check('c1', 'test -f research/run.mjs\n')
@@ -392,6 +392,8 @@ test('sweep: the setup check runs the setup script of the notebook on a clean ch
   assert.ok(failed.error instanceof SetupFailed, String(failed.error))
   assert.match(failed.error.message, /^the setup `sh bin\/setup\.sh` on a scan box failed\..*no \.git in the scan box\n\[host\] the setup exited with code 5$/s)
   assert.equal(failed.checked, false)
+  // The input is in the ledger, so that `--run` resumes the run after the fix.
+  assert.equal((failed.input as { runId?: string } | undefined)?.runId, 'c2')
 })
 
 test('sweep: a sweep config stops at the start without scan boxes, without egress or without a data store', { timeout: 120_000 }, async (t) => {
