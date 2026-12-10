@@ -366,13 +366,6 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   if (sweeps && deps.scanBoxes?.egress !== true)
     throw new StopError('the research config has research.sweep, but the scan boxes of this platform give no egress to the sweep fetches')
   if (sweeps && !deps.data) throw new StopError('the research config has research.sweep, but this platform gives no data store for the sweep files (SWEEP_DATA)')
-  // The setup is the environment of the run, not its research (RD12): it runs on each kind of machine before the first turn.
-  await step(ledger, `setup-check.${input.base}`, async () => {
-    const inputs = () => deps.branches.view(input.base).then((tree) => treeInputs(tree, [domain.config.holdout]))
-    const scan = sweeps && deps.scanBoxes ? { boxes: deps.scanBoxes, slot: `${input.runId}/setup-check`, inputs } : undefined
-    await checkSetups(deps.config, () => deps.cleanBox(input.base, 'setup-check'), scan)
-    return true
-  })
   const prices = deps.prices ?? {}
   // After the intake, the recorded budget is the cap, so that a resume keeps the cap.
   const capped = ledger.get<Cap>(capKey)
@@ -407,6 +400,14 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   // A resume without --budget must not apply the override again, so the recorded input does not keep it.
   const { budgetOverride, ...recorded } = input
   ledger.put('input', recorded)
+  // The setup is the environment of the run, not its research (RD12): it runs on each kind of machine before the first
+  // turn. The input is in the ledger first, so that the run resumes after a fix of the setup.
+  await step(ledger, `setup-check.${input.base}`, async () => {
+    const inputs = () => deps.branches.view(input.base).then((tree) => treeInputs(tree, [domain.config.holdout]))
+    const scan = sweeps && deps.scanBoxes ? { boxes: deps.scanBoxes, slot: `${input.runId}/setup-check`, inputs } : undefined
+    await checkSetups(deps.config, () => deps.cleanBox(input.base, 'setup-check'), scan)
+    return true
+  })
   const context: ResearchContext = {
     host: {
       module: deps.module,
