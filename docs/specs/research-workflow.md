@@ -225,7 +225,9 @@ The last line of a command output that is not empty is a JSON object:
   retries of the command, for example a timeout, a lost connection or an HTTP 5xx (RD11). The step does not end, and the
   run runs it again after 10 minutes. The Node host waits in its process for up to 24 hours, then pauses the run (exit
   3), and `--run` resumes it. On Cloudflare, the run pauses, and its alarm tries again 10 minutes later. A unit or a
-  stage 7 fetch that exits 75 starts again after 10 minutes without an attempt, and fails after 24 hours.
+  stage 7 fetch that exits 75 starts again after 10 minutes without an attempt, and fails after 24 hours. A fetch only
+  downloads, so a fetch over its time limit counts as exit 75 too: its service is slow. A fetch that is too large for
+  its limit thus waits for 24 hours, and then the run pauses with the cause, so that the owner raises `timeouts.fetch`.
 - A failed setup is not a failure of the round either: the setup is the environment of the run, not its research
   (RD12). Before its first agent turn, the run runs the setup of the config one time on a clean checkout of the base,
   and on a scan box when it has a sweep. A failed setup there, on a later checkout, or on a scan box (whose job then

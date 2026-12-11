@@ -296,6 +296,8 @@ async function runOnMachine(config: RepoConfig, machine: Machine, name: DomainCo
   if (failed) throw new SetupFailed(setupText('a clean checkout', config.setup ?? '', setupEnd(failed.exit_code), failed.output))
   const { exit_code, output } = await machine.run(command, { ...options, timeoutMs: config.research?.timeouts?.[name] ?? options.timeoutMs })
   if (exit_code === unavailableExit) throw new ServiceUnavailable(unavailableText(name, output))
+  // A fetch only downloads: over its time limit, its service is slow, so the run waits as after exit 75 (RD11).
+  if (name === 'fetch' && exit_code === null) throw new ServiceUnavailable(`fetch did not finish in its time limit: a service that it needs is slow${output.trim() ? ` (${output.trim().split('\n').slice(-2).join(' ').slice(-300)})` : ''}`)
   return { exit_code, output, problem: exit_code === 0 ? null : exitProblem(name, exit_code) }
 }
 

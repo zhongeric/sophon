@@ -568,6 +568,8 @@ async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => num
   const { boxes } = runner
   const { kind } = job
   const limit = attempt.limit ?? job.limit
+  // A fetch over its time limit waits for a slow service (RD11), and a unit gets a longer limit on its next attempt (RD13).
+  const slow = kind === 'fetch' ? { temporary: true as const } : { timedOut: true as const }
   let seenAt = attempt.seenAt ?? attempt.startedAt
   let keptAt = seenAt
   for (;;) {
@@ -588,11 +590,11 @@ async function follow(attempt: Attempt, job: Job, runner: Runner, now: () => num
         await pause()
         continue
       }
-      return { ...(await stop(runner, job, attempt.slot, `the ${kind} ran over its time limit of ${limit} ms`)), timedOut: true }
+      return { ...(await stop(runner, job, attempt.slot, `the ${kind} ran over its time limit of ${limit} ms`)), ...slow }
     }
     const { exit_code: exitCode, output, ended_at: endedAt } = polled.result
     const ended = endedAt === undefined ? {} : { endedAt }
-    if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, timedOut: true, ...ended }
+    if (exitCode === null) return { reason: `the ${kind} did not finish in its time limit of ${limit} ms`, ...slow, ...ended }
     if (exitCode === unavailableExit) return { reason: unavailableText(`the ${kind}`, output), temporary: true, ...ended }
     if (exitCode === setupExit) return { reason: setupText(`the scan box of the ${kind} ${job.name}`, '', 'failed', output), setup: true, ...ended }
     if (exitCode !== 0) return { reason: `the ${kind} exited with code ${exitCode}`, ...ended }
