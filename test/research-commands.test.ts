@@ -182,6 +182,17 @@ test('a command that exits 75 throws ServiceUnavailable with the end of its outp
   await assert.rejects(runFetch({ ...config, research: { ...research, commands: { ...research.commands, fetch: 'nb fetch {prereg} {target}' } } }, machine, 'prereg/hyp-001-v1.md', 'ztf-a'), unavailable('fetch'))
 })
 
+test('a fetch over its time limit throws ServiceUnavailable, and another command over its limit fails the round (RD11)', async () => {
+  const slow = { exit_code: null, output: 'fetching ztf-a\n[host] killed after 5000 ms' }
+  const { machine } = fakeMachine({ 'nb fetch': slow })
+  await assert.rejects(
+    runFetch({ ...config, research: { ...research, commands: { ...research.commands, fetch: 'nb fetch {prereg} {target}' } } }, machine, 'prereg/hyp-001-v1.md', 'ztf-a'),
+    (error) => error instanceof ServiceUnavailable && /^fetch did not finish in its time limit: a service that it needs is slow \(fetching ztf-a \[host\] killed after 5000 ms\)$/.test(error.message),
+  )
+  const known = await run({ 'search known': slow }, 'known')
+  assert.match(known.problem ?? '', /known did not finish/)
+})
+
 test('the tail keeps the end of a long output', async () => {
   const verdict = await calibrate({ exit_code: 1, output: `${'x'.repeat(10_000)}the end` }, injectOk, 0.5)
   assert.equal(verdict.pass, false)
@@ -318,8 +329,8 @@ test('fetch gets the quoted target and gives its data files, each at a relative 
   assert.deepEqual((await fetch(ok({ outputs: {} }))).json, { outputs: {} })
 
   const cases: [Reply, RegExp][] = [
+    // A fetch over its time limit throws ServiceUnavailable (the test below).
     [{ exit_code: 1, output: 'HTTP 503' }, /fetch exited with code 1/],
-    [{ exit_code: null, output: 'slow archive' }, /fetch did not finish/],
     [ok([]), /the last line of fetch is not a JSON object/],
     [ok({}), /outputs must be an object of path to SHA-256 hex/],
     [ok({ outputs: { 'data/a.fits': 'abc' } }), /the hash of data\/a.fits is not SHA-256 hex/],

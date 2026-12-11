@@ -10,6 +10,7 @@ import {
   fetchedFiles,
   holdoutRefusal,
   recordUnitResult,
+  runSweepFetches,
   runUnits,
   slotName,
   treeInputs,
@@ -30,6 +31,7 @@ import { computeOf } from '../src/core/usage.ts'
 import { diskFileSystem } from '../src/node/disk.ts'
 import { memoryArtifacts } from './support/artifacts.ts'
 import { memoryLedger } from './support/ledger.ts'
+import { memoryData } from './support/research.ts'
 import { tempDir } from './support/temp.ts'
 
 const research: ResearchConfig = {
@@ -241,6 +243,30 @@ test('fanout: an attempt over its time limit in an older ledger, with only its r
   const [result] = await runUnits([unit('u1')], fanOut(boxes, ledger).options)
   assert.equal(result?.status, 'done')
   assert.deepEqual(started.map((entry) => [entry.slot, entry.timeoutMs]), [['run-1/u1-4', 12000]])
+})
+
+test('fanout: a sweep fetch over its time limit waits for its slow service and starts again without an attempt (RD11)', async () => {
+  // The fetch limit is the box limit of 60 s. The first attempt runs until the host stops it.
+  const { boxes, started } = fakeBoxes({ 'T-1': ['hang', 'timeout', 'ok'] })
+  const clock = { now: 1_000_000 }
+  const sweep = { ...research.commands, plan: 'nb sweep-plan {prereg}', fetch: 'nb sweep-fetch {prereg} {target}', unit: 'nb sweep-unit {prereg} {unit}', merge: 'nb sweep-merge {prereg} {units}', fetch_rate: 1000, fetch_parallel: 1 }
+  const [result] = await runSweepFetches([{ target: 'T-1', id: 'T-1' }], 1, async () => [], {
+    ledger: memoryLedger(),
+    boxes,
+    store: memoryData(),
+    config: { ...config, research: { ...research, sweep } },
+    runId: 'run-1',
+    commit: 'c0ffee',
+    prereg: { hypothesis: 'hyp-001', path: 'prereg/hyp-001-v1.md', sha256: 'a'.repeat(64) },
+    log: () => {},
+    wait: async (ms) => void (clock.now += ms),
+    now: () => clock.now,
+  })
+  assert.equal(result?.status, 'done')
+  assert.equal(started.length, 3)
+  // Each slow attempt waits 10 minutes, and the limit of a fetch does not grow.
+  assert.deepEqual(started.map((entry) => entry.timeoutMs), [60_000, 60_000, 60_000])
+  assert.ok(clock.now - 1_000_000 >= 2 * unavailableWaitMs)
 })
 
 test('fanout: a full pool waits one poll interval and tries again without counting an attempt', async () => {
