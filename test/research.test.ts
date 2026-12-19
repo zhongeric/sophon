@@ -417,3 +417,8 @@ test('a missing guides directory, or one without .md files, stops with its path'
   await loadRejects({ ...none, 'research/guides/notes.txt': undefined, 'research/guides/old/legacy.md': undefined }, dir, /directory does not exist/)
   await loadRejects(none, dir, /directory has no \.md file/)
 })
+
+test('calibration_retry is optional and rejects an unknown mode', () => {
+  assert.equal(parse(example)?.calibration_retry, undefined)
+  rejects(research({ calibration_retry: 'auto' }), 'research.calibration_retry', /resume, fresh or metrics/)
+})

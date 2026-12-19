@@ -33,6 +33,8 @@ export type ResearchConfig = {
    * agents of later runs read the records before they work.
    */
   records?: string
+  /** The builder session and feedback after a valid recall below the threshold. Default: resume. */
+  calibration_retry?: 'resume' | 'fresh' | 'metrics'
   credentials?: Record<string, ResearchCredential>
   /** The timeout in ms of each domain command. A missing key takes the timeout of the checks. */
   timeouts?: ResearchTimeouts
@@ -129,7 +131,7 @@ function timeouts(value: unknown, key: string, fail: Fail): ResearchTimeouts {
   return parsed
 }
 
-const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'credentials', 'timeouts', 'feeds']
+const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'calibration_retry', 'credentials', 'timeouts', 'feeds']
 
 const fanOutPlaceholders: Record<FanOutCommand, string[]> = { plan: ['prereg'], fetch: ['prereg', 'target'], unit: ['prereg', 'unit'], merge: ['prereg', 'units'] }
 const fanOutRequired: Partial<Record<FanOutCommand, string>> = { fetch: 'target', unit: 'unit', merge: 'units' }
@@ -186,6 +188,11 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
   if (research.placement !== undefined) {
     const has = { unit: fansOut(config), sweep: config.sweep !== undefined }
     config.placement = parsePlacement(research.placement, 'research.placement', { machines: config.machines ?? {}, has }, fail)
+  }
+  const retry = research.calibration_retry
+  if (retry !== undefined) {
+    if (retry !== 'resume' && retry !== 'fresh' && retry !== 'metrics') return fail('research.calibration_retry', 'must be resume, fresh or metrics')
+    config.calibration_retry = retry
   }
   if (research.records !== undefined) config.records = relativePath(research.records, 'research.records', fail)
   if (research.credentials !== undefined) config.credentials = credentials(research.credentials, 'research.credentials', egress, fail)

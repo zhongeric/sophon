@@ -192,6 +192,10 @@ reads it from the base branch, so a run cannot change its own rails.
 - `plan`, `fetch`, `unit` and `merge` are optional, all four or none. With all four, stage 6 fans out. `fetch`,
   `unit` and `merge` must use `{target}`, `{unit}` and `{units}`.
 - `analyze` is optional. The default is `python analysis/<id>/analyze.py {prereg}`, with the hypothesis as `<id>`.
+- `calibration_retry` applies when low recall is the only failure of the first calibration. The builder gets one fix.
+  `resume` (default) keeps the session. `fresh` starts a new session with the same failure report.
+  `metrics` starts a new session with the recall and threshold. The output tail stays in the log.
+  All modes keep the notebook files. A later analysis fix uses the session that passed calibration.
 - `sweep` is optional: the stage 7 commands, with the same placeholders and timeout keys. `fetch_rate` limits the
   egress requests in each second (default 5). `fetch_parallel` is the fetch pool size (default 16).
 - Only a sweep `fetch` gets `AGENT_FACTORY_EGRESS`. A request to `$AGENT_FACTORY_EGRESS/<host>/<path>?<query>` goes to

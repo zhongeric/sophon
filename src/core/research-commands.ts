@@ -63,7 +63,7 @@ export type UnitsManifest = { units: { id: string; status: 'done' | 'failed'; at
 
 export type Calibration = { recall: number | null; threshold: number; outputs: DomainOutputs } & (
   | { pass: true }
-  | { pass: false; reason: string; tail: string }
+  | { pass: false; reason: string; tail: string; recallMiss?: true }
 )
 
 export type AnalysisVerdict = { outputs: DomainOutputs } & ({ pass: true } | { pass: false; reason: string; tail: string })
@@ -401,8 +401,10 @@ export function calibrationVerdict(known: DomainRun, inject: DomainRun, threshol
     return { pass: false, recall, threshold, outputs, reason: 'known and inject give no outputs, but the reproduction needs at least one path to SHA-256 hex', tail: tails([known, inject]) }
   if (conflicts.length > 0)
     return { pass: false, recall, threshold, outputs, reason: `known and inject give different hashes for ${conflicts.join(', ')}`, tail: tails([known, inject]) }
-  if (recall === null || recall < threshold)
-    return { pass: false, recall, threshold, outputs, reason: `the known recall ${recall} is below the threshold ${threshold}`, tail: tails([known]) }
+  if (recall === null || recall < threshold) {
+    const reason = `the known recall ${recall} is below the threshold ${threshold}`
+    return { pass: false, recall, threshold, outputs, ...(recall === null ? {} : { recallMiss: true }), reason, tail: tails([known]) }
+  }
   return { pass: true, recall, threshold, outputs }
 }
 

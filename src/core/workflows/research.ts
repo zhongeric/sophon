@@ -310,6 +310,7 @@ type CalibrationRound = {
   pass: boolean
   reason: string
   tail: string
+  recallMiss?: true
   fanout?: FanOutRound
 }
 
@@ -323,6 +324,7 @@ type Reproduction = { head: string; pass: boolean; mismatches: HashMismatch[]; m
 type Analysis = {
   freeze: Freeze
   builds: BuildLog[]
+  retry?: ResearchDomain['config']['calibration_retry']
   calibrations: CalibrationRound[]
   runs: AnalysisRun[]
   /** Stage 7, only for a sweep config. */
@@ -727,9 +729,11 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
   const { ledger } = deps
   const { hypothesis } = analysis.freeze
   const start = await step(ledger, `start.${hypothesis}`, () => branch.head())
+  // A later analysis fix uses the session that made the calibrated code. Replay takes the same path.
   const build = async (key: string, failure?: BuildFailure): Promise<End> => {
     const log = await step(ledger, key, () =>
       buildAnalysis(context, {
+        fresh: analysis.retry === 'fresh' || analysis.retry === 'metrics',
         model: input.models.builder,
         branch,
         prereg: analysis.freeze,
@@ -743,12 +747,19 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
     analysis.builds.push(log)
     return log.blocked.trim() ? { status: 'blocked', note: `The analysis of ${hypothesis} is blocked: ${log.blocked.trim()}` } : null
   }
-  // 5 and 6. A failed first calibration goes back to the builder with the end of the output. A second failure ends the run.
+  // 5 and 6. A failed first calibration goes back to a builder. A second failure ends the run.
   const built = await build(`build.${hypothesis}`)
   if (built) return built
   let calibration = await calibrate(stages, analysis)
   if (!calibration.pass) {
-    const fixed = await build(`build.${hypothesis}.fix-1`, { step: 'calibration', round: calibration.round, reason: calibration.reason, tail: calibration.tail })
+    const retry = calibration.recallMiss ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
+    analysis.retry = retry
+    const fixed = await build(`build.${hypothesis}.fix-1`, {
+      step: 'calibration',
+      round: calibration.round,
+      reason: retry === 'metrics' ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
+      tail: retry === 'metrics' ? null : calibration.tail,
+    })
     if (fixed) return fixed
     calibration = await calibrate(stages, analysis)
     if (!calibration.pass) return { status: 'blocked', note: `${calibrationLine(hypothesis, calibration)}. ${notPushed}` }
@@ -1025,7 +1036,7 @@ async function calibrate(stages: Stages, analysis: Analysis): Promise<Calibratio
       inject: inject.artifacts,
       outputs: verdict.outputs,
       reads: { known: known.run.json?.reads ?? null, inject: inject.run.json?.reads ?? null },
-      ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail }),
+      ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail, recallMiss: verdict.recallMiss }),
     }
   })
   analysis.calibrations.push(calibration)
@@ -1160,7 +1171,7 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
     inject: inject.artifacts,
     outputs: verdict.outputs,
     reads: { known: known.run.json?.reads ?? null, inject: inject.run.json?.reads ?? null },
-    ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail }),
+    ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail, recallMiss: verdict.recallMiss }),
     fanout,
   }
 }
@@ -1491,6 +1502,7 @@ function analysisLines(analysis: Analysis): string[] {
     `## Analysis of ${hypothesis}`,
     '',
     ...analysis.builds.map((log, index) => `- Build${index > 0 ? ` fix ${index}` : ''}: ${log.blocked.trim() ? `blocked: ${log.blocked.trim()}` : oneLine(log.summary)}`),
+    ...(analysis.retry ? [`- Calibration retry: ${analysis.retry}`] : []),
     ...analysis.calibrations.flatMap((calibration) => [
       `- Calibration round ${calibration.round} at ${calibration.head.slice(0, 12)}: ${calibration.pass ? 'PASS' : 'FAIL'}, known recall ${calibration.recall ?? 'none'}, threshold ${calibration.threshold}, known output ${calibration.known.join(', ')}, inject output ${calibration.inject.join(', ')}${calibration.pass ? '' : `. ${oneLine(calibration.reason)}`}`,
       ...(calibration.fanout ? fanOutLines(calibration.fanout) : []),

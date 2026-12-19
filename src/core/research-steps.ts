@@ -297,7 +297,7 @@ export type CalibrationSummary = { round: number; recall: number; threshold: num
 export type AnalysisSummary = { round: number; command: string; outputs: Record<string, string> }
 
 /** A failed calibration or analysis round, for the fix turn of the builder. `tail` is the end of the command output. */
-export type BuildFailure = { step: 'calibration' | 'analysis'; round: number; reason: string; tail: string }
+export type BuildFailure = { step: 'calibration' | 'analysis'; round: number; reason: string; tail: string | null }
 
 /** An objection as a skeptic submits it, before the host gives it an ID. */
 export type SkepticObjection = Omit<Objection, 'id'>
@@ -384,6 +384,7 @@ export function numberObjections(lists: SkepticObjection[][], round: 1 | 2): Obj
 }
 
 export type AnalysisTask = {
+  fresh: boolean
   model: ModelChoice
   branch: Branch
   prereg: FrozenRef
@@ -397,10 +398,10 @@ export type AnalysisTask = {
   failure?: BuildFailure
 }
 
-/** Stage 5: the builder writes only analysis/<id>/ of one prereg. Each fix round is a new turn of the same agent. */
+/** Stage 5: the builder writes only analysis/<id>/ of one prereg. */
 export async function buildAnalysis(context: ResearchContext, task: AnalysisTask): Promise<BuildLog> {
   const { hypothesis, path } = task.prereg
-  const id = `build.${hypothesis}`
+  const id = task.fresh ? `build.${hypothesis}.retry` : `build.${hypothesis}`
   const failure = task.failure
   const request = failure ? `${failure.step === 'analysis' ? 'analysis-' : ''}fix-${failure.round}` : 'task'
   const turn = { request, key: failure ? `output:${id}:${request}` : `output:${id}` }
@@ -410,7 +411,7 @@ export async function buildAnalysis(context: ResearchContext, task: AnalysisTask
   const review = {
     '/program.md': context.program,
     '/prereg.md': await preregText(task.branch, task.prereg),
-    ...(failure ? { [failureFile]: `${failure.reason}\n\n--- end of the output ---\n${failure.tail}` } : {}),
+    ...(failure ? { [failureFile]: failure.tail === null ? failure.reason : `${failure.reason}\n\n--- end of the output ---\n${failure.tail}` } : {}),
   }
   const ask = !failure
     ? `Build the analysis of ${hypothesis} from its frozen prereg.`
@@ -422,7 +423,7 @@ export async function buildAnalysis(context: ResearchContext, task: AnalysisTask
     '',
     '- The program: /review/program.md',
     `- The frozen prereg: /review/prereg.md (${path} in /repo)`,
-    ...(failure ? [`- The ${failure.step} failure: /review${failureFile}, with the reason and the end of the output`] : []),
+    ...(failure ? [`- The ${failure.step} failure: /review${failureFile}, with the reason${failure.tail === null ? '' : ' and the end of the output'}`] : []),
     `- The notebook: /repo, ${branchNotebook}. You can write only in ${analysisDir(hypothesis)}, so a changed search goes there and not in the domain package. prereg/ and dossier/ are protected.`,
     `- After your build, the host runs these domain commands with {prereg} as ${path}: known (${known}) and inject (${inject}).`,
     '  The last line of each output is JSON. known gives {"recall": <0 to 1>, "outputs": {"<path>": "<sha256>"}}, inject gives {"outputs": {...}}.',
