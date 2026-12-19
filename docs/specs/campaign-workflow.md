@@ -158,8 +158,8 @@ reasons, and each technique with its transfer count.
   the vision).
 - A run passes when each bound at the level 1 − 0.05/k is on the correct side. For `min`, the upper bound of the
   objective is at most the reference minus the margin.
-- k is the count of candidates that the acceptance tier tested against the same reference, this one included
-  (Bonferroni, CG13).
+- Fix k before the first confirmation. It is the maximum number of candidates against this reference.
+  Use the same k for all of them. Count failed attempts. At k, stop confirmations (Bonferroni, CG13).
 - A pass gives `accepted`, a failure `refused`.
 
 ### 5.4 The holdout

@@ -45,7 +45,7 @@ The principles of the development workflow apply. Also:
   threshold goes back to the builder, two rounds at most, then a blocker asks the user. After a pass, `analyze` runs
   as a detached job on a new clean checkout of the calibrated commit. A failed analysis gets one builder round of its
   own, then a blocker stops the run.
-- **7 Sweep** (the host, on scan boxes): a fan-out for each frozen prereg, after the analysis passes. `merge` gives the
+- **7 Sweep** (the host, on scan boxes): after stage 9 for all hypotheses, use one vetted commit for every sweep. `merge` gives the
   candidate table, an artifact. A failure stops the run.
 - **8 Screen** (screeners, in batches): one screener labels each batch, and each label cites an artifact. A `not sure`
   label goes to a second screener on the other family.
@@ -195,7 +195,11 @@ reads it from the base branch, so a run cannot change its own rails.
 - `calibration_retry` applies when low recall is the only failure of the first calibration. The builder gets one fix.
   `resume` (default) keeps the session. `fresh` starts a new session with the same failure report.
   `metrics` starts a new session with the recall and threshold. The output tail stays in the log.
-  All modes keep the notebook files. A later analysis fix uses the session that passed calibration.
+  `clean` also discards new files in the analysis directory except the files in `calibration_keep`.
+  Give exact paths relative to that directory, for example `["analyze.py", "model/fit.py"]`.
+  Missing files, links or changes to a base file outside that list block the handoff. The first commit stays in history.
+  Existing notebook files remain visible. A later analysis fix uses the session that passed calibration.
+- A sweep records its input commit. A review edit after the sweep keeps the PR in draft. Start a new run to refresh the table.
 - `sweep` is optional: the stage 7 commands, with the same placeholders and timeout keys. `fetch_rate` limits the
   egress requests in each second (default 5). `fetch_parallel` is the fetch pool size (default 16).
 - Only a sweep `fetch` gets `AGENT_FACTORY_EGRESS`. A request to `$AGENT_FACTORY_EGRESS/<host>/<path>?<query>` goes to

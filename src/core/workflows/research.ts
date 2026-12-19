@@ -1,6 +1,7 @@
+import { guard } from '../workspace.ts'
 import type { Contracts } from 'nanocode-ts'
 import { artifactId } from '../artifacts.ts'
-import type { Machine, RepoConfig } from '../checks.ts'
+import { isProtected, type Machine, type RepoConfig } from '../checks.ts'
 import { mergeHypotheses, type Dossier, type NumberedHypothesis, type Objection } from '../claims.ts'
 import type { BuildLog } from '../develop-steps.ts'
 import { checkEgress, type EgressHost } from '../egress.ts'
@@ -328,7 +329,7 @@ type Analysis = {
   calibrations: CalibrationRound[]
   runs: AnalysisRun[]
   /** Stage 7, only for a sweep config. */
-  sweep?: SweepResult
+  sweep?: SweepResult & { head: string }
   rounds: VetRound[]
   answers: HeldAnswer[]
   dossier: Dossier | null
@@ -623,6 +624,22 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     if (end) return finish(end.status, end.note)
   }
 
+  // Stage 7 needs the final code from every vet round. No vet agent consumes the candidate table.
+  if (domain.config.sweep) {
+    const revision = await step(ledger, 'sweep-base', () => branch.head())
+    for (const analysis of state.analyses) {
+      const { hypothesis } = analysis.freeze
+      const swept = await step(ledger, `sweep.${hypothesis}`, async () => ({
+        ...await sweep(stages, analysis, revision), head: revision,
+      }))
+      if (swept.head !== revision) return finish('blocked', `Sweep of ${hypothesis} has no matching input commit. Start a new run.`)
+      if (swept.reason) return finish('blocked', `The sweep of ${hypothesis} failed: ${oneLine(swept.reason)}. ${notPushed}`)
+      analysis.sweep = swept
+    }
+    const changed = await branch.touchedFiles(revision, await branch.head())
+    if (changed.some(path => path.startsWith('analysis/'))) return finish('blocked', 'The analysis changed after the sweep. Start a new run.')
+  }
+
   // 11. The dossiers. The frozen preregs must not change before a dossier cites them.
   await checkFrozen(branch, state.frozen)
   for (const analysis of state.analyses) {
@@ -682,6 +699,8 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
       return branch.head()
     })
     const final = await publish()
+    if (domain.config.sweep && (await branch.touchedFiles(at, final)).length > 0)
+      return finish('failed', 'The review changed the analysis after the sweep. The table is stale. Start a new run. The PR stays draft.')
     for (const analysis of state.analyses) {
       const { hypothesis } = analysis.freeze
       const cited = finalCalibration(analysis)
@@ -723,6 +742,56 @@ type End = { status: ResearchStatus; note: string } | null
 
 class AnalysisScopeError extends Error {}
 
+/**
+ * Leave the frozen notebook base intact. Only files added by this builder can be discarded.
+ * The original head remains in the calibration record. A restart can finish a partial cleanup.
+ */
+async function cleanRetry(stages: Stages, analysis: Analysis, start: string, failed: string): Promise<string | null> {
+  const { deps, branch } = stages
+  const { hypothesis } = analysis.freeze
+  const prefix = `analysis/${hypothesis}/`
+  const keep = new Set(deps.domain.config.calibration_keep?.map(path => prefix + path))
+  if (!keep.size) return 'missing calibration_keep'
+  const key = `handoff.${hypothesis}`
+  const plan = await step(deps.ledger, key, async () => {
+    const paths = await branch.touchedFiles(start, failed)
+    const discard = paths.filter(path => path.startsWith(prefix) && !keep.has(path))
+    const base = await deps.branches.view(start)
+    const source = await deps.branches.view(failed)
+    for (const path of discard) {
+      if (isProtected(deps.config, path) || await base.stat('/' + path))
+        return { discard, refusal: `cannot discard a protected or pre-existing file ${path}` }
+    }
+    for (const path of [...keep, ...discard]) {
+      const parts = path.split('/')
+      for (let i = 1; i <= parts.length; i++) {
+        const name = '/' + parts.slice(0, i).join('/')
+        const info = source.lstat ? await source.lstat(name) : await source.stat(name)
+        if (!info || info.kind === 'symlink' || (i === parts.length && info.kind !== 'file'))
+          return { discard, refusal: `missing or unsafe handoff path ${name}` }
+      }
+    }
+    return { discard, refusal: null }
+  })
+  if (plan.refusal) return plan.refusal
+  return step(deps.ledger, key + '.apply', async () => {
+    const pending = await branch.pending()
+    if (pending.changed.length || pending.removed.some(path => !plan.discard.includes(path))) return 'unexpected pending files'
+    const head = await branch.head()
+    if (head !== failed && (await branch.touchedFiles(failed, head)).some(path => !plan.discard.includes(path)))
+      return 'the branch moved outside the handoff'
+    const tree = guard(branch.tree, path => isProtected(deps.config, path))
+    for (const path of plan.discard) {
+      const name = '/' + path
+      const info = tree.lstat ? await tree.lstat(name) : await tree.stat(name)
+      if (info && info.kind !== 'file') return `unexpected file type at ${path}`
+      if (info) await tree.remove(name)
+    }
+    await branch.commit(`agent-factory: clean calibration retry of ${hypothesis}`)
+    return null
+  })
+}
+
 /** Stages 5 to 9 of one frozen prereg: the build, the calibration with one fix round, the analysis with one fix round, and two vet rounds. */
 async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
   const { input, deps, context, branch } = stages
@@ -733,7 +802,7 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
   const build = async (key: string, failure?: BuildFailure): Promise<End> => {
     const log = await step(ledger, key, () =>
       buildAnalysis(context, {
-        fresh: analysis.retry === 'fresh' || analysis.retry === 'metrics',
+        fresh: analysis.retry !== undefined && analysis.retry !== 'resume',
         model: input.models.builder,
         branch,
         prereg: analysis.freeze,
@@ -754,11 +823,16 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
   if (!calibration.pass) {
     const retry = calibration.recallMiss ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
     analysis.retry = retry
+    if (retry === 'clean') {
+      const refusal = await cleanRetry(stages, analysis, start, calibration.head)
+      if (refusal) return { status: 'blocked', note: `Clean retry of ${hypothesis}: ${refusal}` }
+    }
+    const metrics = retry === 'metrics' || retry === 'clean'
     const fixed = await build(`build.${hypothesis}.fix-1`, {
       step: 'calibration',
       round: calibration.round,
-      reason: retry === 'metrics' ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
-      tail: retry === 'metrics' ? null : calibration.tail,
+      reason: metrics ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
+      tail: metrics ? null : calibration.tail,
     })
     if (fixed) return fixed
     calibration = await calibrate(stages, analysis)
@@ -781,13 +855,6 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
     }
     analyzed = await runAnalysis(stages, analysis)
     if (!analyzed.pass) return { status: 'blocked', note: `${analysisLine(hypothesis, analyzed)}. ${notPushed}` }
-  }
-
-  // 7. The sweep at the analyzed commit, one time for each prereg. A failure ends the run without a builder round.
-  if (deps.domain.config.sweep) {
-    const swept = await step(ledger, `sweep.${hypothesis}`, () => sweep(stages, analysis, analyzed.head))
-    analysis.sweep = swept
-    if (swept.reason) return { status: 'blocked', note: `The sweep of ${hypothesis} failed: ${oneLine(swept.reason)}. ${notPushed}` }
   }
 
   // 9. The skeptics, then the late skeptics. The analyst answers each round that has objections.
@@ -1511,7 +1578,7 @@ function analysisLines(analysis: Analysis): string[] {
       (run) =>
         `- Analysis round ${run.round} at ${run.head.slice(0, 12)}: ${run.pass ? 'PASS' : 'FAIL'}, analyze output ${run.command}, output files ${run.files.join(', ') || 'none'}${run.pass ? '' : `. ${oneLine(run.reason)}`}`,
     ),
-    ...(analysis.sweep ? sweepLines(analysis.sweep) : []),
+    ...(analysis.sweep ? [`- Sweep input commit: ${analysis.sweep.head}`, ...sweepLines(analysis.sweep)] : []),
     ...objectionLines(analysis.rounds, analysis.answers),
     ...(analysis.dossier ? [`- Dossier: dossier/${hypothesis}.md, outcome ${analysis.dossier.outcome}`] : []),
     ...analysis.reproductions.flatMap(reproductionLines),
