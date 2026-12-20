@@ -1,15 +1,34 @@
 import { FileSystem } from 'nanocode-ts/bash'
 import { artifactId } from '../../artifacts.ts'
 import { cutOutput, type CheckResult } from '../../checks.ts'
-import { flattenLayers } from '../../job-keys.ts'
+import { flattenLayers, type JobCounts } from '../../job-keys.ts'
 import type { Overlay } from '../../overlay.ts'
 import { oracleCommands, type Unit } from '../../units.ts'
-import { keys, unitState, type SwarmUnitHost } from './types.ts'
+import { checkPool, keys, unitState, type SwarmUnitHost } from './types.ts'
 
 type Command = { name: string; command: string }
 type Obligation = { owner: string; files: string[]; commands: Command[]; manager: boolean; manifest?: string }
 type Manifest = { frozen: string[]; children: Obligation[] }
-export type Assembly = { revision: string; results: Record<string, string> }
+/** Counts across completed root checks. The latest rejection stays visible after recovery. */
+export type AssemblyStats = {
+  attempts: number
+  failedAttempts: number
+  repeatedRevision: number
+  owners: number
+  failedOwners: number
+  commands: number
+  submitted: number
+  lastFailure: { revision: string; count: number; owners: string[] } | null
+}
+export type Assembly = { revision: string; results: Record<string, string>; stats?: AssemblyStats }
+
+/** Fixed-size check metrics for the watch and the report. Omit command text and outputs. */
+export function checkMetrics(counts: JobCounts | undefined, assembly: Omit<Assembly, 'results'> | undefined) {
+  return {
+    jobs: { total: counts?.jobs ?? 0, kept: counts?.kept ?? 0, flakyCommands: counts?.flaky.length ?? 0 },
+    assembly: assembly?.stats ? { revision: assembly.revision, ...assembly.stats, shared: assembly.stats.commands - assembly.stats.submitted } : null,
+  }
+}
 
 const repoPath = (path: string) => FileSystem.normalize('/' + path).replace(/^\/+/, '')
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
@@ -65,15 +84,14 @@ export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<
   }
   await collect(obligation(record.unit, union), new Set(), manifest)
   const observed = new Map<string, CheckResult>()
-  const pending = jobs.values()
-  async function worker() {
-    for (const cmd of pending) {
-      const [row] = await deps.jobs.run([union], [cmd], { retry: true })
-      if (row?.name === cmd.name && row.command === cmd.command) observed.set(cmd.command, row)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(8, jobs.size) }, worker))
+  await checkPool(host.services, [...jobs.values()], async (cmd) => {
+    const rows = await deps.jobs.run([union], [cmd], { retry: true })
+    const [row] = rows
+    if (rows.length === 1 && row?.name === cmd.name && row.command === cmd.command) observed.set(cmd.command, row)
+  })
+  let issued = 0
   for (const [owner, commands] of owners) {
+    issued += commands.length
     results[owner] = 'pass'
     for (const { command } of commands) {
       const row = observed.get(command)
@@ -82,10 +100,29 @@ export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<
       break
     }
   }
-  host.ledger.put(keys.assembled, { revision, results } satisfies Assembly)
   const failed = Object.entries(results).filter(([, status]) => status !== 'pass')
+  const previous = host.ledger.get<Assembly>(keys.assembled)
+  const prior = previous?.stats
+  const stats: AssemblyStats = {
+    attempts: (prior?.attempts ?? 0) + 1,
+    failedAttempts: (prior?.failedAttempts ?? 0) + Number(failed.length > 0),
+    repeatedRevision: (prior?.repeatedRevision ?? 0) + Number(previous?.revision === revision),
+    owners: Object.keys(results).length,
+    failedOwners: failed.length,
+    commands: (prior?.commands ?? 0) + issued,
+    submitted: (prior?.submitted ?? 0) + jobs.size,
+    lastFailure: failed.length ? { revision, count: failed.length, owners: failed.slice(0, 10).map(([owner]) => owner) } : prior?.lastFailure ?? null,
+  }
+  host.ledger.put(keys.assembled, { revision, results, stats } satisfies Assembly)
   if (failed.length) {
-    const details = failed.slice(0, 10).map(([owner, detail]) => `${owner}: ${detail}`)
+    // Repeated failures of one shared command must leave room for independent faults.
+    const groups = new Map<string, string[]>()
+    for (const [owner, detail] of failed) {
+      const ids = groups.get(detail)
+      if (ids) ids.push(owner)
+      else groups.set(detail, [owner])
+    }
+    const details = [...groups].slice(0, 10).map(([detail, ids]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}: ${detail}`)
     throw new Error([`the oracle fails. Missing passing evidence on the assembled tree (${failed.length}). Fix the cause and report again.`, ...details].join('\n'))
   }
 }

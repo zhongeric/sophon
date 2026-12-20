@@ -37,6 +37,7 @@ import {
   analysisVerdict,
   calibrationVerdict,
   compareReproduction,
+  gateEvidence,
   needsRecalibration,
   preregThreshold,
   runDomainCommand,
@@ -45,6 +46,8 @@ import {
   runPlan,
   type DomainOutputs,
   type DomainRun,
+  type GateEvidence,
+  type GatedCalibration,
   type HashMismatch,
   type PlanUnit,
   type UnitsManifest,
@@ -267,6 +270,7 @@ type Finish = (status: ResearchStatus, note: string) => Promise<ResearchResult>
 
 type ReportState = {
   input: ResearchInput
+  parent?: string
   intake: ResearchIntake | null
   surveys: LensSurvey[]
   hypotheses: NumberedHypothesis[]
@@ -299,7 +303,7 @@ type FanOutRound = {
  * `reads` holds the reads lists of known and inject, each null when the command did not give one. `fanout` is set
  * only for a fan-out config.
  */
-type CalibrationRound = {
+type CalibrationRound = Partial<GatedCalibration> & {
   round: number
   head: string
   recall: number | null
@@ -326,6 +330,7 @@ type Analysis = {
   freeze: Freeze
   builds: BuildLog[]
   retry?: ResearchDomain['config']['calibration_retry']
+  handoff?: { calibration: CalibrationRound; reproduced: boolean }
   calibrations: CalibrationRound[]
   runs: AnalysisRun[]
   /** Stage 7, only for a sweep config. */
@@ -349,6 +354,12 @@ type Pending = { hypothesis: NumberedHypothesis; revision?: { round: number; rea
  */
 export async function research(input: ResearchInput, deps: ResearchDeps): Promise<ResearchResult> {
   const { ledger, domain } = deps
+  const parents = input.program.split(/\r?\n/).filter(line => /^Sophon parent checkpoint [a-f0-9]{64}$/.test(line))
+  if (parents.length > 1) throw new StopError('the research program has ambiguous parent checkpoints')
+  const localRecord = domain.config.calibration_policy !== undefined || parents.length > 0
+  const previous = ledger.get<ResearchInput>('input')
+  if (previous && (previous.base !== input.base || previous.program !== input.program))
+    throw new StopError('the program or base changed since this research run started. Start a new run and cite its parent record.')
   const { models } = input
   checkResearchModels(models, input.allowedModels)
   const missing = [...researchProviders(models)].filter((provider) => !deps.credentials[provider])
@@ -377,6 +388,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   if (resolveBudget(ledger, recordedBudget, input.budgetOverride) !== undefined) checkPrices()
   const state: ReportState = {
     input,
+    parent: parents[0],
     intake: null,
     surveys: [],
     hypotheses: [],
@@ -487,8 +499,8 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
       }
     }
     const records = domain.config.records
-    if (records === undefined) return lines
-    const path = `${records}/${input.runId}.md`
+    if (records === undefined && !localRecord) return lines
+    const path = records === undefined ? 'record.md' : `${records}/${input.runId}.md`
     let opened: { pr: { number: number; url: string }; sha: string } | undefined
     try {
       // The end time is the time of the first end with this status and note, so that a resume with the same end writes
@@ -502,6 +514,13 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
         for (const freeze of state.frozen) texts[freeze.path] = new TextDecoder().decode(await branch.tree.read(`/${freeze.path}`))
       }
       const text = renderRecord(state, status, note, ended, texts)
+      if (localRecord) {
+        deps.files.write('record.md', text)
+        lines.push('- Local run record: record.md')
+        if (state.analyses.some(item => item.calibrations.at(-1)?.outcome === 'negative'))
+          lines.push('- Investigate the result with `node src/node/forks.ts init <path-to-record.md> <new-directory>`.')
+      }
+      if (records === undefined) return lines
       const id = (await artifactId(new TextEncoder().encode(text))).slice(0, 12)
       // A resume starts the record branch at the same commit. A platform can branch only from a commit that it viewed.
       const start = await step(ledger, `record.${id}.base`, () => deps.branches.remoteHead(input.baseRef))
@@ -626,7 +645,23 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
 
   // Stage 7 needs the final code from every vet round. No vet agent consumes the candidate table.
   if (domain.config.sweep) {
+    await checkFrozen(branch, state.frozen)
     const revision = await step(ledger, 'sweep-base', () => branch.head())
+    // A later hypothesis may have changed an earlier detector input. Check every hypothesis
+    // against the common revision before dispatching even the first sweep.
+    if (domain.config.calibration_policy) {
+      for (const analysis of state.analyses) {
+        const prior = finalCalibration(analysis)
+        if (prior.head === revision) continue
+        const changed = await branch.touchedFiles(prior.head, revision)
+        if (changed.length && needsRecalibration(prior.reads.known, prior.reads.inject, changed)) {
+          const current = await calibrate(stages, analysis)
+          if (!current.pass) return finish('blocked', `${calibrationLine(analysis.freeze.hypothesis, current)} before the sweep. ${notPushed}`)
+          if (current.head !== revision || current.recall !== prior.recall || !sameOutputs(current.outputs, prior.outputs))
+            return finish('blocked', `The calibration of ${analysis.freeze.hypothesis} changed after vetting. Start a new run before sweeping.`)
+        }
+      }
+    }
     for (const analysis of state.analyses) {
       const { hypothesis } = analysis.freeze
       const swept = await step(ledger, `sweep.${hypothesis}`, async () => ({
@@ -691,7 +726,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   await budget.check()
   if (review.final !== review.head) {
     // The review can fix only the analysis code. prereg/ and dossier/ are host files, and the notebook outside analysis/ is the user's.
-    const outside = (await branch.changedFiles(review.head, review.final)).filter((path) => !path.startsWith('analysis/'))
+    const outside = (await branch.touchedFiles(review.head, review.final)).filter((path) => !path.startsWith('analysis/'))
     if (outside.length > 0)
       return finish('failed', `The review loop changed paths outside analysis/: ${outside.join(', ')}. The run did not merge its fixes, and the PR stays draft.`)
     await step(ledger, 'merge.review.1', async () => {
@@ -742,6 +777,40 @@ type End = { status: ResearchStatus; note: string } | null
 
 class AnalysisScopeError extends Error {}
 
+/** Reject a symlink anywhere in a path, even a link that currently resolves inside the scope. */
+async function regularFile(tree: Branch['tree'], path: string): Promise<boolean> {
+  const parts = path.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    const name = '/' + parts.slice(0, i).join('/')
+    const info = tree.lstat ? await tree.lstat(name) : await tree.stat(name)
+    if (!info || info.kind === 'symlink' || (i === parts.length && info.kind !== 'file')) return false
+  }
+  return true
+}
+
+/** Detector notebooks must identify a writable implementation input to each failed gate. */
+async function repairRefusal(deps: ResearchDeps, hypothesis: string, calibration: CalibrationRound): Promise<string | null> {
+  const policy = deps.domain.config.calibration_policy
+  if (!policy) return null
+  if (calibration.outcome === 'incomplete') return 'The calibration is incomplete. Restore coverage before interpreting the result.'
+  if (calibration.outcome !== 'negative') return 'The command or evidence check failed. Diagnose the operational problem before interpreting the result.'
+  if (policy === 'frozen') return 'The detector is frozen. Keep the negative calibration and investigate the reasoning in a separate run.'
+  const source = await deps.branches.view(calibration.head)
+  for (const name of ['known', 'inject'] as const) {
+    if (calibration.gates?.[name]?.status !== 'fail') continue
+    let writable = false
+    for (const path of calibration.reads[name] ?? []) {
+      if (path.startsWith(`analysis/${hypothesis}/`) && !path.endsWith('/') &&
+        !isProtected(deps.config, path) && await regularFile(source, path)) {
+        writable = true
+        break
+      }
+    }
+    if (!writable) return `The failed ${name} gate declares no writable detector file under analysis/${hypothesis}/. Preserve this result.`
+  }
+  return null
+}
+
 /**
  * Leave the frozen notebook base intact. Only files added by this builder can be discarded.
  * The original head remains in the calibration record. A restart can finish a partial cleanup.
@@ -759,27 +828,28 @@ async function cleanRetry(stages: Stages, analysis: Analysis, start: string, fai
     const base = await deps.branches.view(start)
     const source = await deps.branches.view(failed)
     for (const path of discard) {
-      if (isProtected(deps.config, path) || await base.stat('/' + path))
+      const existing = base.lstat ? await base.lstat('/' + path) : await base.stat('/' + path)
+      if (isProtected(deps.config, path) || existing)
         return { discard, refusal: `cannot discard a protected or pre-existing file ${path}` }
     }
-    for (const path of [...keep, ...discard]) {
-      const parts = path.split('/')
-      for (let i = 1; i <= parts.length; i++) {
-        const name = '/' + parts.slice(0, i).join('/')
-        const info = source.lstat ? await source.lstat(name) : await source.stat(name)
-        if (!info || info.kind === 'symlink' || (i === parts.length && info.kind !== 'file'))
-          return { discard, refusal: `missing or unsafe handoff path ${name}` }
-      }
-    }
+    const { reads } = finalCalibration(analysis)
+    if (deps.domain.config.calibration_policy && discard.length && needsRecalibration(reads.known, reads.inject, discard))
+      return { discard, refusal: 'the clean handoff would discard a possible calibration input' }
+    for (const path of [...keep, ...discard])
+      if (!await regularFile(source, path)) return { discard, refusal: `missing or unsafe handoff path /${path}` }
     return { discard, refusal: null }
   })
   if (plan.refusal) return plan.refusal
-  return step(deps.ledger, key + '.apply', async () => {
+  const refusal = await step(deps.ledger, key + '.apply', async () => {
     const pending = await branch.pending()
     if (pending.changed.length || pending.removed.some(path => !plan.discard.includes(path))) return 'unexpected pending files'
     const head = await branch.head()
-    if (head !== failed && (await branch.touchedFiles(failed, head)).some(path => !plan.discard.includes(path)))
-      return 'the branch moved outside the handoff'
+    if (head !== failed) {
+      const current = await deps.branches.view(head)
+      for (const path of await branch.touchedFiles(failed, head)) {
+        if (!plan.discard.includes(path) || await current.stat('/' + path)) return 'the branch moved outside the handoff'
+      }
+    }
     const tree = guard(branch.tree, path => isProtected(deps.config, path))
     for (const path of plan.discard) {
       const name = '/' + path
@@ -790,6 +860,18 @@ async function cleanRetry(stages: Stages, analysis: Analysis, start: string, fai
     await branch.commit(`agent-factory: clean calibration retry of ${hypothesis}`)
     return null
   })
+  if (refusal) return refusal
+  // Replay the same prereg and incumbent implementation before a new builder has a chance to change either result.
+  const original = finalCalibration(analysis)
+  const reduced = await calibrate(stages, analysis, true)
+  const reproduced = reduced.pass === original.pass && reduced.outcome === original.outcome &&
+    reduced.recallMiss === original.recallMiss && reduced.recall === original.recall && reduced.threshold === original.threshold &&
+    sameOutputs(reduced.outputs, original.outputs) &&
+    (['known', 'inject'] as const).every(name => reduced.gates?.[name]?.status === original.gates?.[name]?.status) &&
+    ![original, reduced].some(item => item.fanout?.conflicts.length || item.fanout?.units.some(unit => unit.status === 'failed'))
+  analysis.handoff = { calibration: reduced, reproduced }
+  if (!reproduced) return 'the reduced checkout did not reproduce the original failed calibration and its output hashes'
+  return null
 }
 
 /** Stages 5 to 9 of one frozen prereg: the build, the calibration with one fix round, the analysis with one fix round, and two vet rounds. */
@@ -816,12 +898,14 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
     analysis.builds.push(log)
     return log.blocked.trim() ? { status: 'blocked', note: `The analysis of ${hypothesis} is blocked: ${log.blocked.trim()}` } : null
   }
-  // 5 and 6. A failed first calibration goes back to a builder. A second failure ends the run.
+  // 5 and 6. Only a repairable first calibration can go back to the builder.
   const built = await build(`build.${hypothesis}`)
   if (built) return built
   let calibration = await calibrate(stages, analysis)
   if (!calibration.pass) {
-    const retry = calibration.recallMiss ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
+    const refusal = await repairRefusal(deps, hypothesis, calibration)
+    if (refusal) return { status: 'blocked', note: `${calibrationLine(hypothesis, calibration)}. ${refusal} ${notPushed}` }
+    const retry = calibration.recallMiss || calibration.outcome === 'negative' ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
     analysis.retry = retry
     if (retry === 'clean') {
       const refusal = await cleanRetry(stages, analysis, start, calibration.head)
@@ -831,7 +915,7 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
     const fixed = await build(`build.${hypothesis}.fix-1`, {
       step: 'calibration',
       round: calibration.round,
-      reason: metrics ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
+      reason: metrics && !calibration.gates ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
       tail: metrics ? null : calibration.tail,
     })
     if (fixed) return fixed
@@ -1010,6 +1094,7 @@ async function keepFiles(
   outputs: DomainOutputs,
   hypothesis: string,
   round: number,
+  inspect?: (path: string, bytes: Uint8Array) => void,
 ): Promise<{ artifacts: string[]; problem: string | null }> {
   const artifacts: string[] = []
   for (const [path, hash] of Object.entries(outputs)) {
@@ -1021,6 +1106,7 @@ async function keepFiles(
         media_type: 'application/octet-stream',
         labels: { hypothesis, command: run.name, round: String(round), path },
       }))
+      inspect?.(path, bytes)
     } catch (error) {
       return { artifacts, problem: `${run.name} output ${path}: ${errorMessage(error)}` }
     }
@@ -1028,12 +1114,48 @@ async function keepFiles(
   return { artifacts, problem: null }
 }
 
+type Kept = { run: DomainRun; artifacts: string[]; gate?: GateEvidence }
+
 /** Keeps the output and each declared output file before another command can replace or remove them. */
-async function keepOutputs(deps: ResearchDeps, box: ResearchBox, run: DomainRun, hypothesis: string, round: number): Promise<{ run: DomainRun; artifacts: string[] }> {
+async function keepOutputs(deps: ResearchDeps, box: ResearchBox, run: DomainRun, freeze: Freeze, round: number, threshold?: number): Promise<Kept> {
+  const { hypothesis } = freeze
   const output = await keep(deps, run, hypothesis, round)
-  const files = await keepFiles(deps, box, run, run.json?.outputs ?? {}, hypothesis, round)
+  let gate: GateEvidence | undefined
+  const files = await keepFiles(deps, box, run, run.json?.outputs ?? {}, hypothesis, round, (path, bytes) => {
+    if (path === run.json?.gate?.result && threshold !== undefined) gate = gateEvidence(run, bytes, freeze.sha256, threshold)
+  })
   const artifacts = [output, ...files.artifacts]
-  return files.problem === null ? { run, artifacts } : { run: { ...run, json: null, problem: files.problem }, artifacts }
+  return files.problem === null ? { run, artifacts, ...(gate ? { gate } : {}) } : { run: { ...run, json: null, problem: files.problem }, artifacts }
+}
+
+/** The serial commands and fan-out merge use the same checks and produce the same receipts. */
+function finishCalibration(
+  deps: ResearchDeps,
+  round: number,
+  head: string,
+  threshold: number,
+  known: Kept,
+  inject: Kept,
+  fanout?: FanOutRound,
+): CalibrationRound {
+  const gates = { known: known.gate, inject: inject.gate }
+  const incomplete = fanout && (fanout.conflicts.length || fanout.units.some(unit => unit.status === 'failed'))
+    ? 'the calibration plan has failed or conflicting units' : undefined
+  const evidence = deps.domain.config.calibration_policy ? { gates, incomplete } : undefined
+  const verdict = calibrationVerdict(known.run, inject.run, threshold, evidence)
+  return {
+    round,
+    head,
+    recall: verdict.recall,
+    threshold,
+    known: known.artifacts,
+    inject: inject.artifacts,
+    outputs: verdict.outputs,
+    reads: { known: known.run.json?.reads ?? null, inject: inject.run.json?.reads ?? null },
+    ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail, recallMiss: verdict.recallMiss }),
+    ...(verdict.outcome ? { outcome: verdict.outcome, gates: verdict.gates } : {}),
+    ...(fanout ? { fanout } : {}),
+  }
 }
 
 /** Logs and posts a budget notice. The notice only informs, and the run log has it, so a failed post does not stop the run. */
@@ -1077,36 +1199,28 @@ async function metered<T>(deps: ResearchDeps, step: string, box: Pick<ResearchBo
  * Stage 6: known and inject on a clean checkout of the run branch head, gated on the threshold of the frozen prereg
  * (decision 2). The output files of the commands stay out of the run branch, so no host commit and no builder takes them.
  */
-async function calibrate(stages: Stages, analysis: Analysis): Promise<CalibrationRound> {
+async function calibrate(stages: Stages, analysis: Analysis, handoff = false): Promise<CalibrationRound> {
   const { deps, branch } = stages
   const { hypothesis, path } = analysis.freeze
-  const round = analysis.calibrations.length + 1
-  const key = `calibrate.${hypothesis}.${round}`
+  // The handoff has its own command and unit meters. It does not count as an attempted fix.
+  const round = handoff ? 0 : analysis.calibrations.length + 1
+  const key = handoff ? `handoff.${hypothesis}.verify` : `calibrate.${hypothesis}.${round}`
   const calibration = await step(deps.ledger, key, async (): Promise<CalibrationRound> => {
-    const threshold = preregThreshold(new TextDecoder().decode(await branch.tree.read(`/${path}`)))
+    const bytes = await branch.tree.read(`/${path}`)
+    if (await artifactId(bytes) !== analysis.freeze.sha256) throw new StopError(`the frozen prereg ${path} changed before calibration`)
+    const threshold = preregThreshold(new TextDecoder().decode(bytes))
     const head = await branch.head()
     if (fansOut(deps.domain.config)) return fanOutRound(stages, analysis, { key, round, head, threshold })
     const box = await deps.cleanBox(head, key)
     // A new copy runs known again. Reuse its snapshot only on that copy, because inject can change its files.
     const knownRun = await metered(deps, `${key}.known`, box, () => runDomainCommand(deps.config, box, 'known', path))
     const knownId = await artifactId(new TextEncoder().encode(JSON.stringify(knownRun)))
-    const known = await step(deps.ledger, `${key}.known.${box.id}.${knownId}`, async () => keepOutputs(deps, box, knownRun, hypothesis, round))
+    const known = await step(deps.ledger, `${key}.known.${box.id}.${knownId}`, async () => keepOutputs(deps, box, knownRun, analysis.freeze, round, threshold))
     const injectRun = await metered(deps, `${key}.inject`, box, () => runDomainCommand(deps.config, box, 'inject', path))
-    const inject = await keepOutputs(deps, box, injectRun, hypothesis, round)
-    const verdict = calibrationVerdict(known.run, inject.run, threshold)
-    return {
-      round,
-      head,
-      recall: verdict.recall,
-      threshold,
-      known: known.artifacts,
-      inject: inject.artifacts,
-      outputs: verdict.outputs,
-      reads: { known: known.run.json?.reads ?? null, inject: inject.run.json?.reads ?? null },
-      ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail, recallMiss: verdict.recallMiss }),
-    }
+    const inject = await keepOutputs(deps, box, injectRun, analysis.freeze, round, threshold)
+    return finishCalibration(deps, round, head, threshold, known, inject)
   })
-  analysis.calibrations.push(calibration)
+  if (!handoff) analysis.calibrations.push(calibration)
   return calibration
 }
 
@@ -1191,7 +1305,8 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   })
   const fanout: FanOutRound = { plan: planned.plan, fetch: planned.fetch, units: [], retries: 0, conflicts: [] }
   const failed = (reason: string, tail: string): CalibrationRound =>
-    ({ round, head, recall: null, threshold, known: [], inject: [], outputs: {}, reads: { known: null, inject: null }, pass: false, reason, tail, fanout })
+    ({ round, head, recall: null, threshold, known: [], inject: [], outputs: {}, reads: { known: null, inject: null }, pass: false, reason, tail, fanout,
+      ...(deps.domain.config.calibration_policy ? { outcome: 'error', gates: {} } : {}) })
   if (planned.reason) return failed(planned.reason, planned.tail)
   // research() stops at the start when a fan-out config has no pool for its units. A machine that the plan names can
   // be one that this platform does not have: then the round fails.
@@ -1226,21 +1341,9 @@ async function fanOutRound(stages: Stages, analysis: Analysis, at: { key: string
   if (collision !== null) return failed(`merge: ${collision}`, '')
   const box = await deps.cleanBox(head, `${key}.merge`, [...(await fetchedFiles(planned.fetched, deps.egress.artifacts)), ...(await unitsFiles(results, deps.egress.artifacts))])
   const merged = await metered(deps, `${key}.merge`, box, () => runMerge(deps.config, box, path, unitsDir))
-  const known = await keepOutputs(deps, box, merged.known, hypothesis, round)
-  const inject = await keepOutputs(deps, box, merged.inject, hypothesis, round)
-  const verdict = calibrationVerdict(known.run, inject.run, threshold)
-  return {
-    round,
-    head,
-    recall: verdict.recall,
-    threshold,
-    known: known.artifacts,
-    inject: inject.artifacts,
-    outputs: verdict.outputs,
-    reads: { known: known.run.json?.reads ?? null, inject: inject.run.json?.reads ?? null },
-    ...(verdict.pass ? { pass: true, reason: '', tail: '' } : { pass: false, reason: verdict.reason, tail: verdict.tail, recallMiss: verdict.recallMiss }),
-    fanout,
-  }
+  const known = await keepOutputs(deps, box, merged.known, analysis.freeze, round, threshold)
+  const inject = await keepOutputs(deps, box, merged.inject, analysis.freeze, round, threshold)
+  return finishCalibration(deps, round, head, threshold, known, inject, fanout)
 }
 
 /**
@@ -1256,7 +1359,7 @@ async function runAnalysis(stages: Stages, analysis: Analysis): Promise<Analysis
     const head = await branch.head()
     const box = await deps.cleanBox(head, key)
     const analyzeRun = await metered(deps, `${key}.analyze`, box, () => runDomainCommand(deps.config, box, 'analyze', path, hypothesis))
-    const kept = await keepOutputs(deps, box, analyzeRun, hypothesis, round)
+    const kept = await keepOutputs(deps, box, analyzeRun, analysis.freeze, round)
     const verdict = analysisVerdict(kept.run, finalCalibration(analysis).outputs)
     const [command = '', ...files] = kept.artifacts
     return {
@@ -1470,8 +1573,17 @@ function nextStep(state: ReportState, status: ResearchStatus): string {
   if (status === 'ready') return 'Review the dossier PR. A later run extends this one: it cites this record, and freezes a new prereg version for a new test.'
   if (state.frozen.length === 0)
     return 'No prereg froze. A later run starts from the surveys and the hypotheses above, and cites this record. It does not try a hypothesis again for the reason that this run stopped, unless it fixes that reason.'
+  const calibration = state.analyses.map(item => item.calibrations.at(-1)).find(item => item?.pass === false)
+  if (calibration?.outcome === 'negative')
+    return [
+      'Preserve the failed calibration, frozen inputs, known references and thresholds. A failed calibration alone cannot decide the scientific hypothesis.',
+      'Run `node src/node/forks.ts init <path-to-record.md> <new-directory>` to investigate implementation, study design, reference integrity, an alternative hypothesis and independent replication.',
+      'Cite the parent checkpoint and preregister any new test separately.',
+    ].join(' ')
+  if (calibration?.outcome === 'incomplete') return 'Restore the missing or conflicting measurements and repeat the unchanged protocol. This calibration has incomplete coverage.'
+  if (calibration?.outcome === 'error') return 'Diagnose the command or evidence error using the archived outputs. Repeat the unchanged protocol after fixing the operational issue.'
   const branch = state.branch ? `The branch ${state.branch}${state.pushed ? ` (at ${state.pushed.slice(0, 12)})` : ''} keeps the frozen preregs and the analysis code` : 'The run branch keeps the frozen preregs'
-  return `A later run picks up here. ${branch}, and the sections above give each result of this run. The note above gives the cause of the end. Freeze a new prereg version that fixes that cause, keep the parts of the method that passed, and cite this record.`
+  return `A later run picks up here. ${branch}, and the sections above give each result of this run. Preserve the evidence and known references. Investigate the cause separately, cite this record and freeze a new prereg for any new test.`
 }
 
 /**
@@ -1487,6 +1599,7 @@ function renderRecord(state: ReportState, status: ResearchStatus, note: string, 
     '',
     `- Ended: ${ended}`,
     `- Base: ${state.input.baseRef} at ${state.input.base.slice(0, 12)}`,
+    ...(state.parent ? [`- ${state.parent}`] : []),
     '',
     '## Next step',
     '',
@@ -1563,15 +1676,33 @@ function sweepLines(sweep: SweepResult): string[] {
   ]
 }
 
+function gateLines(calibration: CalibrationRound): string[] {
+  if (!calibration.outcome) return []
+  return [
+    `  - Calibration outcome: ${calibration.outcome}`,
+    ...(['known', 'inject'] as const).map(name => {
+      const gate = calibration.gates?.[name]
+      return gate ? `  - ${name} gate: ${gate.status}, ${gate.result}, SHA-256 ${gate.sha256}` : `  - ${name} gate: unverified`
+    }),
+  ]
+}
+
 function analysisLines(analysis: Analysis): string[] {
   const { hypothesis } = analysis.freeze
+  const handoff = analysis.handoff?.calibration
   return [
     `## Analysis of ${hypothesis}`,
     '',
     ...analysis.builds.map((log, index) => `- Build${index > 0 ? ` fix ${index}` : ''}: ${log.blocked.trim() ? `blocked: ${log.blocked.trim()}` : oneLine(log.summary)}`),
     ...(analysis.retry ? [`- Calibration retry: ${analysis.retry}`] : []),
+    ...(handoff ? [
+      `- Clean handoff check at ${handoff.head.slice(0, 12)}: ${analysis.handoff?.reproduced ? 'reproduced' : 'mismatch'}, known recall ${handoff.recall ?? 'none'}, threshold ${handoff.threshold}, known output ${handoff.known.join(', ')}, inject output ${handoff.inject.join(', ')}. ${oneLine(handoff.reason)}`,
+      ...gateLines(handoff),
+      ...(handoff.fanout ? fanOutLines(handoff.fanout) : []),
+    ] : []),
     ...analysis.calibrations.flatMap((calibration) => [
       `- Calibration round ${calibration.round} at ${calibration.head.slice(0, 12)}: ${calibration.pass ? 'PASS' : 'FAIL'}, known recall ${calibration.recall ?? 'none'}, threshold ${calibration.threshold}, known output ${calibration.known.join(', ')}, inject output ${calibration.inject.join(', ')}${calibration.pass ? '' : `. ${oneLine(calibration.reason)}`}`,
+      ...gateLines(calibration),
       ...(calibration.fanout ? fanOutLines(calibration.fanout) : []),
     ]),
     ...analysis.runs.map(

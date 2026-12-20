@@ -4,10 +4,13 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { JobCounts } from '../core/job-keys.ts'
 import { StopError } from '../core/stop.ts'
 import { objectPrefix } from '../core/unit-objects.ts'
 import type { UnitKind } from '../core/units.ts'
+import type { Tokens } from '../core/usage.ts'
 import type { SwarmInput } from '../core/workflows/swarm.ts'
+import { checkMetrics, type Assembly } from '../core/workflows/swarm/evidence.ts'
 import { isActive, keys, rootId, runKeys, runObject, type ChildEntry, type UnitRecord, type UnitReport, type UnitSummary, type UserQuestion } from '../core/workflows/swarm/types.ts'
 import { hostCommand, terminalResume } from './terminal.ts'
 
@@ -25,6 +28,7 @@ Options:
   --repo <path>       With --new: the repository of the run (default: current directory)
   --unit <id>         Show one unit: its record, then the events of its agent, until the unit or the run ends
   --list              Print the units of the run as one JSON array, at most 2,000, the units that need attention first
+  --json              Print one JSON snapshot with counts, checks and up to 20 units to inspect
   --runs              Print the swarm runs as one JSON array, the newest first
   --once              Print one view, then stop. This is the default when the output is not a terminal.
   --runs-dir <path>   Where runs live (default: <agent-factory>/runs)`
@@ -364,6 +368,38 @@ function sumCounts(list: Counts[]): Counts {
   const states = new Map<string, number>()
   for (const counts of list) for (const [state, count] of counts.states) states.set(state, (states.get(state) ?? 0) + count)
   return { units: list.reduce((sum, counts) => sum + counts.units, 0), states: [...states] }
+}
+
+/** One read transaction. Summary counts can lag a running subtree. No prompts, commands or event logs leave the run. */
+export function runSnapshot(reader: RunReader, runId: string) {
+  if (beforeObjects(reader)) throw new StopError(`run ${runId} is from the swarm engine before the unit objects (S2.5), and the watch cannot show it`)
+  const { state } = runStatus(reader)
+  const root = readTree(reader, '', { entries: 2_000, details: 0 })
+  const counts = root?.counts
+  const focus: { id: string; state: string }[] = []
+  let unread = 0
+  const visit = (node: UnitNode) => {
+    if (attention.includes(node.state)) focus.push({ id: node.id, state: node.state })
+    unread += node.unread
+    node.children.forEach(visit)
+  }
+  if (root) visit(root)
+  focus.sort((a, b) => Number(a.state === 'running') - Number(b.state === 'running'))
+  const openQuestions = reader.get<UserQuestion[]>(objectKey(runObject, runKeys.questions))?.filter((q) => q.answer === null).length ?? 0
+  const spend = /; spend \$(\d+(?:\.\d+)?)/.exec(reader.get<string>(objectKey(runObject, runKeys.summary)) ?? '')
+  const assembly = reader.get<Omit<Assembly, 'results'>>(objectKey(rootId, keys.assembled), { drop: ['results'] })
+  return {
+    version: 1, runId, state, openQuestions,
+    units: { total: counts?.units ?? 0, states: Object.fromEntries(counts?.states ?? []) },
+    attention: focus.slice(0, 20),
+    truncated: unread > 0 || focus.length > 20,
+    modelCost: {
+      lastSummaryUsd: spend ? Number(spend[1]) : null,
+      budgetUsd: reader.get<{ limit?: number }>('budget')?.limit ?? null,
+      tokens: reader.get<{ total: Tokens }>('usage.sums')?.total ?? null,
+    },
+    ...checkMetrics(reader.get<JobCounts>('job-counts'), assembly),
+  }
 }
 
 // The list of the units
@@ -736,6 +772,7 @@ async function main(): Promise<number> {
   const { values } = parseArgs({
     options: {
       help: { short: 'h', type: 'boolean' },
+      json: { type: 'boolean' },
       list: { type: 'boolean' },
       new: { type: 'boolean' },
       once: { type: 'boolean' },
@@ -751,6 +788,7 @@ async function main(): Promise<number> {
     return 0
   }
   const since = new Date()
+  if (values.json && (values.list || values.runs || values.unit !== undefined)) throw new StopError('use --json with --run or --new alone')
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   if (values.runs) {
     console.log(JSON.stringify(listRuns(runsDir)))
@@ -761,10 +799,14 @@ async function main(): Promise<number> {
   const known = new Set(existsSync(runsDir) ? readdirSync(runsDir) : [])
   if (values.run === undefined && !values.new) throw new StopError('give --run <id>, --new or --runs')
   const repo = resolve(values.repo ?? process.cwd())
-  if (values.run === undefined && process.stdout.isTTY) console.log(`Waiting for a new swarm run of ${repo} in ${runsDir}`)
+  if (values.run === undefined && process.stdout.isTTY && !values.json) console.log(`Waiting for a new swarm run of ${repo} in ${runsDir}`)
   const id = values.run ?? (await newRun(runsDir, repo, since, known))
   const dir = join(runsDir, id)
   if (!existsSync(join(dir, 'state.sqlite')) && !existsSync(join(dir, 'state.json'))) throw new StopError(`no run ${id} in ${runsDir}`)
+  if (values.json) {
+    console.log(JSON.stringify(withRun(dir, id, (reader) => runSnapshot(reader, id))))
+    return 0
+  }
   if (values.list) {
     console.log(JSON.stringify(withRun(dir, id, (reader) => listUnits(reader))))
     return 0

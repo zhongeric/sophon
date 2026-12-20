@@ -41,8 +41,8 @@ The principles of the development workflow apply. Also:
   `prereg/<hypothesis>-v<n>.md`, and records its hash. A change is a new version with a reason.
 - **5 Build** (a builder, on a notebook branch): writes only `analysis/<id>/`, not the domain package.
   Checkpoints and static rules apply.
-- **6 Calibrate** (the host): `known` and `inject` on the search partition, or a fan-out. Recall under the prereg
-  threshold goes back to the builder, two rounds at most, then a blocker asks the user. After a pass, `analyze` runs
+- **6 Calibrate** (the host) runs `known` and `inject` on the search partition, or a fan-out.
+  Section 6.3 describes which failures permit a single implementation repair. After a pass, `analyze` runs
   as a detached job on a new clean checkout of the calibrated commit. A failed analysis gets one builder round of its
   own, then a blocker stops the run.
 - **7 Sweep** (the host, on scan boxes): after stage 9 for all hypotheses, use one vetted commit for every sweep. `merge` gives the
@@ -192,12 +192,20 @@ reads it from the base branch, so a run cannot change its own rails.
 - `plan`, `fetch`, `unit` and `merge` are optional, all four or none. With all four, stage 6 fans out. `fetch`,
   `unit` and `merge` must use `{target}`, `{unit}` and `{units}`.
 - `analyze` is optional. The default is `python analysis/<id>/analyze.py {prereg}`, with the hypothesis as `<id>`.
-- `calibration_retry` applies when low recall is the only failure of the first calibration. The builder gets one fix.
+- Set `calibration_policy` to `frozen` when calibration uses the notebook's fixed detector, or `detector` when
+  calibration depends on builder code. Both require verified gates as described below. An omitted policy retains
+  the original command contract and single repair for existing notebooks.
+- `calibration_retry` chooses the first repair of an eligible detector failure. For notebooks without a policy this
+  choice applies only to a measured recall below threshold, with other failures using the original session.
   `resume` (default) keeps the session. `fresh` starts a new session with the same failure report.
-  `metrics` starts a new session with the recall and threshold. The output tail stays in the log.
+  `metrics` starts a new session with the failed measurements or gates. The output tail stays in the log.
   `clean` also discards new files in the analysis directory except the files in `calibration_keep`.
   Give exact paths relative to that directory, for example `["analyze.py", "model/fit.py"]`.
   Missing files, links or changes to a base file outside that list block the handoff. The first commit stays in history.
+  With a policy, a discard must also be outside the declared calibration inputs. Before dispatching a fresh worker
+  the host runs the calibration again on the reduced commit. Recall, threshold, failed gates and all output hashes
+  must reproduce. Failure blocks the worker. The ledger stores this extra work under `handoff.<id>.verify`, with
+  command meters and artifact labels using round 0. Unit reuse still requires the same commit and frozen prereg.
   Existing notebook files remain visible. A later analysis fix uses the session that passed calibration.
 - A sweep records its input commit. A review edit after the sweep keeps the PR in draft. Start a new run to refresh the table.
 - `sweep` is optional: the stage 7 commands, with the same placeholders and timeout keys. `fetch_rate` limits the
@@ -227,8 +235,8 @@ The last line of a command output that is not empty is a JSON object:
   outputs are the completeness and false-positive artifacts.
 - `reads` is optional: the path prefixes that the command reads. When both lists exist and do not match the changed
   paths, the host does not run the calibration again (stages 6 and 9).
-- A non-zero exit, a timeout, or a last line without this shape fails the round. The failure text gives the end of the
-  output.
+- A timeout, a malformed last line or a non-zero exit fails the round, subject to the verified gate and service
+  rules below. The ledger keeps the output tail.
 - Exit code 75 (EX_TEMPFAIL) is not a failure: an outside service that the command needs did not answer after the
   retries of the command, for example a timeout, a lost connection or an HTTP 5xx (RD11). The step does not end, and the
   run runs it again after 10 minutes. The Node host waits in its process for up to 24 hours, then pauses the run (exit
@@ -248,6 +256,59 @@ The last line of a command output that is not empty is a JSON object:
 - The units directory has `<unit id>/<output path>` for each output of each done unit, and `units.json`:
   `{"units": [{"id": "<id>", "status": "done" | "failed", "attempts": <n>, "reason": "<text>"}]}`. Only a failed unit
   has a `reason`.
+
+#### Verified calibration gates
+
+For either `calibration_policy`, add a `gate` object to the last line of **both** `known` and `inject`.
+Use the same objects as the two parts of `merge`. For example, a merge can report a recall miss alongside a
+successful injection test. Use the actual SHA-256 hex strings in place of the placeholders.
+
+```json
+{
+  "known": {
+    "recall": 0.5,
+    "outputs": { "run/known.json": "<sha256>" },
+    "gate": { "passed": false, "result": "run/known.json" }
+  },
+  "inject": {
+    "outputs": { "run/inject.json": "<sha256>" },
+    "gate": { "passed": true, "result": "run/inject.json" }
+  }
+}
+```
+
+Exit 0 means every reported gate passed. Exit 1 means at least one failed. This rule applies only to the three
+calibration commands. A command crash, an absent or inconsistent declaration, or a result that cannot be
+verified remains an operational error. The host checks each declared file's hash and archives its bytes on the
+same checkout. Each `result` must name a declared UTF-8 JSON file with `command` (`known` or `inject`),
+`prereg_sha256` of the frozen Markdown and a boolean `pass` matching `gate.passed`.
+
+- The known result also carries `recall` and `threshold`. They must match stdout and the frozen cutoff. When
+  reported, `recovered`/`total` or `counts.passed`/`counts.matched` must agree with recall to six decimal places
+  and give the same cutoff decision before rounding. A contradictory rounded decision fails verification.
+- If injection measures completeness without a decision rule, omit `pass` from the result file and set
+  `"measured_only": true` and `"passed": true` in its gate. The report calls this a measurement. The notebook
+  remains responsible for computing domain-specific statistics and applying any injection rule.
+- A zero known denominator, a nonempty `failed_units` list in a result, or failed or conflicting planned units
+  give incomplete coverage. The report keeps the measurements and distinguishes coverage gaps from a negative.
+
+The ledger and report give `passed`, `negative`, `incomplete` or `error`, plus separate verified gate results
+and hashes. Only `passed` can advance to analysis and a sweep. A negative calibration alone cannot decide the
+scientific hypothesis. A frozen detector stops on any failure. A detector notebook may request a single repair
+only for a complete negative where every failed gate's `reads` includes an exact, unprotected regular file under
+`analysis/<id>/`. Declare all dependencies honestly. The host can check paths and hashes, while only the
+notebook knows which files its detector actually reads. Keep reference data outside the analysis directory or
+add it to `protect`. The builder must identify an implementation discrepancy with the prereg and preserve the
+evidence, references and decision rules. Before the first sweep the host rechecks any calibration whose inputs
+changed during later hypotheses. Changed results block all sweeps until a new run vets the method.
+
+The host saves a local RD10 `record.md` in the run directory even when `research.records` is absent. The usual
+record publication setting still controls the notebook copy. Run
+`node src/node/forks.ts init <path-to-record.md> <new-directory>` from Sophon to investigate the reasoning.
+The five questions cover implementation, study design, reference integrity, alternative hypotheses and replication.
+Freeze any new test separately. A child program's exact `Sophon parent checkpoint <64 lowercase hex>` line is
+copied into the child record immediately after its base commit. A child with this line also gets a local record.
+Resume uses the original program and base. A changed question needs a separate run.
 
 ### 6.4 New code
 

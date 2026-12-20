@@ -6,6 +6,7 @@ import type { Overlay } from '../../overlay.ts'
 import { agentUsage, costOf, priceOf } from '../../usage.ts'
 import { checkUnits, oracleProblems, unitLimits, type Oracle, type Unit } from '../../units.ts'
 import {
+  checkPool,
   endTurn,
   isActive,
   managerOf,
@@ -83,9 +84,8 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
   }
 
   /** Records a new child in the table and sends its start. */
-  function begin(host: SwarmUnitHost, record: UnitRecord, child: { unit: Unit; depth: number; siblings: Overlay; overlay: Overlay }) {
-    const { unit, depth, siblings, overlay } = child
-    const layers = checks.childLayers(host, unit.scope, siblings)
+  function begin(host: SwarmUnitHost, record: UnitRecord, child: { unit: Unit; depth: number; siblings: Overlay; overlay: Overlay; layers: Overlay[] }) {
+    const { unit, depth, siblings, overlay, layers } = child
     const manager = { id: record.unit.id, kind: record.unit.kind, task: record.unit.task, frozen: record.frozen ?? [] }
     sendMessage(host, unit.id, { type: 'start', unit, depth, layers, overlay, manager })
     unitState(host.ledger).putChild(unit.id, newEntry(unit, depth, siblings))
@@ -131,17 +131,19 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     // Each child starts on the layers of the manager, with the output of the script as its first overlay under a program.
     const siblings = checks.doneUnion(live)
     const below = [...state.layers(), ...(unit.kind === 'program' ? [] : [overlay])]
-    const startOf = (child: Unit) => (unit.kind === 'program' ? checks.outputIn(run, child.scope) : {})
+    const planLayers = [...below, siblings]
+    const layersOf = (child: Unit) => unit.kind === 'program' ? [...below, checks.passedOutside(run, child.scope), siblings] : planLayers
+    const initial = units.map((child) => unit.kind === 'program' ? checks.outputIn(run, child.scope) : {})
     const tree = checks.layered(services, below)
     for (const file of new Set([...(rootOracle?.files ?? []), ...units.flatMap((child) => child.oracle.files)]))
       if (!(await tree.stat(`/${file}`))) problems.push(`the oracle file ${file} is not in the base tree or in the frozen files`)
     if (problems.length > 0) throw new Error(problems.join('\n'))
     const starts: StartTree[] = [
-      ...(rootOracle ? [{ name: 'the root oracle', oracle: rootOracle, tree: unit.id, layers: below, changed: [] }] : []),
+      ...(rootOracle ? [{ name: 'the root oracle', oracle: rootOracle, layers: below, changed: [] }] : []),
       ...units.map((child, index) => {
-        const begin = startOf(child)
-        const layers = [...checks.childLayers(host, child.scope, siblings), begin]
-        return { name: `unit ${index + 1}`, oracle: child.oracle, tree: unit.kind === 'program' ? child.id : unit.id, layers, changed: checks.written(begin) }
+        const begin = initial[index]!
+        const layers = unit.kind === 'program' ? () => [...layersOf(child), begin] : planLayers
+        return { name: `unit ${index + 1}`, oracle: child.oracle, layers, changed: checks.written(begin) }
       }),
     ]
     const observations = await checks.baselines(services, starts)
@@ -159,7 +161,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       ...(first ? { version: 1 } : {}),
       starts: each.starts + 1,
     }))
-    for (const child of units) begin(host, current, { unit: child, depth: record.depth + 1, siblings, overlay: startOf(child) })
+    for (const [index, child] of units.entries()) begin(host, current, { unit: child, depth: record.depth + 1, siblings, overlay: initial[index]!, layers: layersOf(child) })
     state.setChildren([...state.children(), ...units.map((child) => child.id)])
     return { started: units.map((child) => ({ id: child.id, kind: child.kind, scope: child.scope })) }
   }
@@ -179,11 +181,11 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const unit: Unit = { ...old.unit, id: `${record.unit.id}.${ids.length + 1}`, task, model }
     const overlay = args.keep === true ? (old.union ?? {}) : record.unit.kind === 'program' ? checks.outputIn(state.programRun(), unit.scope) : {}
     const siblings = checks.doneUnion(state.live().filter((entry) => entry.unit.id !== old.unit.id))
-    const layers = [...checks.childLayers(host, unit.scope, siblings), overlay]
-    const [baseline] = await checks.baselines(services, [{ name: unit.id, oracle: unit.oracle, tree: unit.id, layers, changed: checks.written(overlay) }])
+    const layers = checks.childLayers(host, unit.scope, siblings)
+    const [baseline] = await checks.baselines(services, [{ name: unit.id, oracle: unit.oracle, layers: [...layers, overlay], changed: checks.written(overlay) }])
     unit.baseline = baseline
     end(host, old, 'replaced')
-    begin(host, record, { unit, depth: old.depth, siblings, overlay })
+    begin(host, record, { unit, depth: old.depth, siblings, overlay, layers })
     state.setChildren([...ids, unit.id])
     return { replaced: old.unit.id, started: unit.id }
   }
@@ -218,27 +220,26 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const changes = Object.entries(state.draft()).filter(([path, entry]) => !checks.sameEntry(current[path], entry))
     if (changes.length === 0) throw new Error(`your draft changes none of the files that you froze: ${frozen.join(', ') || 'none'}. Write their new content in /repo first`)
     // A removed file that only the plan wrote leaves the overlay.
-    const below = checks.layered(services, state.layers())
+    const layers = state.layers()
+    const below = checks.layered(services, layers)
     const next = { ...current }
     for (const [path, entry] of changes)
       if (entry === null && !(await below.stat(`/${path}`))) delete next[path]
       else next[path] = entry
-    state.setOverlay(next)
-    state.setDraft({})
     const version = (record.version ?? 1) + 1
-    state.update((each) => ({ ...each, version }))
     const files = changes.map(([path]) => path).sort()
     const reason = args.reason.trim().split('\n')[0]
     const done = state.live().filter((child) => child.state === 'idle' && child.last?.status === 'done')
-    const runs = await Promise.all(
-      done.map(async (child) => {
-        const changed = child.union ?? {}
-        const layers = [...checks.childLayers(host, child.unit.scope, child.siblings), changed]
-        return { child, ...(await checks.runOracle(services, child.unit.oracle, layers, checks.written(changed), { retry: true })) }
-      }),
-    )
+    const runs = await checkPool(services, done, async (child) => {
+      const changed = child.union ?? {}
+      return { child, ...(await checks.runOracle(services, child.unit.oracle, [...layers, next, child.siblings, changed], checks.written(changed), { retry: true })) }
+    })
+    // When a pool call throws, keep the previous version and the draft so the manager can retry.
+    state.setOverlay(next)
+    state.setDraft({})
+    state.update((each) => ({ ...each, version }))
     // The overlay of the plan is the layer after the layers of the plan in the layers of each child.
-    const index = state.layers().length
+    const index = layers.length
     const failed = new Map(runs.filter((each) => !each.passed).map((each) => [each.child.unit.id, each]))
     for (const child of state.live()) {
       const run = failed.get(child.unit.id)

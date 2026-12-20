@@ -1,9 +1,9 @@
-# agent-factory
+# Sophon
 
-agent-factory runs workflows of specialized agents on [nanocode-ts](https://github.com/nanocodexyz/nanocode-ts). The
-host owns the flow and the rules. Each agent gets one role, a new session, its own workspace, and a submit tool whose
-input the host checks. Each workflow runs locally as a CLI, or on Cloudflare as a Worker with one Durable Object for
-each PR or issue. Designs and decisions: [docs/specs](docs/specs).
+Sophon (Agent Factory) runs [NanoCode](https://github.com/nanocodexyz/nanocode-ts) agents in separate workspaces. The host checks their work.
+
+**Start locally** with Node 22.18+ and `npm ci`. Run `./sophon demo` without credentials. Use `./sophon doctor` to check model access.
+[Quick start](docs/specs/sophon.md) · [Optimize](docs/specs/optimize.md) · [Investigate](docs/specs/research-forks.md) · [All designs](docs/specs)
 
 | Workflow | What it does | Status |
 | --- | --- | --- |

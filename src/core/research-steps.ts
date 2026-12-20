@@ -417,14 +417,15 @@ export async function buildAnalysis(context: ResearchContext, task: AnalysisTask
     ? `Build the analysis of ${hypothesis} from its frozen prereg.`
     : failure.step === 'analysis'
       ? `Analysis round ${failure.round} of ${hypothesis} failed. Fix the analysis so that analyze gives its outputs.`
-      : `Calibration round ${failure.round} of ${hypothesis} failed. Fix the analysis so that the known recall gets to the threshold of the prereg.`
+      : `Calibration round ${failure.round} of ${hypothesis} failed. Correct only a demonstrable implementation error relative to the frozen method. Cite the discrepancy and the test for the fix. If the implementation already matches, submit a blocked log explaining the result.`
   const prompt = [
     ask,
     '',
     '- The program: /review/program.md',
     `- The frozen prereg: /review/prereg.md (${path} in /repo)`,
     ...(failure ? [`- The ${failure.step} failure: /review${failureFile}, with the reason${failure.tail === null ? '' : ' and the end of the output'}`] : []),
-    `- The notebook: /repo, ${branchNotebook}. You can write only in ${analysisDir(hypothesis)}, so a changed search goes there and not in the domain package. prereg/ and dossier/ are protected.`,
+    `- The notebook: /repo, ${branchNotebook}. You can write only in ${analysisDir(hypothesis)}. prereg/ and dossier/ are protected.`,
+    '- Preserve the frozen method, thresholds, observations, inputs and known references. Never tune to the reference outcomes or special-case examples. Report any required change in study design separately.',
     `- After your build, the host runs these domain commands with {prereg} as ${path}: known (${known}) and inject (${inject}).`,
     '  The last line of each output is JSON. known gives {"recall": <0 to 1>, "outputs": {"<path>": "<sha256>"}}, inject gives {"outputs": {...}}.',
     `- After the calibration passes, the host runs analyze (${analyzeCommand(context.domain.config, hypothesis)}) on a new clean checkout.`,
