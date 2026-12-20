@@ -326,10 +326,11 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const states = new Map<string, number>()
     const add = (name: string, count: number) => states.set(name, (states.get(name) ?? 0) + count)
     add(shown(host, record), 1)
-    // The spend of the agent of the unit, from the ledger of the turns. A model without a price gives no spend.
+    // Before the first turn the unit has no spend. After a turn the host needs a usage row, even for zero tokens.
     const row = agentUsage(host.services.host.ledger, record.unit.id)
     const price = row && priceOf(host.services.deps.prices ?? {}, row.model)
-    let usd: number | undefined = !row ? 0 : price ? costOf(row.tokens, price) : undefined
+    let missingUsage = Number(!row && record.turns.length > 0)
+    let usd = row && price ? costOf(row.tokens, price) : !row && !missingUsage ? 0 : undefined
     let units = 1
     let questions = record.asked.length
     for (const id of state.children()) {
@@ -337,6 +338,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       if (!entry) continue
       const summary: UnitSummary = entry.summary ?? { units: 1, states: [[entry.state === 'running' ? 'running' : 'waiting', 1]], usd: 0, questions: 0 }
       units += summary.units
+      missingUsage += summary.missingUsage ?? 0
       usd = usd === undefined || summary.usd === undefined ? undefined : usd + summary.usd
       // An ended child shows its whole subtree with its ended reason.
       if (entry.state === 'ended') {
@@ -346,7 +348,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       for (const [name, count] of summary.states) add(name, count)
       questions += summary.questions
     }
-    return { units, states: [...states], usd, questions }
+    return { units, states: [...states], usd, questions, ...(missingUsage ? { missingUsage } : {}) }
   }
 
   return {

@@ -122,11 +122,11 @@ export type UnitRecord = {
 
 /**
  * The summary of a subtree (sections 6 and 10.2): its units, the count of its units in each state, its spend in USD,
- * and its open user questions. `usd` is undefined when a unit of the subtree used a model without a price. The state
+ * and its open user questions. Spend is unknown for an unpriced model or a unit with turns and no usage row. The state
  * of one unit: its ended reason, running, waiting (a manager with a child that can still report, or a unit with no
  * report), or the status of its last report.
  */
-export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number }
+export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number; missingUsage?: number }
 
 /**
  * One row of the table of the children of a manager, under keys.child(id). Only the manager writes it, from its own

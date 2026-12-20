@@ -161,6 +161,7 @@ type TreeView = {
   prices: Prices
   usage: ReturnType<typeof usageOf>
   cost(id: string): number | undefined
+  missingUsage(id: string): boolean
   summaryOf(id: string): UnitSummary | undefined
 }
 
@@ -206,8 +207,9 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     const price = priceOf(prices, model)
     return [step, price ? costOf(tokens, price) : undefined] as const
   }))
-  const cost = (id: string) => costs.has(id) ? costs.get(id) : 0
   const byId = new Map(units.map((view) => [view.record.unit.id, view]))
+  const missingUsage = (id: string) => !costs.has(id) && (byId.get(id)?.record.turns ?? 0) > 0
+  const cost = (id: string) => costs.has(id) || missingUsage(id) ? costs.get(id) : 0
   const summaries = new Map<string, UnitSummary>()
   // The state of a unit in a summary. The root shows its last report, also after runObject ended it.
   const shown = ({ record, children }: UnitView) => {
@@ -223,14 +225,15 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     const states = new Map<string, number>()
     const add = (name: string, count: number) => states.set(name, (states.get(name) ?? 0) + count)
     add(shown(view), 1)
-    // The spend of the agent of the unit. A model without a price gives no spend.
     let usd = cost(id)
+    let missing = Number(missingUsage(id))
     let units = 1
     let questions = view.record.state === 'ended' ? 0 : view.record.asked
     for (const child of view.children) {
       const summary = summaryOf(child.id)
       if (!summary) continue
       units += summary.units
+      missing += summary.missingUsage ?? 0
       usd = usd === undefined || summary.usd === undefined ? undefined : usd + summary.usd
       // An ended child shows its whole subtree with its ended reason.
       if (child.ended) {
@@ -240,12 +243,12 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
       for (const [name, count] of summary.states) add(name, count)
       questions += summary.questions
     }
-    const summary = { units, states: [...states], usd, questions }
+    const summary = { units, states: [...states], usd, questions, ...(missing ? { missingUsage: missing } : {}) }
     summaries.set(id, summary)
     return summary
   }
   const questions = objects.ledger(runObject).get<unknown[]>(runKeys.questions)?.length ?? 0
-  return { assembly, incomplete, units, questions, prices, usage, cost, summaryOf }
+  return { assembly, incomplete, units, questions, prices, usage, cost, missingUsage, summaryOf }
 }
 
 /** The result of a unit: its last report, or why it ended. The root shows its last report, also after runObject ended it. */
@@ -324,10 +327,12 @@ function median(values: number[]): number | undefined {
 /** Model spend on ended units includes work a replacement may have kept. */
 function swarmMetrics(input: SwarmInput, ledger: Ledger, tree: TreeView, state: SwarmStatus, limit?: number) {
   const { usd, unpriced } = spendOf(ledger, tree.prices)
-  const total = tree.usage.agents.length && !unpriced.length ? usd : null
-  const units = { total: tree.units.length, states: Object.fromEntries(tree.summaryOf(rootId)?.states ?? []), turns: 0, refused: 0, starts: 0, builds: 0, firstDone: 0 }
+  const summary = tree.summaryOf(rootId)
+  const missingUsage = summary?.missingUsage ?? 0
+  const total = tree.usage.agents.length && !unpriced.length && !missingUsage ? usd : null
+  const units = { total: tree.units.length, states: Object.fromEntries(summary?.states ?? []), turns: 0, refused: 0, starts: 0, builds: 0, firstDone: 0 }
   const shards = { total: 0, failed: 0 }
-  const ended = { replaced: 0, cancelled: 0, turns: 0, usd: 0 as number | null }
+  const ended = { replaced: 0, cancelled: 0, turns: 0, missingUsage: 0, usd: 0 as number | null }
   for (const { record, run } of tree.units) {
     units.turns += record.turns
     units.refused += record.refused
@@ -341,6 +346,7 @@ function swarmMetrics(input: SwarmInput, ledger: Ledger, tree: TreeView, state: 
     if (record.parent !== null && record.ended) {
       ended[record.ended]++
       ended.turns += record.turns
+      if (tree.missingUsage(record.unit.id)) ended.missingUsage++
       const cost = tree.cost(record.unit.id)
       ended.usd = ended.usd === null || cost === undefined ? null : ended.usd + cost
     }
@@ -348,7 +354,7 @@ function swarmMetrics(input: SwarmInput, ledger: Ledger, tree: TreeView, state: 
   return {
     version: 1, runId: input.runId, state, base: input.base, units, ended, shards, questions: tree.questions,
     modelCost: {
-      usd: total, pricedUsd: usd, unpricedModels: unpriced, agents: tree.usage.agents.length, tokens: tree.usage.total,
+      usd: total, pricedUsd: usd, unpricedModels: unpriced, agents: tree.usage.agents.length, missingUsage, tokens: tree.usage.total,
       budgetUsd: limit ?? null, budgetReached: limit === undefined || total === null ? null : !belowBudget(total, limit),
     },
     ...checkMetrics(jobCounts(ledger), tree.assembly),
@@ -366,9 +372,11 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
   const { cost, summaryOf } = tree
   const { ended, assembly } = metrics
   const units = tree.units.map((view) => view.record)
-  const usd = (value: number | undefined) => (value === undefined ? 'no price' : formatUsd(value))
+  const usd = (value: number | undefined, missing = false) => missing ? 'missing usage' : value === undefined ? 'no price' : formatUsd(value)
   const perThousand = (count: number) => Math.round((count / units.length) * 1000)
   const builds = units.filter((record) => record.unit.kind === 'build')
+  const measured = builds.flatMap((record) => cost(record.unit.id) ?? [])
+  const buildMedian = usd(median(measured), !measured.length && builds.some((record) => tree.missingUsage(record.unit.id)))
   const managers = tree.units.filter(({ record }) => record.unit.kind !== 'build')
   const models = [...new Set(builds.map((record) => record.unit.model))].sort()
   const first = models.map((model) => {
@@ -398,7 +406,8 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
     '| --- | --- |',
     `| Units | ${units.length}: ${(['plan', 'program', 'build'] as const).map((kind) => `${units.filter((record) => record.unit.kind === kind).length} ${kind}`).join(', ')} |`,
     `| Control: ledger rows and storage for each unit | ${storage ? `${Math.round(storage.rows / units.length)} rows, ${kb(storage.bytes / units.length)}` : 'not measured on this platform'} |`,
-    `| Model cost for each build unit, median | ${usd(median(builds.flatMap((record) => cost(record.unit.id) ?? [])))} |`,
+    `| Units with turns and no usage row | ${metrics.modelCost.missingUsage} |`,
+    `| Model cost for each build unit, median | ${buildMedian}${measured.length < builds.length ? ` (${measured.length} of ${builds.length} units)` : ''} |`,
     `| Build units done in their first report, by model | ${first.join('; ') || 'none'} |`,
     `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
     `| Refused done reports, starts, replaced units and turns of each manager | ${directed.join('; ')} |`,
@@ -406,7 +415,7 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
     `| User questions, for each 1,000 units | ${perThousand(tree.questions)} |`,
     `| Subagents of each manager | ${managers.map(({ record }) => `${record.unit.id}: ${subagents(record)}`).join('; ')} |`,
     `| Jobs that the pool answers from its results | ${counts.kept} of ${counts.jobs} |`,
-    `| Ended units | ${ended.replaced} replaced, ${ended.cancelled} cancelled, ${ended.turns} turns, ${usd(ended.usd ?? undefined)} |`,
+    `| Ended units | ${ended.replaced} replaced, ${ended.cancelled} cancelled, ${ended.turns} turns, ${usd(ended.usd ?? undefined, ended.missingUsage > 0)} |`,
     ...(assembly ? [
       `| Assembly attempts | ${assembly.failedAttempts} failed of ${assembly.attempts}, ${assembly.repeatedRevision} on the previous revision |`,
       `| Assembled commands | ${assembly.submitted} submitted, ${assembly.shared} duplicates shared |`,
@@ -418,10 +427,10 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
     '',
     '| Subtree | Units | Spend |',
     '| --- | ---: | ---: |',
-    `| r (its own agent) | 1 | ${usd(cost(rootId))} |`,
+    `| r (its own agent) | 1 | ${usd(cost(rootId), tree.missingUsage(rootId))} |`,
     ...root.children.flatMap(({ id }) => {
       const summary = summaryOf(id)
-      return summary ? [`| ${id} | ${summary.units} | ${usd(summary.usd)} |`] : []
+      return summary ? [`| ${id} | ${summary.units} | ${usd(summary.usd, !!summary.missingUsage)} |`] : []
     }),
   ]
 }
@@ -454,6 +463,14 @@ function renderReport(
   const root = tree.units[0]?.record
   const end = root?.reports.at(-1)
   const summary = tree.summaryOf(rootId)
+  const missing = metrics.modelCost.missingUsage
+  const usage = usageSection(tree.usage.agents, tree.prices, missing ? undefined : budget)
+  if (missing) {
+    // Keep the measured portion visible without presenting it as the entire run or comparing it with the budget.
+    const note = `Usage is missing for ${missing} ${missing === 1 ? 'unit' : 'units'}. The run cost is unknown.${budget ? ` Budget: ${formatUsd(budget.limit)}.` : ''}`
+    if (tree.usage.agents.length) usage.splice(1, 0, '', note + ' Totals cover recorded agents only.')
+    else usage.splice(1, usage.length - 1, '', note)
+  }
   return [
     `# Swarm run: ${end?.title ?? input.runId}`,
     '',
@@ -476,6 +493,6 @@ function renderReport(
         ]
       : []),
     '',
-    ...usageSection(tree.usage.agents, tree.prices, budget),
+    ...usage,
   ].join('\n')
 }

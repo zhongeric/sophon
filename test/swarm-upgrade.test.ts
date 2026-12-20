@@ -185,6 +185,19 @@ test('a large scripted run keeps all local evidence, a compact PR and the same m
   assert.equal(bodies.length, 1)
   assert.deepEqual(metrics(), first)
   await swarm(input, { ...deps, prices: { 'claude-opus-5-5': { input: 10, cached_input: 1, cache_write: 1, output: 10 } } })
+  assert.equal(metrics().modelCost.missingUsage, 202)
+  assert.equal(metrics().modelCost.pricedUsd, 0.1)
+  assert.equal(metrics().modelCost.usd, null)
+  // These scripted children never made a model request. Record their known zero usage explicitly.
+  const zero = { tokens: { ...tokens, input: 0 }, model: 'claude-opus-5-5', seen: {} }
+  const agents: Record<string, typeof zero> = { r: { ...zero, tokens } }
+  for (const parent of ['r.1', 'r.2']) {
+    agents[parent] = zero
+    for (let i = 1; i <= 100; i++) agents[parent + '.' + i] = zero
+  }
+  ledger.put('usage', { agents, total: tokens })
+  await swarm(input, { ...deps, prices: { 'claude-opus-5-5': { input: 10, cached_input: 1, cache_write: 1, output: 10 } } })
+  assert.equal(metrics().modelCost.missingUsage, 0)
   assert.equal(metrics().modelCost.usd, 0.1)
 })
 

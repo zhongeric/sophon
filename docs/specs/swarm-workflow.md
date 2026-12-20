@@ -349,7 +349,8 @@ Use `--unit <unit-id>` in place of `--json` to inspect a unit.
 
 At a ready or failed result, the host writes `swarm-metrics.json` next to `report.md`. These fields are in version 1.
 
-- `modelCost.usd` is null without usage or when a model has no price. `pricedUsd` counts the known part.
+- `modelCost.missingUsage` counts agents with turns but no usage row. `modelCost.usd` is null if usage is missing
+  or if a model has no price. An explicit zero row counts as measured. `pricedUsd` counts the known part.
   `budgetReached` uses the run budget of section 10.2. Machine costs are separate.
 - `ended` counts cancelled and replaced units, their turns and model cost. A replacement can keep work from
   the previous unit. `shards` counts the last run of each program.

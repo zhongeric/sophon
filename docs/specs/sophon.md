@@ -20,6 +20,7 @@ The doctor checks local tools, credentials and prices without contacting provide
 | Improve a file against a fixed score | [Optimizer](optimize.md) |
 | Compare many approaches with a limit on work | [Search policy and recovery](research-relay.md) |
 | Check a scientific result or a stopped run | [Research forks](research-forks.md) |
+| Compare eligible repairs without switching arms | [Retry trials](retry-trials.md) |
 | Register a new test and run the analysis | [Research](research-workflow.md) |
 | Ship a multi-file change with independent checks | [Engineering swarm](swarm-workflow.md) |
 | Plan, implement and review a change | [Development](development-workflow.md) |
