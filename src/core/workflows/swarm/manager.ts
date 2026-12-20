@@ -348,7 +348,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       for (const [name, count] of summary.states) add(name, count)
       questions += summary.questions
     }
-    return { units, states: [...states], usd, questions, ...(missingUsage ? { missingUsage } : {}) }
+    return { units, states: [...states], ...(usd === undefined ? {} : { usd }), questions, ...(missingUsage ? { missingUsage } : {}) }
   }
 
   return {

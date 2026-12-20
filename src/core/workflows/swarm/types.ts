@@ -126,7 +126,7 @@ export type UnitRecord = {
  * of one unit: its ended reason, running, waiting (a manager with a child that can still report, or a unit with no
  * report), or the status of its last report.
  */
-export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number; missingUsage?: number }
+export type UnitSummary = { units: number; states: [string, number][]; usd?: number; questions: number; missingUsage?: number }
 
 /**
  * One row of the table of the children of a manager, under keys.child(id). Only the manager writes it, from its own
