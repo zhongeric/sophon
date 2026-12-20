@@ -64,6 +64,7 @@ export function fileLedger(path: string): Ledger {
     written = Date.now()
   }
   return {
+    keys: () => sizes.keys(),
     get: <T>(key: string) => state[key] as T | undefined,
     put(key, value) {
       const line = JSON.stringify({ key, value })

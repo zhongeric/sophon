@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Contracts } from 'nanocode-ts'
-import type { Ledger } from '../src/core/ledger.ts'
+import { readFileSync } from 'node:fs'
+import { stageLedger, type Ledger } from '../src/core/ledger.ts'
 import type { Channel, Question } from '../src/core/questions.ts'
 import { StopError } from '../src/core/stop.ts'
 import {
@@ -544,4 +545,26 @@ test('the gate counts only the model cost and the extra rows, also with compute 
   assert.equal(notices.length, 1)
   assert.match(notices[0] ?? '', /^The run spent about \$11\.00 of its budget of \$10\.50\..* The most expensive steps: a \$10\.00, review pass 1 \$1\.00\.$/)
   assert.ok(!notices.some((text) => /unit u1|known/.test(text)), notices.join('\n'))
+})
+
+test('the meter reopens old and new rows and writes only the changed command', (t) => {
+  const dir = tempDir(t, 'factory-meter-')
+  const path = join(dir, 'state.json')
+  const open = () => stageLedger(fileLedger(path), () => {})
+  const ledger = open()
+  ledger.put('compute', { entries: { old: { step: 'old', instance: null, startedAt: 1000 } } })
+  finishCompute(ledger, 'old', 4000)
+  startCompute(ledger, 'one', 'one', null, 5000)
+  startCompute(ledger, 'two', 'two', null, 9000)
+  const resumed = open()
+  startCompute(resumed, 'one', 'ignored', null, 12000)
+  finishCompute(resumed, 'one', 13000)
+  finishCompute(resumed, 'one', 15000)
+  assert.deepEqual(computeOf(open(), 11000), [
+    { step: 'old', instance: null, seconds: 3 },
+    { step: 'one', instance: null, seconds: 8 },
+    { step: 'two', instance: null, seconds: 2 },
+  ])
+  const lines = readFileSync(join(dir, 'state.log.jsonl'), 'utf8').trimEnd().split('\n')
+  assert.deepEqual(lines.map(line => JSON.parse(line).key), ['compute', 'compute:old', 'compute:one', 'compute:two', 'compute:one'])
 })
