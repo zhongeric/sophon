@@ -5,7 +5,7 @@
 import { quote } from '../../checks.ts'
 import { unionOverlays, type Overlay } from '../../overlay.ts'
 import { checkShards, namedFiles, type OracleMode } from '../../units.ts'
-import { unitState, type Checks, type Program, type ProgramReport, type ProgramRun, type ShardRun, type SwarmUnitHost, type UnitRecord } from './types.ts'
+import { checkPool, unitState, type Checks, type Program, type ProgramReport, type ProgramRun, type ShardRun, type SwarmUnitHost, type UnitRecord } from './types.ts'
 
 /** A path of an agent as a path of the repository: without /repo/ and without a first slash. */
 const repoPath = (path: string) => path.replace(/^\/repo\//, '').replace(/^\/+/, '')
@@ -38,23 +38,22 @@ export function programPart(parts: { checks: Checks }): Program {
     const { oracle } = state.record().unit
     const below = state.layers()
     const script = state.script()
-    const scripted = await Promise.all(
-      request.shards.map(async (files): Promise<ShardRun> => {
-        const { result, overlay } = await services.deps.jobs.transform([...below, script], { name: 'script', command: command.replaceAll('{files}', files.map(quote).join(' ')) }, files, { retry: true })
-        const failed = result.status === 'fail'
-        return { files, status: failed ? 'failed' : 'passed', output: overlay, failure: failed ? `the script failed\n${checks.failures([result])}` : '' }
-      }),
-    )
+    const scripted = await checkPool(services, request.shards, async (files): Promise<ShardRun> => {
+      const line = command.replaceAll('{files}', files.map(quote).join(' '))
+      const { result, overlay } = await services.deps.jobs.transform([...below, script], { name: 'script', command: line }, files, { retry: true })
+      const failed = result.status === 'fail'
+      if (!failed && (result.name !== 'script' || result.command !== line || result.status !== 'pass' || result.exit_code !== 0))
+        throw new Error('missing or invalid script result from the job pool')
+      return { files, status: failed ? 'failed' : 'passed', output: overlay, failure: failed ? `the script failed\n${checks.failures([result])}` : '' }
+    })
     // The files of {files}: each file of the shard that the script did not remove.
     const present = (shard: ShardRun) => shard.files.filter((file) => shard.output[file] !== null)
     if (mode === 'shard') {
-      const shards = await Promise.all(
-        scripted.map(async (shard): Promise<ShardRun> => {
-          if (shard.status === 'failed') return shard
-          const { passed, results } = await checks.runOracle(services, oracle, [...below, shard.output], present(shard), { retry: true })
-          return passed ? shard : { ...shard, status: 'failed', failure: `the oracle failed\n${checks.failures(results)}` }
-        }),
-      )
+      const shards = await checkPool(services, scripted, async (shard): Promise<ShardRun> => {
+        if (shard.status === 'failed') return shard
+        const { passed, results } = await checks.runOracle(services, oracle, [...below, shard.output], present(shard), { retry: true })
+        return passed ? shard : { ...shard, status: 'failed', failure: `the oracle failed\n${checks.failures(results)}` }
+      })
       return { command, mode, shards, failure: '' }
     }
     // Mode unit: one oracle run on the output of all shards. A failed command fails the shards whose files its output names.

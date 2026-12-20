@@ -90,6 +90,7 @@ async function main(shown: HostTerminal): Promise<number> {
   // The root can give a unit only a model that the run can sign.
   const allowedModels = (started.input.allowedModels ?? []).filter((model) => credentials[providerOf(model)])
   const input: SwarmInput = { ...started.input, allowedModels, ...(budget !== undefined ? { budgetOverride: budget } : {}) }
+  const slots = values.slots === undefined ? 2 : parseParallel(values.slots)
   const log = (line: string) => console.error(`[${new Date().toTimeString().slice(0, 8)}] ${line}`)
   const deps = await nodeSwarm({
     channel: shown.channel(process.stdin.isTTY === true ? terminalChannel(process.stdin, process.stderr) : fileChannel(resolve(runsDir, input.runId))),
@@ -102,11 +103,11 @@ async function main(shown: HostTerminal): Promise<number> {
     pulls: ghPullRequests(repo, input.baseRef),
     repo,
     runsDir,
-    ...(values.slots !== undefined ? { slots: parseParallel(String(values.slots)) } : {}),
+    slots,
   })
   deps.ledger.put('repo', repo)
   try {
-    const result = await swarm(input, { ...deps, status: shown.status })
+    const result = await swarm(input, { ...deps, status: shown.status, checkWindow: Math.max(8, slots) })
     await deps.release()
     const report = join(deps.dir, 'report.md')
     shown.end({ state: result.status === 'ready' ? 'done' : 'error', message: `${result.status.toUpperCase()}: ${result.pr?.url ?? report}` })

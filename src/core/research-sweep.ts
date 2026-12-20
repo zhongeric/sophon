@@ -85,7 +85,7 @@ export async function runSweep(context: SweepContext): Promise<SweepResult> {
   const { ledger, config, prereg } = context
   const sweep = config.research?.sweep
   if (!sweep) throw new Error('the research config has no sweep')
-  const key = `sweep.${prereg.hypothesis}.${prereg.sha256}`
+  const key = `sweep.${prereg.hypothesis}.${prereg.sha256}.${context.commit}`
   const labels = { hypothesis: prereg.hypothesis, command: 'sweep plan' }
   const planned = await step(ledger, `${key}.plan`, async (): Promise<Planned> => {
     const box = await context.cleanBox(`${key}.plan`)

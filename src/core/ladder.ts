@@ -124,8 +124,8 @@ export function bound(values: Value[], side: Side, confidence: number): number {
 }
 
 /**
- * The confidence of the acceptance tier with the Bonferroni correction: 1 - alpha / k. k is the count of candidates that
- * the acceptance tier tested against the same reference, this one included (CG13).
+ * The confidence of the acceptance tier with the Bonferroni correction: 1 - alpha / k. k is the maximum number of candidates
+ * fixed before confirmation against this reference. Keep k constant across the family (CG13).
  */
 export function acceptanceConfidence(k: number, alpha = 0.05): number {
   if (!Number.isSafeInteger(k) || k < 1) throw new Error(`k must be an integer of 1 or more, not ${k}`)

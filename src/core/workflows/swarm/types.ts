@@ -18,6 +18,7 @@ import type { CheckResult, RepoConfig } from '../../checks.ts'
 import type { Ledger } from '../../ledger.ts'
 import type { Envelope, Json } from '../../message-types.ts'
 import type { JobOptions, Overlay, OverlayEntry } from '../../overlay.ts'
+import { pool } from '../../pool.ts'
 import type { Profile } from '../../profiles.ts'
 import type { asker, Question } from '../../questions.ts'
 import { runObject, type UnitFactory, type UnitHost } from '../../unit-host.ts'
@@ -62,9 +63,15 @@ export type SwarmServices = {
   priced(models: string[]): void
   questions: ReturnType<typeof asker>
   wakeMs: number
+  checkWindow?: number
 }
 
 export type SwarmUnitHost = UnitHost<SwarmServices>
+
+/** Limit the work that one manager queues, even for a program of 100,000 shards. The job pool controls actual slots. */
+export function checkPool<T, R>(services: SwarmServices, items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  return pool(items, services.checkWindow ?? 8, run)
+}
 
 // The records in the ledger of a unit object
 
@@ -115,11 +122,11 @@ export type UnitRecord = {
 
 /**
  * The summary of a subtree (sections 6 and 10.2): its units, the count of its units in each state, its spend in USD,
- * and its open user questions. `usd` is undefined when a unit of the subtree used a model without a price. The state
+ * and its open user questions. Spend is unknown for an unpriced model or a unit with turns and no usage row. The state
  * of one unit: its ended reason, running, waiting (a manager with a child that can still report, or a unit with no
  * report), or the status of its last report.
  */
-export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number }
+export type UnitSummary = { units: number; states: [string, number][]; usd?: number; questions: number; missingUsage?: number }
 
 /**
  * One row of the table of the children of a manager, under keys.child(id). Only the manager writes it, from its own
@@ -376,8 +383,8 @@ export type Prompts = {
 
 export type OracleRun = { passed: boolean; results: CheckResult[] }
 
-/** An oracle and the tree that it starts on: its layers, and the files of {files}. Same `tree` names give same layers. */
-export type StartTree = { name: string; oracle: Oracle; tree: string; layers: Overlay[]; changed: string[] }
+/** Plan siblings share layers. A program builds each large overlay only when a worker can use it. */
+export type StartTree = { name: string; oracle: Oracle; layers: Overlay[] | (() => Overlay[]); changed: string[] }
 
 /** checks.ts: layers, unions, the gates of a done report, base checks, and run_oracle. A function with a host reads only the ledger of that host. */
 export type Checks = {

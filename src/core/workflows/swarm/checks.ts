@@ -10,7 +10,7 @@ import { staticFindings } from '../../profiles.ts'
 import { oracleCommands, type Oracle, type OracleBaseline } from '../../units.ts'
 import { readOnly } from '../../workspace.ts'
 import { treeRevision, verifyUnion } from './evidence.ts'
-import { unitState, type ChildEntry, type Checks, type ProgramRun, type StartTree, type SwarmServices, type SwarmUnitHost } from './types.ts'
+import { checkPool, unitState, type ChildEntry, type Checks, type ProgramRun, type StartTree, type SwarmServices, type SwarmUnitHost } from './types.ts'
 
 const written = (overlay: Overlay) => Object.keys(overlay).filter((path) => overlay[path] !== null)
 
@@ -45,8 +45,15 @@ const doneUnion = (children: ChildEntry[]): Overlay =>
   unionOverlays(children.filter((child) => child.state === 'idle' && child.last?.status === 'done').map((child) => child.union ?? {})).overlay
 
 async function runOracle(services: SwarmServices, oracle: Oracle, layers: Overlay[], changed: string[], options?: JobOptions) {
-  const results = await services.deps.jobs.run(layers, oracleCommands(oracle, services.input.config, changed), options)
-  return { passed: results.every((result) => result.status !== 'fail'), results }
+  const commands = oracleCommands(oracle, services.input.config, changed)
+  const results = await services.deps.jobs.run(layers, commands, options)
+  // A failed setup can replace the command rows. A missing or mismatched pass cannot certify any work.
+  if (results.some((row) => row.status === 'fail')) return { passed: false, results }
+  if (results.length !== commands.length || commands.some(({ name, command }, index) => {
+    const row = results[index]
+    return row?.name !== name || row.command !== command || row.status !== 'pass' || row.exit_code !== 0
+  })) throw new Error('missing or invalid oracle results from the job pool')
+  return { passed: true, results }
 }
 
 /**
@@ -54,19 +61,21 @@ async function runOracle(services: SwarmServices, oracle: Oracle, layers: Overla
  * broke.
  */
 async function baselines(services: SwarmServices, starts: StartTree[]): Promise<OracleBaseline[]> {
-  const revisions = new Map<string, Promise<string>>()
+  const revisions = new WeakMap<Overlay[], Promise<string>>()
   const lines = new Map<string, Promise<OracleBaseline>>()
-  return Promise.all(starts.map(async ({ name: owner, oracle, tree, layers, changed }) => {
-    let revision = revisions.get(tree)
-    if (!revision) revisions.set(tree, (revision = treeRevision(services.input.base, layers)))
+  return checkPool(services, starts, async ({ name: owner, oracle, layers: start, changed }) => {
+    const layers = typeof start === 'function' ? start() : start
+    let revision = revisions.get(layers)
+    if (!revision) revisions.set(layers, (revision = treeRevision(services.input.base, layers)))
     const startRevision = await revision
     let observation: OracleBaseline = { revision: startRevision, outcome: 'no matching files', command: '', exit: null }
     for (const { name, command } of oracleCommands(oracle, services.input.config, changed)) {
-      const key = `${tree}\n${command}`
+      const key = `${startRevision}\n${command}`
       let job = lines.get(key)
       if (!job) {
-        job = services.deps.jobs.run(layers, [{ name, command }]).then(([row]) => {
-          if (!row || row.name !== name || row.command !== command || row.status === 'skipped' || row.exit_code === null || row.exit_code < 0 || row.exit_code >= 124 || (row.exit_code === 0) !== (row.status === 'pass'))
+        job = services.deps.jobs.run(layers, [{ name, command }]).then((rows) => {
+          const [row] = rows
+          if (rows.length !== 1 || !row || row.name !== name || row.command !== command || row.status === 'skipped' || row.exit_code === null || !Number.isInteger(row.exit_code) || row.exit_code < 0 || row.exit_code >= 124 || (row.exit_code === 0) !== (row.status === 'pass'))
             throw new Error(`${owner}: no baseline result for ${command}`)
           return { revision: startRevision, outcome: row.status === 'pass' ? 'pass' : 'fail', command, exit: row.exit_code }
         })
@@ -76,7 +85,7 @@ async function baselines(services: SwarmServices, starts: StartTree[]): Promise<
       if (observation.outcome === 'fail') break
     }
     return observation
-  }))
+  })
 }
 
 /**
