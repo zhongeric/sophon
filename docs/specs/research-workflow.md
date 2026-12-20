@@ -310,6 +310,26 @@ Freeze any new test separately. A child program's exact `Sophon parent checkpoin
 copied into the child record immediately after its base commit. A child with this line also gets a local record.
 Resume uses the original program and base. A changed question needs a separate run.
 
+#### Prospective retry comparison
+
+Before collecting any cases, commit `calibration_policy: "detector"`, the files for `calibration_keep` and
+`calibration_trial: {"id": "trial-1", "seed": "<64 lowercase hex digits>"}` in the trusted research config.
+Use a single random seed for the whole experiment and omit `calibration_retry`. Keep the same model, pricing
+and eligibility criteria throughout the study. The public seed makes assignment repeatable and visible.
+
+Only a first, verified, repairable recall miss with a passed injection gate enters the study. Each frozen
+hypothesis gets one mode. The host hashes the JSON array of the hypothesis ID and prereg SHA-256. It then hashes
+the JSON array of the experiment ID, seed and first hash. Both hashes use SHA-256 over compact UTF-8 JSON.
+The first hex digit modulo four selects `resume`, `fresh`, `metrics` or `clean` in order. Rerunning the same
+case keeps its assignment. The four arms have equal probability and can have different sample sizes.
+
+The ledger records assignment before any handoff. The run's `trial.json` includes pending assignments, blocked
+attempts and failed retries. Costs cover the worker, any clean check and the next calibration, using rates
+pinned at entry. Unpriced amounts stay null. Local compute has no rental charge. The success endpoint is the
+second calibration. Downstream reproduction is reported separately for unchanged calibration outputs. Missing
+checks stay null and any mismatch prevents a reproduction success. Count each case once in an experiment.
+These measurements concern implementation repair. They do not establish that a hypothesis is correct.
+
 ### 6.4 New code
 
 - `src/core/`: `workflows/research.ts`, `workflows/scout.ts` (R4), `research-steps.ts` (the roles, with the builder

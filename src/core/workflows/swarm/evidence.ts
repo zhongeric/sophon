@@ -1,9 +1,9 @@
 import { FileSystem } from 'nanocode-ts/bash'
 import { artifactId } from '../../artifacts.ts'
-import { cutOutput, type CheckResult } from '../../checks.ts'
+import { cutOutput } from '../../checks.ts'
 import { flattenLayers, type JobCounts } from '../../job-keys.ts'
 import type { Overlay } from '../../overlay.ts'
-import { oracleCommands, type Unit } from '../../units.ts'
+import { oracleCommands, unitLimits, type Unit } from '../../units.ts'
 import { checkPool, keys, unitState, type SwarmUnitHost } from './types.ts'
 
 type Command = { name: string; command: string }
@@ -37,6 +37,36 @@ export function treeRevision(base: string, layers: Overlay[]): Promise<string> {
   return artifactId(bytes([base, flattenLayers(layers)]))
 }
 
+/** Each owner has one parent and one position in its table. This also bounds recursion through stored manifests. */
+export function directChild(parent: string, id: string): boolean {
+  if (typeof id !== 'string' || !id.startsWith(parent + '.') || parent.split('.').length > unitLimits.depth) return false
+  const suffix = id.slice(parent.length + 1)
+  return /^[1-9]\d*$/.test(suffix) && Number(suffix) <= unitLimits.children
+}
+
+function validManifest(owner: string, value: Manifest): boolean {
+  const strings = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === 'string')
+  if (!strings(value?.frozen) || !Array.isArray(value.children) || value.children.length > unitLimits.children) return false
+  const seen = new Set<string>()
+  for (const child of value.children) {
+    if (!directChild(owner, child?.owner) || seen.has(child.owner) || !strings(child.files) || typeof child.manager !== 'boolean') return false
+    if (child.manifest !== undefined && (!child.manager || typeof child.manifest !== 'string')) return false
+    if (!Array.isArray(child.commands) || child.commands.some((cmd) => typeof cmd?.name !== 'string' || typeof cmd.command !== 'string' || !cmd.command.trim())) return false
+    seen.add(child.owner)
+  }
+  return true
+}
+
+async function readManifest(owner: string, id: string, data: Uint8Array): Promise<Manifest | undefined> {
+  if (await artifactId(data) !== id) return
+  try {
+    const manifest = JSON.parse(new TextDecoder().decode(data)) as Manifest
+    return validManifest(owner, manifest) ? manifest : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Each manager sends one blob ID. Only the host reads descendant checks, when the root tries to finish. */
 export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<void> {
   const { deps, input } = host.services
@@ -51,8 +81,15 @@ export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<
   })
   const manifest: Manifest = {
     frozen: (record.frozen ?? []).map(repoPath),
-    children: state.live().map((child) => obligation(child.unit, child.union ?? {}, child.manifest)),
+    children: state.children().flatMap((id) => {
+      const child = state.child(id)
+      if (!child || child.unit.id !== id) throw new Error(`Missing child record for ${id}`)
+      if (child.state === 'ended') return []
+      if (!child.union) throw new Error(`Missing union for ${child.unit.id}. Message this unit to report again.`)
+      return [obligation(child.unit, child.union, child.manifest)]
+    }),
   }
+  if (!validManifest(record.unit.id, manifest)) throw new Error(`Invalid child evidence for ${record.unit.id}`)
   if (record.parent !== null) {
     host.ledger.put(keys.manifest, await deps.blobs.put(bytes(manifest)))
     return
@@ -65,11 +102,15 @@ export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<
   const collect = async (entry: Obligation, frozen: Set<string>, children?: Manifest): Promise<void> => {
     if (entry.manager && !children) {
       const data = entry.manifest && await deps.blobs.get(entry.manifest)
-      if (!data) {
+      if (!entry.manifest || !data) {
         results[entry.owner] = 'Missing descendant checks. Message this manager to report again.'
         return
       }
-      children = JSON.parse(new TextDecoder().decode(data)) as Manifest
+      children = await readManifest(entry.owner, entry.manifest, data)
+      if (!children) {
+        results[entry.owner] = 'Invalid descendant checks. Message this manager to report again.'
+        return
+      }
     }
     const allowed = children?.frozen.length ? new Set([...frozen, ...children.frozen]) : frozen
     // An oracle file can change through an explicit interface version from its owner or an ancestor.
@@ -83,20 +124,22 @@ export async function verifyUnion(host: SwarmUnitHost, union: Overlay): Promise<
     for (const child of children?.children ?? []) await collect(child, allowed)
   }
   await collect(obligation(record.unit, union), new Set(), manifest)
-  const observed = new Map<string, CheckResult>()
+  // Keep one short verdict per command, even if a passing check emits a large log.
+  const observed = new Map<string, string>()
   await checkPool(host.services, [...jobs.values()], async (cmd) => {
     const rows = await deps.jobs.run([union], [cmd], { retry: true })
     const [row] = rows
-    if (rows.length === 1 && row?.name === cmd.name && row.command === cmd.command) observed.set(cmd.command, row)
+    if (rows.length === 1 && row?.name === cmd.name && row.command === cmd.command)
+      observed.set(cmd.command, row.status === 'pass' && row.exit_code === 0 ? 'pass' : `${cmd.command} (exit ${row.exit_code ?? 'none'}) ${cutOutput(row.output, 500)}`)
   })
   let issued = 0
   for (const [owner, commands] of owners) {
     issued += commands.length
     results[owner] = 'pass'
     for (const { command } of commands) {
-      const row = observed.get(command)
-      if (row?.status === 'pass' && row.exit_code === 0) continue
-      results[owner] = row ? `${command} (exit ${row.exit_code ?? 'none'}) ${cutOutput(row.output, 500)}` : `No result for ${command}`
+      const result = observed.get(command)
+      if (result === 'pass') continue
+      results[owner] = result ?? `No result for ${command}`
       break
     }
   }

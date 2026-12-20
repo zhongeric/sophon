@@ -300,7 +300,8 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       reports: Math.max(entry.reports + 1, index + 1),
       last: report,
       pending: [...entry.pending, report],
-      ...(message.manifest ? { manifest: message.manifest } : {}),
+      // A new report cannot inherit evidence from a previous union.
+      manifest: message.manifest,
       union,
       active,
       seen: received,

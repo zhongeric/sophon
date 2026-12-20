@@ -35,6 +35,8 @@ export type ResearchConfig = {
   records?: string
   /** Verify each gate against a result file. Only a detector that reads the scoped implementation may request repair. */
   calibration_policy?: 'frozen' | 'detector'
+  /** A prospective, pinned four-arm study for repairable detector misses. */
+  calibration_trial?: { id: string; seed: string }
   /** The builder session and feedback after a valid recall below the threshold. Default: resume. */
   calibration_retry?: 'resume' | 'fresh' | 'metrics' | 'clean'
   /** Regular files in analysis/<id>/ that a clean retry needs. */
@@ -135,7 +137,7 @@ function timeouts(value: unknown, key: string, fail: Fail): ResearchTimeouts {
   return parsed
 }
 
-const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'calibration_policy', 'calibration_retry', 'calibration_keep', 'credentials', 'timeouts', 'feeds']
+const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'calibration_policy', 'calibration_trial', 'calibration_retry', 'calibration_keep', 'credentials', 'timeouts', 'feeds']
 
 const fanOutPlaceholders: Record<FanOutCommand, string[]> = { plan: ['prereg'], fetch: ['prereg', 'target'], unit: ['prereg', 'unit'], merge: ['prereg', 'units'] }
 const fanOutRequired: Partial<Record<FanOutCommand, string>> = { fetch: 'target', unit: 'unit', merge: 'units' }
@@ -204,7 +206,15 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
       return fail('research.calibration_retry', 'must be resume, fresh or metrics, or clean with calibration_keep')
     config.calibration_retry = retry
   }
-  if (retry === 'clean') {
+  if (research.calibration_trial !== undefined) {
+    const key = 'research.calibration_trial'
+    const { id, seed } = object(research.calibration_trial, key, ['id', 'seed'], fail)
+    if (policy !== 'detector' || retry !== undefined) return fail(key, 'requires detector policy and no fixed calibration_retry')
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return fail(key + '.id', 'use 1 to 64 letters, digits, underscores or hyphens')
+    if (typeof seed !== 'string' || !/^[0-9a-f]{64}$/.test(seed)) return fail(key + '.seed', 'use 64 lower-case hex digits')
+    config.calibration_trial = { id, seed }
+  }
+  if (retry === 'clean' || config.calibration_trial) {
     const key = 'research.calibration_keep'
     const files = stringList(research.calibration_keep, key, fail)
     for (const path of files) {

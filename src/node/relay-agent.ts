@@ -7,7 +7,7 @@ import { runTurn, submitOnce, type AgentHost, type HostTools } from '../core/age
 import type { Ledger } from '../core/ledger.ts'
 import { dispatcher, type Credential } from '../core/providers.ts'
 import { providerOf } from '../core/units.ts'
-import { costOf, parsePrices, usageOf } from '../core/usage.ts'
+import { costOf, modelCall, parsePrices, usageOf } from '../core/usage.ts'
 import { allowedModelsFrom } from '../core/workflows/code-review-loop.ts'
 import { createWorkspace, guard } from '../core/workspace.ts'
 import { credential } from './credentials.ts'
@@ -117,17 +117,31 @@ export async function isolatedTurn<T>(options: AgentOptions, task: Task<T>, tran
     get: <U>(key: string) => structuredClone(entries.get(key)) as U | undefined,
     put: (key, value) => void entries.set(key, structuredClone(value)),
   }
+  // A completed call does not account for a later dispatch that lost its reply.
+  const measured = new Set<string>()
   const receipt = () => {
     const { total: tokens, agents } = usageOf(ledger)
     const price = Object.hasOwn(prices, model) ? prices[model] : undefined
-    const unpriced = !price || agents.length === 0
+    const unpriced = !price || agents.length === 0 || measured.size !== calls
     return { usage: { model, calls, tokens, unpriced }, ...(!unpriced && price ? { usd: costOf(tokens, price) } : {}) }
   }
   const sql = Sql.open(':memory:')
   try {
     const host: AgentHost = {
       credentials, ledger, module: await runtime(), log: () => {},
-      store: { sql, scope: id => id, record: () => {} },
+      store: {
+        sql, scope: id => id,
+        record(_, events) {
+          for (const logged of events) {
+            const event = (logged.event as { event?: { payload?: { usage?: { input_tokens?: number; output_tokens?: number } } } } | null)?.event
+            const call = modelCall(event, logged)
+            const usage = event?.payload?.usage
+            if (!call || call.replayed || !usage) continue
+            if ([usage.input_tokens, usage.output_tokens].every(n => n !== undefined && Number.isSafeInteger(n) && n >= 0))
+              measured.add(JSON.stringify([call.run, call.seq]))
+          }
+        },
+      },
       dispatch: (request, cancel, timing) => {
         reserve()
         return send(request, AbortSignal.any([signal, cancel]), timing)

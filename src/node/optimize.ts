@@ -34,8 +34,8 @@ function finite(value: unknown) {
   return value
 }
 
-async function screen(p: Project, text: string) {
-  const reply = await execute(p, 'screen', { artifact: artifact(text, p.maxBytes), data: p.screenData })
+async function screen(p: Project, text: string, signal?: AbortSignal) {
+  const reply = await execute(p, 'screen', { artifact: artifact(text, p.maxBytes), data: p.screenData }, signal)
   return finite(reply.score)
 }
 
@@ -59,7 +59,7 @@ function host(p: Project, state: Store): SearchHost {
               signal.throwIfAborted()
               if (row.screens >= agent.screens) throw new Error('intermediate screening limit reached')
               row.screens++
-              return screen(p, text)
+              return screen(p, text, signal)
             } : undefined,
           })
         })

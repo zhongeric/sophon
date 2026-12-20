@@ -183,7 +183,8 @@ export function project(dir: string, screenOnly = false) {
 export type Project = ReturnType<typeof project>
 
 /** Run only a reviewed JS program. Node permissions prevent accidental file access and child processes. */
-export async function execute(project: Project, role: keyof Project['programs'], payload: object) {
+export async function execute(project: Project, role: keyof Project['programs'], payload: object, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const cwd = mkdtempSync(join(tmpdir(), 'sophon-'))
   try {
     const file = join(cwd, 'task.mjs')
@@ -202,6 +203,10 @@ export async function execute(project: Project, role: keyof Project['programs'],
         child.kill('SIGKILL')
       }
       const timer = setTimeout(() => stop('timed out'), project.timeoutMs)
+      // A nested screen shares the deadline of its agent. Wait for close before removing the workspace.
+      const cancel = () => stop('cancelled by the agent deadline')
+      signal?.addEventListener('abort', cancel, { once: true })
+      if (signal?.aborted) cancel()
       child.stdout.on('data', (chunk: Buffer) => {
         bytes += chunk.length
         if (bytes > 8 * sizeLimit) stop('exceeded the output limit')
@@ -210,6 +215,7 @@ export async function execute(project: Project, role: keyof Project['programs'],
       child.on('error', () => { error = 'could not start' })
       child.on('close', code => {
         clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
         if (error || code !== 0) reject(new Error(role + ' ' + (error ?? 'failed with exit code ' + code)))
         else resolve(Buffer.concat(chunks))
       })

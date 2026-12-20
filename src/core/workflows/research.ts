@@ -77,6 +77,7 @@ import {
 } from '../research-steps.ts'
 import { researchPools, type LeaseProviders, type ResearchPools } from '../machines.ts'
 import { runSweep, type SweepResult } from '../research-sweep.ts'
+import { assignTrial, endTrial, openTrial, trialReproduction } from '../research-trial.ts'
 import { fansOut, type ResearchDomain } from '../research.ts'
 import type { ModelChoice } from '../roles.ts'
 import { StopError } from '../stop.ts'
@@ -414,6 +415,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   })
   // A resume without --budget must not apply the override again, so the recorded input does not keep it.
   const { budgetOverride, ...recorded } = input
+  openTrial(deps, input)
   ledger.put('input', recorded)
   // The setup is the environment of the run, not its research (RD12): it runs on each kind of machine before the first
   // turn. The input is in the ledger first, so that the run resumes after a fix of the setup.
@@ -905,11 +907,18 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
   if (!calibration.pass) {
     const refusal = await repairRefusal(deps, hypothesis, calibration)
     if (refusal) return { status: 'blocked', note: `${calibrationLine(hypothesis, calibration)}. ${refusal} ${notPushed}` }
-    const retry = calibration.recallMiss || calibration.outcome === 'negative' ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
+    const eligible = deps.domain.config.calibration_trial && calibration.round === 1 && calibration.outcome === 'negative' &&
+      calibration.recallMiss && calibration.gates?.known?.status === 'fail' && calibration.gates.inject?.status === 'pass'
+    const retry = eligible ? await assignTrial(deps, {
+      hypothesis, prereg: analysis.freeze.sha256, head: calibration.head, recall: calibration.recall!, threshold: calibration.threshold,
+    }) : calibration.recallMiss || calibration.outcome === 'negative' ? deps.domain.config.calibration_retry ?? 'resume' : 'resume'
     analysis.retry = retry
     if (retry === 'clean') {
       const refusal = await cleanRetry(stages, analysis, start, calibration.head)
-      if (refusal) return { status: 'blocked', note: `Clean retry of ${hypothesis}: ${refusal}` }
+      if (refusal) {
+        endTrial(deps, hypothesis, refusal)
+        return { status: 'blocked', note: `Clean retry of ${hypothesis}: ${refusal}` }
+      }
     }
     const metrics = retry === 'metrics' || retry === 'clean'
     const fixed = await build(`build.${hypothesis}.fix-1`, {
@@ -918,8 +927,12 @@ async function analyze(stages: Stages, analysis: Analysis): Promise<End> {
       reason: metrics && !calibration.gates ? `Known recall ${calibration.recall}. Required recall ${calibration.threshold}.` : calibration.reason,
       tail: metrics ? null : calibration.tail,
     })
-    if (fixed) return fixed
+    if (fixed) {
+      endTrial(deps, hypothesis, fixed.note)
+      return fixed
+    }
     calibration = await calibrate(stages, analysis)
+    endTrial(deps, hypothesis, calibration.reason, calibration)
     if (!calibration.pass) return { status: 'blocked', note: `${calibrationLine(hypothesis, calibration)}. ${notPushed}` }
   }
   // The analysis on a new clean checkout. A failed first analysis goes back to the builder one time, apart from the
@@ -1395,6 +1408,8 @@ async function reproduce(stages: Stages, analyses: Analysis[], head: string): Pr
       return { head, pass: verdict.pass, mismatches: verdict.mismatches, missing: verdict.missing, reason: verdict.pass ? '' : verdict.reason, artifact }
     })
     analysis.reproductions.push(result)
+    const retry = analysis.calibrations[1]
+    if (retry?.pass) trialReproduction(deps, hypothesis, retry.recall === calibration.recall && sameOutputs(retry.outputs, calibration.outputs), result)
   }
   return analyses.every((analysis) => analysis.reproductions.at(-1)?.pass === true)
 }

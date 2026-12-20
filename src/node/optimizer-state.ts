@@ -38,7 +38,8 @@ export async function withStore<T>(dir: string, mode: 'new' | 'resume' | 'read',
           CREATE TABLE IF NOT EXISTS artifact (id TEXT PRIMARY KEY, body BLOB);
           CREATE TABLE IF NOT EXISTS receipt (wave INTEGER, slot INTEGER, body TEXT, PRIMARY KEY(wave, slot));
         `)
-        if (db.prepare('SELECT id FROM run').get()) throw new Error('run already exists, use resume or a new directory')
+        if (db.prepare('SELECT id FROM run').get() || db.prepare('SELECT id FROM checkpoint').get() ||
+            db.prepare('SELECT wave FROM receipt').get()) throw new Error('run already exists, use resume or a new directory')
       }
       return await action(db)
     } finally {
@@ -62,16 +63,17 @@ export async function store(db: DatabaseSync, project: Project, start?: () => Pr
     return text
   }
   const bases = project.replay?.bases.map(hash) ?? []
+  const run = start
+    ? { id: randomUUID(), fingerprint: project.fingerprint, baseline: await start() }
+    : db.prepare('SELECT * FROM run').get()
   if (start) {
-    const baseline = await start()
     saveArtifact(project.original)
     project.replay?.bases.forEach(saveArtifact)
-    db.prepare('INSERT INTO run VALUES (?, ?, ?)').run(randomUUID(), project.fingerprint, baseline)
   }
-  const run = db.prepare('SELECT * FROM run').get()
-  if (!run || run.fingerprint !== project.fingerprint || typeof run.baseline !== 'number')
+  if (!run || typeof run.id !== 'string' || run.fingerprint !== project.fingerprint || typeof run.baseline !== 'number')
     throw new Error('run inputs or environment have changed, use the original files or start a new project')
-  const identity = hash(JSON.stringify([run.id, run.fingerprint, run.baseline]))
+  const { id, fingerprint, baseline } = run
+  const identity = hash(JSON.stringify([id, fingerprint, baseline]))
   const saved = db.prepare('SELECT body FROM checkpoint WHERE id = 1').get()?.body
   let current: RelayCheckpoint | undefined = typeof saved === 'string' ? JSON.parse(saved) : undefined
   if (current) {
@@ -83,10 +85,22 @@ export async function store(db: DatabaseSync, project: Project, start?: () => Pr
     for (const id of new Set(ids)) readArtifact(id)
   } else if (!start) throw new Error('missing checkpoint, no safe continuation')
   return {
-    id: run.id, baseline: run.baseline, bases, identity, saveArtifact, readArtifact,
+    id, baseline, bases, identity, saveArtifact, readArtifact,
     checkpoint: () => current,
     save(state: RelayCheckpoint) {
-      db.prepare('INSERT OR REPLACE INTO checkpoint VALUES (1, ?)').run(JSON.stringify(state))
+      const body = JSON.stringify(state)
+      if (start && !current) {
+        // A crash before the first reservation must leave no run that lacks a checkpoint.
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          db.prepare('INSERT INTO run VALUES (?, ?, ?)').run(id, fingerprint, baseline)
+          db.prepare('INSERT INTO checkpoint VALUES (1, ?)').run(body)
+          db.exec('COMMIT')
+        } catch (error) {
+          if (db.isTransaction) db.exec('ROLLBACK')
+          throw error
+        }
+      } else db.prepare('INSERT OR REPLACE INTO checkpoint VALUES (1, ?)').run(body)
       current = state
     },
     async meter<T extends Charges>(wave: number, slot: number, attempt: (row: Receipt) => Promise<T>) {
