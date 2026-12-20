@@ -169,15 +169,20 @@ export function finishCompute(ledger: Ledger, key: string, at = Date.now()): voi
   ledger.put(computeKey, { entries: { ...record.entries, [key]: { ...entry, endedAt: at } } } satisfies ComputeRecord)
 }
 
-/** The compute rows of the run. An entry without an end counts until `now`, because its container still runs. */
-export function computeOf(ledger: Ledger, now = Date.now()): ComputeRow[] {
+/** Include commands from legacy snapshots, with any later per-command updates taking precedence. */
+export function computeEntries(ledger: Ledger): ComputeEntry[] {
   const entries = { ...computeRecord(ledger).entries }
   for (const id of ledger.keys?.() ?? []) {
     if (!id.startsWith(computePrefix)) continue
     const entry = ledger.get<ComputeEntry>(id)
     if (entry) entries[id.slice(computePrefix.length)] = entry
   }
-  return Object.values(entries).map((entry) => ({
+  return Object.values(entries)
+}
+
+/** The compute rows of the run. An entry without an end counts until `now`, because its container still runs. */
+export function computeOf(ledger: Ledger, now = Date.now()): ComputeRow[] {
+  return computeEntries(ledger).map((entry) => ({
     step: entry.step,
     instance: entry.instance,
     seconds: Math.max(0, ((entry.endedAt ?? now) - entry.startedAt) / 1000),

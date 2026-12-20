@@ -6,6 +6,7 @@ import type { ScanBoxes } from '../src/core/fanout.ts'
 import type { Ledger } from '../src/core/ledger.ts'
 import { machineInstance } from '../src/core/machines.ts'
 import { runDomainCommand } from '../src/core/research-commands.ts'
+import { computeEntries } from '../src/core/usage.ts'
 import { research } from '../src/core/workflows/research.ts'
 import { git } from '../src/node/git.ts'
 import { nodeResearch } from '../src/node/platform.ts'
@@ -265,7 +266,7 @@ test('research fan-out: a plan that runs again on a new copy adds its seconds to
   await assert.rejects(research(input, deps), /interrupted after plan/)
   const { result, deps: resumed } = await runResearch(repo, runs, input, { channel, dispatch: scriptedDispatch(researchScript(), []) })
   assert.equal(result.status, 'ready', result.report)
-  const entries = Object.values(resumed.ledger.get<{ entries: Record<string, { step: string; endedAt?: number }> }>('compute')?.entries ?? {})
+  const entries = computeEntries(resumed.ledger)
   const plans = entries.filter((entry) => entry.step === 'calibrate.hyp-001.1.plan')
   assert.equal(plans.length, 2)
   assert.ok(plans.every((entry) => entry.endedAt !== undefined))
