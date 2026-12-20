@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, linkSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
@@ -11,15 +10,14 @@ import { fileURLToPath } from 'node:url'
 import { optimize } from '../src/node/optimize.ts'
 import { hash, project } from '../src/node/optimizer-input.ts'
 import { store, summarize, withStore } from '../src/node/optimizer-state.ts'
+import { tempDir } from './support/temp.ts'
 
 async function cli(...args: string[]) {
   return JSON.parse(await optimize([...args, '--json']))
 }
 
 function path(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), 'sophon-optimizer-test-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  return join(root, 'queue model')
+  return join(tempDir(t, 'sophon-optimizer-test-'), 'queue model')
 }
 
 const read = `import { readFileSync } from 'node:fs'
