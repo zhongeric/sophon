@@ -2,6 +2,8 @@
 export type Ledger = {
   get<T>(key: string): T | undefined
   put(key: string, value: unknown): void
+  /** In insertion order. Forward this when the store supplies it. */
+  keys?(): Iterable<string>
   /**
    * A point between steps and agent turns where the journal holds all finished work. The host can stop the run here (it
    * throws) and continue it in a new call. `nextMs` is the most wall time that the next work takes (D12).
@@ -46,6 +48,7 @@ const stageOf = (key: string) => key.slice('step:'.length).split(/[.:]/)[0] ?? '
  */
 export function stageLedger(ledger: Ledger, onStage: (stage: string) => void): Ledger {
   return {
+    ...(ledger.keys ? { keys: ledger.keys.bind(ledger) } : {}),
     get: <T>(key: string) => ledger.get<T>(key),
     put(key, value) {
       ledger.put(key, value)

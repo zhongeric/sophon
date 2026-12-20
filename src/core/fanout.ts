@@ -224,10 +224,48 @@ async function artifactBytes(artifacts: Pick<Artifacts, 'get'>, id: string, what
 
 /** The inputs of a unit: the commit files, and the data files of its targets at their fetch paths, in place of a commit file. */
 export function unitInputs(files: () => Promise<TreeInputFile[]>, fetched: Record<string, DomainOutputs>, artifacts: Pick<Artifacts, 'get'>): (unit: PlanUnit) => Promise<InputFile[]> {
+  // The cache lives for one fan-out. Never retain failed or unverified reads.
+  const ready = new Map<string, Uint8Array>()
+  const pending = new Map<string, Promise<Uint8Array | null>>()
+  const limit = 16 * 1024 * 1024
+  let used = 0
+  const read = async (id: string): Promise<Uint8Array | null> => {
+    const value = await artifacts.get(id)
+    if (!value) return null
+    const data = new Uint8Array(value)
+    if (await artifactId(data) !== id) throw new Error(`the artifact ${id} does not match SHA-256`)
+    if (data.byteLength <= limit) {
+      for (const [key, old] of ready) {
+        if (used + data.byteLength <= limit && ready.size < 512) break
+        used -= old.byteLength
+        ready.delete(key)
+      }
+      ready.set(id, data)
+      used += data.byteLength
+    }
+    return data
+  }
+  const shared = {
+    async get(id: string) {
+      const hit = ready.get(id)
+      if (hit) {
+        ready.delete(id)
+        ready.set(id, hit)
+        return hit.slice()
+      }
+      let job = pending.get(id)
+      if (!job) {
+        job = read(id).finally(() => pending.delete(id))
+        pending.set(id, job)
+      }
+      const data = await job
+      return data?.slice() ?? null
+    },
+  }
   return async (unit) => {
     const data = new Map<string, Uint8Array>()
     for (const target of unit.targets)
-      for (const [path, sha] of Object.entries(fetched[target] ?? {})) data.set(path, await artifactBytes(artifacts, sha, `fetch ${target} ${path}`))
+      for (const [path, sha] of Object.entries(fetched[target] ?? {})) data.set(path, await artifactBytes(shared, sha, `fetch ${target} ${path}`))
     const commitFiles = (await files()).filter((file) => !data.has(file.path)).map((file) => {
       const replacement = file.linkedPaths?.find((path) => data.has(path))
       return { path: file.path, data: (replacement === undefined ? undefined : data.get(replacement)) ?? file.data }
