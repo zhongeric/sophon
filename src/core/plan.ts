@@ -1,4 +1,6 @@
 import type { Contracts } from 'nanocode-ts'
+import { parseAcceptance, type AcceptanceCase } from './acceptance.ts'
+import { failAt, isObject, object } from './config-fields.ts'
 import { checkQuestions, decisionLists, questionsSchema, type Answer, type Question } from './questions.ts'
 import { StopError } from './stop.ts'
 
@@ -116,12 +118,17 @@ export function checkSpec(input: unknown): Spec {
 /** One builder's work. `files` is its write scope: files or directories, relative to the repository root. */
 export type PlanTask = { id: string; title: string; work: string; files: string[]; depends_on: string[] }
 
+export type PlanEvidence =
+  | { owner: string; kind: 'case'; base: 'fails' | 'passes'; test: AcceptanceCase }
+  | { owner: string; kind: 'supplied' }
+  | { owner: string; kind: 'review'; reason: string }
+
 export type Plan = {
   smallest_change: string
   goals: string[]
   non_goals: string[]
-  /** Acceptance checks. A check with a command is a command that shows it, else a statement that a reviewer verifies. */
-  done: { check: string; command: string }[]
+  /** The host requires evidence for new plans. Earlier ledgers have only the check and command. */
+  done: { check: string; command: string; evidence?: PlanEvidence }[]
   sections: { name: string; text: string }[]
   tasks: PlanTask[]
 }
@@ -148,10 +155,27 @@ export const submitPlan: Contracts.HostTool = {
         items: {
           type: 'object',
           properties: {
-            check: { type: 'string', description: 'What must be true' },
+            check: { type: 'string', description: 'One observable behavior or review criterion' },
+            evidence: {
+              type: 'object',
+              properties: {
+                owner: { type: 'string', description: 'A task ID, or @parent for a check across tasks' },
+                kind: { type: 'string', enum: ['case', 'supplied', 'review'] },
+                base: { type: 'string', enum: ['fails', 'passes'], description: 'Expected base outcome of a new case' },
+                test: {
+                  type: 'object',
+                  properties: Object.fromEntries(['path', 'source', 'failText', 'passText'].map((name) => [name, { type: 'string' }])),
+                  required: ['path', 'source', 'failText', 'passText'],
+                  additionalProperties: false,
+                },
+                reason: { type: 'string', description: 'Why this criterion needs human judgment' },
+              },
+              required: ['owner', 'kind'],
+              additionalProperties: false,
+            },
             command: { type: 'string', description: 'A command that shows it, for example npm test -- test/fee.test.ts, or an empty string for a statement' },
           },
-          required: ['check', 'command'],
+          required: ['check', 'command', 'evidence'],
           additionalProperties: false,
         },
       },
@@ -180,13 +204,43 @@ export const submitPlan: Contracts.HostTool = {
   },
 }
 
+type EvidenceConfig = { supplied?: AcceptanceCase; validate(test: AcceptanceCase): void }
+
+function checkEvidence(input: unknown, tasks: PlanTask[], paths: Set<string>, config?: EvidenceConfig): PlanEvidence {
+  if (!isObject(input) || typeof input.owner !== 'string' || (input.owner !== '@parent' && !tasks.some((task) => task?.id === input.owner)))
+    throw new Error('needs evidence owned by a task ID or @parent')
+  const { owner, kind } = input
+  const fail = failAt('plan')
+  if (kind === 'review') {
+    object(input, 'evidence', ['owner', 'kind', 'reason'], fail)
+    if (typeof input.reason !== 'string' || !input.reason.trim()) throw new Error('needs the reason for human review')
+    return { owner, kind, reason: input.reason.trim() }
+  }
+  if (kind === 'supplied') {
+    object(input, 'evidence', ['owner', 'kind'], fail)
+    if (!config?.supplied) throw new Error('has no operator-supplied case')
+    if (paths.has(config.supplied.path)) throw new Error('repeats the supplied case')
+    paths.add(config.supplied.path)
+    return { owner, kind }
+  }
+  if (kind !== 'case') throw new Error('needs a case, the supplied case, or a reason for human review')
+  object(input, 'evidence', ['owner', 'kind', 'test', 'base'], fail)
+  if (input.base !== 'fails' && input.base !== 'passes') throw new Error('give the expected base outcome')
+  const test = parseAcceptance(input.test)
+  config?.validate(test)
+  if (paths.has(test.path) || test.path === config?.supplied?.path) throw new Error(`case path ${test.path} is already in use`)
+  if (tasks.some((task) => task?.files?.includes(test.path))) throw new Error(`a builder cannot own the frozen test ${test.path}`)
+  paths.add(test.path)
+  return { owner, kind, base: input.base, test }
+}
+
 /**
  * Refuses a plan without its four parts, its required sections, or tasks that the host can schedule.
  * `isProtected` tells which task files the host refuses to write, so a task with one of them can never finish.
  * `targeted` gives the targeted tests of the files of a task on the base tree. A task whose targeted test is only in
  * the files of another task cannot fix that test, so its builder blocks.
  */
-export async function checkPlan(input: unknown, sections: string[], isProtected: (path: string) => boolean, targeted: (files: string[]) => Promise<string[]>): Promise<Plan> {
+export async function checkPlan(input: unknown, sections: string[], isProtected: (path: string) => boolean, targeted: (files: string[]) => Promise<string[]>, evidence?: EvidenceConfig): Promise<Plan> {
   const plan = input as Plan
   const filled = (list: unknown) => Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === 'string' && item.trim() !== '')
   const problems: string[] = []
@@ -199,6 +253,19 @@ export async function checkPlan(input: unknown, sections: string[], isProtected:
   const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
   if (tasks.length === 0 || tasks.length > maxTasks) problems.push(`give 1 to ${maxTasks} tasks`)
   const ids = tasks.map((task) => task?.id)
+  const paths = new Set<string>()
+  for (const [index, item] of (Array.isArray(plan?.done) ? plan.done : []).entries()) {
+    const label = `done ${index + 1}`
+    if (typeof item?.check !== 'string' || !item.check.trim() || typeof item.command !== 'string') {
+      problems.push(`${label} needs a behavior and a command or empty string`)
+      continue
+    }
+    try {
+      item.evidence = checkEvidence(item.evidence, tasks, paths, evidence)
+    } catch (error) {
+      problems.push(`${label}: ${(error as Error).message}`)
+    }
+  }
   for (const task of tasks) {
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(task?.id ?? '') || task.id.length > 30) problems.push(`task "${task?.id}": the ID must be lowercase words joined with hyphens, at most 30 characters`)
     if (ids.indexOf(task.id) !== ids.lastIndexOf(task.id)) problems.push(`task "${task.id}": the ID is not unique`)
@@ -281,7 +348,11 @@ export function renderPlan(plan: Plan, options: { tasks: boolean }): string {
     '',
     '## Done looks like',
     '',
-    ...plan.done.map((item) => `- [ ] ${item.check}${item.command.trim() ? ` (\`${item.command}\`)` : ''}`),
+    ...plan.done.map((item, index) => {
+      const proof = item.evidence
+      const detail = proof?.kind === 'case' ? `${proof.test.path}, base ${proof.base}` : proof?.kind === 'review' ? proof.reason : 'operator case'
+      return `- [ ] D${index + 1}. ${item.check}${item.command.trim() ? ` (\`${item.command}\`)` : ''}${proof ? ` — ${proof.owner}, ${detail}` : ''}`
+    }),
     '',
     ...plan.sections.flatMap((section) => [`## ${section.name}`, '', section.text, '']),
     ...(options.tasks

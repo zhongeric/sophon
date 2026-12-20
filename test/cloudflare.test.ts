@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { moveBase, parents } from './support/base-merge.ts'
-import { developRepo, developScript, sources } from './support/develop.ts'
+import { developRepo, developScript, plan, planTurn, sources } from './support/develop.ts'
 import { fixed, fixtureRepo, lightFixed, scriptFor } from './support/fixture.ts'
 import { mockServices } from './support/mock-services.ts'
 import { sendWebhook, startWorker, until } from './support/wrangler.ts'
@@ -66,6 +66,55 @@ test('on Cloudflare, a base-merge fixer that keeps the original tree still pushe
     assert.equal(tree(merged.sha), tree(built))
     assert.match(done.body, /- Round 1, base merge:/)
     assert.match(done.body, /- Pass 2: PASS/)
+  } finally {
+    await worker.stop()
+    await mock.close()
+  }
+})
+
+test('on Cloudflare, the development host checks the frozen case on both published revisions', { timeout: 180_000 }, async () => {
+  const { repo } = developRepo()
+  const issues = { 5: { body: 'Add sub and mul next to add, with tests.', title: 'Add sub and mul' } }
+  const keep = {
+    path: 'test/keep-add.test.ts', passText: 'addition preserved', failText: 'addition changed',
+    source: "import { add } from '../src/math.ts'\nif (add(2, 3) !== 5) { console.log('addition changed'); throw Error() }\nconsole.log('addition preserved')\n",
+  }
+  const doneChecks = [
+    { check: 'Subtraction returns the difference', command: 'test subtraction', evidence: { owner: 'sub', kind: 'supplied' } },
+    { check: 'Addition still gives the sum', command: 'test addition', evidence: { owner: '@parent', kind: 'case', base: 'passes', test: keep } },
+  ]
+  const script = developScript()
+  const mock = await mockServices(repo, {
+    botLogin: 'factory-bot', issues, name: 'app', owner: 'acme',
+    script: (turn) => turn.role === 'planner' && turn.output === null && planTurn(turn.request)
+      ? { cell: `await tools.submit_plan(${JSON.stringify({ ...plan, done: doneChecks })})` }
+      : script(turn),
+  })
+  const worker = await startFor(mock, withMachine(mock))
+  const headers = { authorization: 'Bearer admin', 'content-type': 'application/json' }
+  const acceptance = {
+    path: 'test/subtract.test.ts', failText: 'missing subtraction', passText: 'subtracts correctly',
+    source: `import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+if (!existsSync(new URL('../src/sub.ts', import.meta.url))) {
+  console.log('missing subtraction')
+  assert.fail('subtraction must exist')
+}
+assert.equal((await import('../src/sub.ts')).sub(7, 2), 5)
+console.log('subtracts correctly')
+`,
+  }
+  try {
+    const start = (value: unknown) => fetch(`${worker.url}/develop/acme/app/5`, { body: JSON.stringify({ acceptance: value }), headers, method: 'POST' })
+    assert.equal((await start({})).status, 400)
+    assert.equal((await start(acceptance)).status, 202)
+    const done = await until(() => mock.state.comments.find((entry) => entry.issue === 5 && entry.body.includes('# Development run:')), 120_000, () => worker.output().slice(-5000))
+    assert.match(done.body, /^# Development run: READY/m)
+    assert.match(done.body, /Base `[a-f0-9]{40}` — expected failure/)
+    assert.match(done.body, /Candidate `[a-f0-9]{40}` — pass/)
+    assert.match(done.body, /D1\*\* Subtraction returns the difference \(sub\)/)
+    assert.match(done.body, /D2\*\* Addition still gives the sum \(@parent\)[^]*?base `[a-f0-9]{40}` — pass[^]*?candidate `[a-f0-9]{40}` — pass/)
+    assert.doesNotMatch(done.body, /Passing evidence missing/)
   } finally {
     await worker.stop()
     await mock.close()

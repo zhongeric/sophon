@@ -29,7 +29,7 @@ export { allowedUsers, type Env } from './runs.ts'
  * `budget` is the cost budget in USD, a guideline (D23). With `from`, the run reviews only the changes after that commit,
  * the head of an earlier pass of the development run (D22).
  */
-export type StartRequest = PullRequest & { ship: boolean; by: string; full?: boolean; ask?: string; budget?: number; from?: string }
+export type StartRequest = PullRequest & { ship: boolean; by: string; full?: boolean; ask?: string; budget?: number; from?: string; acceptancePath?: string; acceptancePaths?: string[] }
 
 /** The review runs of one PR. */
 export class PullRequestRuns extends Runs<StartRequest> {
@@ -150,6 +150,8 @@ export class PullRequestRuns extends Runs<StartRequest> {
   private async input(run: string, request: StartRequest, gh: GitHub): Promise<LoopInput> {
     const view = await this.pull(request, gh)
     const config = await baseConfig(gh, request.owner, request.repo, view.base.ref)
+    const paths = request.acceptancePaths ?? (request.acceptancePath ? [request.acceptancePath] : [])
+    if (paths.length) config.protect = [...(config.protect ?? []), ...paths]
     return {
       allowedModels: allowedModelsFrom(this.env.ALLOWED_MODELS),
       ask: request.ask ?? `${view.title}\n\n${view.body ?? ''}`.trim(),

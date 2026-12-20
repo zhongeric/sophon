@@ -89,7 +89,7 @@ const plan: Plan = {
   smallest_change: 'Add sub.',
   goals: ['sub subtracts'],
   non_goals: ['No division'],
-  done: [{ check: 'The tests pass', command: 'npm test' }],
+  done: [{ check: 'The examples cover the public behavior', command: 'npm test', evidence: { owner: '@parent', kind: 'review' as const, reason: 'Review the coverage of the examples.' } }],
   sections: [],
   tasks: [task('sub', ['src/sub.ts'])],
 }
@@ -197,7 +197,7 @@ test('a wave holds ready tasks whose files do not overlap, up to the limit', () 
 test('the frozen package holds the verbatim ask, the decisions and the plan, but not the tasks', () => {
   const frozen = frozenAsk('Add sub.', [{ id: 'Q1', question: 'Negative results?', answer: 'Allow them', recommended: true }], plan)
   assert.match(frozen, /^Add sub\.\n\n## Decisions of the user\n\n- Negative results\? \*\*Allow them\*\*\n\n# Plan\n\n## Smallest change/)
-  assert.match(frozen, /- \[ \] The tests pass \(`npm test`\)/)
+  assert.match(frozen, /- \[ \] D1\. The examples cover the public behavior \(`npm test`\)/)
   assert.doesNotMatch(frozen, /## Tasks/)
   assert.doesNotMatch(frozen, /## Decisions the run made/)
 })
@@ -214,4 +214,15 @@ test('the frozen package lists the decisions of the user and the decisions that 
   assert.match(frozen, /## Decisions of the user\n\n- Negative results\? \*\*Allow them\*\*\n\n## Decisions the run made\n\n- How many review loop passes\? \*\*One pass\*\*\n\n# Plan/)
   const runOnly = frozenAsk('Add sub.', [{ id: 'Q1', question: 'Spec?', answer: 'Plan now', recommended: true, decidedBy: 'run' }], plan)
   assert.match(runOnly, /^Add sub\.\n\n## Decisions the run made\n\n- Spec\? \*\*Plan now\*\*/)
+})
+
+test('a new plan must account for each behavior and cannot reuse a frozen case', async () => {
+  const evidence = { owner: 'sub', kind: 'case', base: 'fails', test: { path: 'test/frozen.ts', source: 'test()', passText: 'works', failText: 'broken' } }
+  const item = { check: 'Subtraction works', command: 'run test', evidence }
+  const submit = (done: unknown[]) => checkPlan({ ...plan, done }, [], unprotected, noTests)
+  await assert.rejects(submit([{ ...item, evidence: undefined }]), /needs evidence/)
+  await assert.rejects(submit([{ ...item, evidence: { ...evidence, owner: 'missing' } }]), /owned by a task/)
+  await assert.rejects(submit([item, item]), /already in use/)
+  await assert.rejects(submit([{ ...item, evidence: { owner: '@parent', kind: 'supplied' } }]), /no operator-supplied case/)
+  await assert.rejects(submit([{ ...item, evidence: { owner: '@parent', kind: 'review', reason: '' } }]), /reason for human review/)
 })

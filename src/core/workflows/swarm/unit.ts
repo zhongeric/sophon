@@ -21,6 +21,7 @@ import {
   blockedLimit,
   endKey,
   endTurn,
+  keys,
   managerOf,
   messageOf,
   programDir,
@@ -115,7 +116,8 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
       const union = record.unit.kind === 'build' ? state.overlay() : last.status === 'done' ? (state.union() ?? {}) : null
       const active = isActiveNow(record)
       const summary = manager.subtreeSummary(host)
-      sendMessage(host, managerOf(host.id), { type: 'report', report: last, index, union, active, received: record.received, summary })
+      const manifest = last.status === 'done' && host.ledger.get<string>(keys.manifest)
+      sendMessage(host, managerOf(host.id), { ...(manifest ? { manifest } : {}), type: 'report', report: last, index, union, active, received: record.received, summary })
       state.setSent({ active, received: record.received, summary: prompts.summaryText(summary), at: host.clock.now() })
     }
 

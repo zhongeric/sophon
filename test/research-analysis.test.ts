@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { memoryChannel } from './support/fixture.ts'
-import { notebook, researchConfig, researchInput, researchScript, runResearch, type ResearchScriptOptions } from './support/research.ts'
+import { fanOutConfig, notebook, researchConfig, researchInput, researchScript, runResearch, type ResearchScriptOptions } from './support/research.ts'
 import { scriptedDispatch, type Script, type Turn } from './support/scripted-model.ts'
 import { tempDir, type TempOwner } from './support/temp.ts'
 
@@ -138,4 +138,51 @@ test('research: a reproduction without the analysis hash blocks the run, and its
   assert.equal(refs(origin), 'refs/heads/factory/research-a4\nrefs/heads/main\n')
   assert.equal(pulls.opened.length, 1)
   assert.deepEqual(pulls.ready, [])
+})
+
+for (const mode of ['resume', 'fresh', 'metrics'] as const) {
+  test(`research: ${mode} controls the session and diagnostic tail after a recall miss`, { timeout: 300_000 }, async (t) => {
+    const domain = mode === 'fresh' ? fanOutConfig : researchConfig
+    const research = { ...domain, calibration_retry: mode }
+    const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research } })
+    const turns: Turn[] = []
+    const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+    const { result, deps } = await runResearch(repo, tempDir(t, 'factory-retry-'), researchInput(base, mode), {
+      channel, dispatch: scriptedDispatch(researchScript({ analysisFix: true }), turns),
+    })
+    assert.equal(result.status, 'ready', result.report)
+    const original = deps.ledger.get('session:build.hyp-001')
+    const retry = deps.ledger.get('session:build.hyp-001.retry')
+    assert.ok(original)
+    if (mode === 'resume') assert.equal(retry, undefined)
+    else {
+      assert.ok(retry)
+      assert.notEqual(retry, original)
+      assert.ok(deps.ledger.get('output:build.hyp-001.retry:analysis-fix-1'))
+    }
+    assert.equal(builderTurns(turns).length, 3)
+    const output = builderOutput(turns)
+    assert.ok(result.report.includes(`Calibration retry: ${mode}`))
+    assert.match(output, mode === 'metrics' ? /Known recall 0\.5\. Required recall 0\.9/ : /0\.5 is below the threshold 0\.9/)
+    assert.equal(builderTurns(turns)[1]!.request.includes('Build the analysis of hyp-001'), mode === 'resume')
+    const first = deps.ledger.get<{ result: { tail: string } }>('step:calibrate.hyp-001.1')
+    assert.match(first!.result.tail, /known.txt/)
+    assert.equal(output.includes('known.txt'), mode !== 'metrics')
+    assert.match(output, /analyze gives no output/)
+  })
+}
+
+test('research: an inject failure with low recall keeps the first session and the diagnostic tail', { timeout: 300_000 }, async (t) => {
+  const commands = { ...researchConfig.commands, inject: 'echo broken-injection {prereg} && exit 1' }
+  const research = { ...researchConfig, commands, calibration_retry: 'metrics' }
+  const { repo, base } = notebook({ config: { checks: { smoke: 'true' }, research } })
+  const turns: Turn[] = []
+  const { channel } = memoryChannel({ pick: '/answer\nQ1: a' })
+  const { result, deps } = await runResearch(repo, tempDir(t, 'factory-retry-'), researchInput(base, 'broken'), {
+    channel, dispatch: scriptedDispatch(researchScript(), turns),
+  })
+  assert.equal(result.status, 'blocked', result.report)
+  assert.equal(deps.ledger.get('session:build.hyp-001.retry'), undefined)
+  assert.equal(builderTurns(turns).length, 2)
+  assert.match(builderOutput(turns), /broken-injection/)
 })

@@ -799,3 +799,37 @@ test('a root that reports blocked three times in a row with no change ends the r
   assert.equal(run.view.record('r')!.turns.length, 3)
   assert.equal(run.pulls.state.opened.length, 0)
 })
+
+test('a grandchild can pass locally and still block delivery on the assembled tree', async (t) => {
+  const files = {
+    ...frozenFiles(),
+    'test/signed.test.ts': tests.sub + "\ntest('negative differences must be preserved', () => assert.equal(sub(3, 5), -2))\n",
+  }
+  const parent = { ...unitOf('sub'), kind: 'plan' }
+  const leaf = { ...unitOf('sub'), task: 'Preserve negative differences.', oracle: { base: 'fails', commands: ['tests'], files: ['test/signed.test.ts'] } }
+  const sibling = { ...unitOf('mul'), scope: ['src/mul.ts', 'src/math.ts'] }
+  const first = { ...plan({ units: [parent, sibling] }), frozen: Object.keys(files) }
+  const run = await runSwarm(t, (view) => async (turn) => {
+    const id = idOf(turn)
+    const step = turnOf(view, turn)
+    if (id === 'r.1.1' || id === 'r.2') {
+      if (turn.output !== null) return { text: 'ok' }
+      const changes: Record<string, string> = id === 'r.1.1'
+        ? { 'src/sub.ts': "import { add } from './math.ts'\nexport const sub = (a: number, b: number) => add(a, -b)\n" }
+        : { 'src/mul.ts': sources.mul!, 'src/math.ts': 'export const add = (a: number, b: number) => Math.max(0, a + b)\n' }
+      return { cell: [...write(changes), done('Local examples pass.')].join('\n') }
+    }
+    if (turn.output !== null) {
+      if (step === 1) await until(reported(view, id === 'r' ? ['r.1', 'r.2'] : ['r.1.1']))
+      return { text: 'ok' }
+    }
+    if (id === 'r.1') return { cell: step === 1 ? [call('start', { frozen: [], units: [leaf] }), call('wait_reports')].join('\n') : done('Subtraction works.') }
+    if (step === 1) return rootStart(first, files)
+    return { cell: [attempt('UNION', 'report', { status: 'done', summary: 'Both operations work.', title: 'Add operations' }), call('report', { status: 'failed', summary: 'The sibling breaks the leaf check.' })].join('\n') }
+  })
+  assert.ok(!(run.result instanceof Error))
+  assert.equal(run.result.status, 'failed', run.result.report)
+  assert.equal(run.pulls.state.opened.length, 0)
+  assert.match(run.result.report, /\| r\.1\.1 \|[^\n]*test\/signed.test.ts[^\n]*fail \(exit 1[^\n]*negative differences must be preserved/)
+  assert.match(run.result.report, /\| r\.2 \|[^\n]*\| pass \|/)
+})

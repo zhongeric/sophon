@@ -215,6 +215,10 @@ type JobResult = { exit_code: number | null; output: string; outputs: string | n
 - The setup of a repository is a job, except on Node. Its key includes the hashes of the lock files, and its output is
   an archive. Thus the pool runs each setup one time.
 - The pool size is a setting. A job waits when the capacity refuses a start.
+- A manager submits at most 8 calls at a time for each batch of baselines, program shards, interface checks or
+  assembled checks. The Node CLI raises this to `--slots` when larger. The pool still runs at most `--slots` jobs.
+  If a call throws, the host stops that batch and waits for the other calls in progress. A failed check returns
+  a result and the host continues the batch. An interrupted interface check keeps the previous version and draft.
 - **On Node, the pool is Docker containers** of `containers/build`. Thus test code cannot read `.secrets/`, the ledger
   or the journals of a run.
 
@@ -235,7 +239,15 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
 
 ### 9.2 Review
 
-- **The oracle chain.** Each plan sets the oracles of its children, and each union runs the oracle of the unit.
+- Each plan assigns one observable promise and an oracle to each child. A manager owns checks that span its children.
+  The host records the oracle result on the unit's start tree, including a file filter that matched nothing.
+  Siblings in a batch share a baseline only when the base and flattened overlays give the same revision and the
+  resolved command matches. This includes separate shards that give identical start trees.
+- When the root reports done, the host runs every active unit's oracle on the assembled tree. Each manager sends its
+  parent a blob ID for its children's checks. The host runs identical commands on that tree once and attributes the
+  result to every owner. A missing result or a failure refuses the root report and gives the affected unit IDs.
+- The **Plan evidence** section lists each unit's task, oracle, baseline and assembled result. The tree digest identifies
+  the base and overlay before Git export. Cancelled and replaced work stays visible in the report.
 - **The strict review loop** reads each program, and the interfaces and oracle files of each plan (section 5).
 - **Samples.** After a union, a context-free bugs reviewer reads a random 2% of the passed build units, and at least
   one. The manager answers each finding with evidence (section 5). A finding also doubles the sample rate of that
@@ -262,6 +274,9 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
   union, in the sequence of its dependencies.
 - Each PR gets CI and the base merge of D16. Its report lists the reviews of its interfaces, programs and samples.
 - The user merges, or the `merge` permission of the config lets the host merge.
+
+The current Node host opens one draft PR for the union. Above 200 units or 60,000 bytes of PR text, it gives a
+short summary with the assembled revision. The complete evidence stays in `report.md` in the run directory.
 
 ## 11. Fit with the current system
 
@@ -323,6 +338,29 @@ Each report also gives:
 - The first-session passes for each model (SG4).
 - The union failures, new plans and manager turns of each plan unit (SG1).
 - The root reports for each 1,000 units.
+
+### 13.1 Read the progress of a run
+
+Use `npm run -s swarm-watch -- --run <id> --json` for one read-only snapshot. For a new run, replace `--run <id>`
+with `--new`. The JSON gives the state, open question count, unit counts from subtree summaries, the last reported
+spend, the budget, token counts and check counts. Summaries can lag. The watch reads up to 2,000 child entries and
+lists up to 20 unit IDs with their states, failures and blocks first. `truncated` marks an entry or display limit.
+Use `--unit <unit-id>` in place of `--json` to inspect a unit.
+
+At a ready or failed result, the host writes `swarm-metrics.json` next to `report.md`. These fields are in version 1.
+
+- `modelCost.missingUsage` counts agents with turns but no usage row. `modelCost.usd` is null if usage is missing
+  or if a model has no price. An explicit zero row counts as measured. `pricedUsd` counts the known part.
+  `budgetReached` uses the run budget of section 10.2. Machine costs are separate.
+- `ended` counts cancelled and replaced units, their turns and model cost. A replacement can keep work from
+  the previous unit. `shards` counts the last run of each program.
+- `jobs.total` counts pool results. `kept` counts those from saved results and `flakyCommands` counts distinct
+  flaky commands. These counts include all stages.
+- `assembly` is null before the first measured root check. `owners` and `failedOwners` describe the latest check.
+  `attempts`, `failedAttempts`, `commands`, `submitted` and `shared` sum completed checks. `shared` counts identical
+  command requests combined before submission. `repeatedRevision` counts consecutive checks on the same tree.
+  Each attempt checks all current obligations, including on a repeated revision. `lastFailure` keeps the revision,
+  count and up to 10 owner IDs of the last rejection, also after a successful repair.
 
 ## 14. Decisions
 

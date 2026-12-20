@@ -1,5 +1,6 @@
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
+import { checkAcceptanceConfig, type AcceptanceCase } from './acceptance.ts'
 import { runTurn, submitOnce, type AgentHost, type AgentSpec, type HostTools } from './agent.ts'
 import { baseName, callRunTests, checkTails, failureText, isProtected, protectedEntries, runChecksTool, runTestsTool, targetedTests, type CheckResult, type RepoConfig } from './checks.ts'
 import { checkIntake, checkPlan, checkSpec, inScope, submitIntake, submitPlan, submitSpec, type Intake, type Plan, type Spec } from './plan.ts'
@@ -20,6 +21,7 @@ export type DevelopContext = {
   stackGuides: string[]
   /** The ask, verbatim. */
   ask: string
+  acceptance?: AcceptanceCase
 }
 
 function agent(context: DevelopContext, id: string, role: Role, model: ModelChoice, workspace: Contracts.WorkspaceHost, tools: HostTools): AgentSpec {
@@ -134,7 +136,7 @@ export async function plan(context: DevelopContext, model: ModelChoice, tree: Fi
   const targeted = baseTargetedTests(context.config, tree)
   const tools = {
     ...otherTurn(submitIntake, 'submit_plan'),
-    ...submitOnce(context.host, `output:${plannerId}`, submitPlan, async (input) => checkPlan(input, sections, (path) => isProtected(context.config, path), targeted)),
+    ...submitOnce(context.host, `output:${plannerId}`, submitPlan, async (input) => checkPlan(input, sections, (path) => isProtected(context.config, path), targeted, { supplied: context.acceptance, validate: (test) => checkAcceptanceConfig(test, context.config) })),
   }
   const prompt = [
     'Plan this confirmed ask. This is the plan turn.',
@@ -146,6 +148,8 @@ export async function plan(context: DevelopContext, model: ModelChoice, tree: Fi
     `- Protected paths, which no task may write: ${protectedEntries(context.config).join(', ')}`,
     '- The repository: /repo, at the base commit',
     '',
+    `- Test files for host cases: ${context.config.tests?.pattern ?? 'no configured test runner'}`,
+    'Propose one frozen test per observable promise, with distinct pass and failure output. Use @parent for integration. Explain criteria that need human review.',
     'Call submit_plan one time.',
   ].join('\n')
   return runTurn(context.host, agent(context, plannerId, developRoles.planner, model, workspace, tools), prompt, 'submit_plan')

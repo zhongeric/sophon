@@ -43,6 +43,16 @@ export function ciChecker(options: { gh: GitHub; pull: PullRequest; repo: Pick<G
   }
 }
 
+/** Report a failed build-container setup separately from the test it prevented. */
+export async function settleSetup(run: () => Promise<CheckResult[]>): Promise<CheckResult[]> {
+  try {
+    return await run()
+  } catch (error) {
+    if (!(error instanceof SetupError)) throw error
+    return [{ name: 'setup', command: error.command, status: 'fail', ...error.result }]
+  }
+}
+
 /**
  * The checker of a review run whose config has tests or ci. The tests, the agent checks and ci use the build machine.
  * A failed setup there gives a failed result named setup, so the gate accepts the log with a report note. With ci, the
@@ -50,23 +60,15 @@ export function ciChecker(options: { gh: GitHub; pull: PullRequest; repo: Pick<G
  * use GitHub CI.
  */
 export function reviewChecker(ci: Checker, machine: Checker, publish: () => Promise<string>): Checker {
-  const settle = async (run: () => Promise<CheckResult[]>): Promise<CheckResult[]> => {
-    try {
-      return await run()
-    } catch (error) {
-      if (!(error instanceof SetupError)) throw error
-      return [{ name: 'setup', command: error.command, status: 'fail', ...error.result }]
-    }
-  }
   const { tests, agentChecks, ci: boxCi } = machine
   if (!agentChecks) throw new Error('the machine checker of a review run needs agent checks')
   const settled: Checker = {
     checks: ci.checks,
-    tests: tests ? (paths) => settle(() => tests(paths)) : null,
-    agentChecks: (changed) => settle(() => agentChecks(changed)),
+    tests: tests ? (paths) => settleSetup(() => tests(paths)) : null,
+    agentChecks: (changed) => settleSetup(() => agentChecks(changed)),
   }
   if (!boxCi) return settled
-  const runCi = (changed: string[]) => settle(() => boxCi(changed))
+  const runCi = (changed: string[]) => settleSetup(() => boxCi(changed))
   return {
     ...settled,
     // The publish comes first, so that outcome() and the development run read the fixes as final.

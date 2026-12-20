@@ -804,7 +804,7 @@ const plan = {
   smallest_change: 'One new module.',
   goals: ['sub returns a - b'],
   non_goals: ['No mul'],
-  done: [{ check: 'The tests pass', command: 'node --test test/add.test.ts' }],
+  done: [{ check: 'The examples cover the public behavior', command: 'node --test test/add.test.ts', evidence: { owner: '@parent', kind: 'review' as const, reason: 'Review the coverage of the examples.' } }],
   sections: [],
   tasks: [{ id: 'sub', title: 'Add sub', work: 'Build sub.', files: ['src/sub.ts'], depends_on: [] }],
 }

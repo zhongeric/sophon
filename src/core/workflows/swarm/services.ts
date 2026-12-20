@@ -62,6 +62,7 @@ export async function swarmServices(input: SwarmInput, deps: ServiceDeps, ledger
     },
     questions: asker(ledger, deps.channel, input.runId, deps.log, { recommend }),
     wakeMs: deps.wakeMs ?? defaultWakeMs,
+    checkWindow: deps.checkWindow,
   }
   return { services, gate, budget }
 }

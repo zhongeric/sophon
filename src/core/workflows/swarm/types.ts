@@ -18,11 +18,12 @@ import type { CheckResult, RepoConfig } from '../../checks.ts'
 import type { Ledger } from '../../ledger.ts'
 import type { Envelope, Json } from '../../message-types.ts'
 import type { JobOptions, Overlay, OverlayEntry } from '../../overlay.ts'
+import { pool } from '../../pool.ts'
 import type { Profile } from '../../profiles.ts'
 import type { asker, Question } from '../../questions.ts'
 import { runObject, type UnitFactory, type UnitHost } from '../../unit-host.ts'
 import { objectLedger } from '../../unit-objects.ts'
-import type { Oracle, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
+import type { Oracle, OracleBaseline, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
 import type { SwarmInput } from '../swarm.ts'
 import type { ServiceDeps } from './services.ts'
 
@@ -62,9 +63,15 @@ export type SwarmServices = {
   priced(models: string[]): void
   questions: ReturnType<typeof asker>
   wakeMs: number
+  checkWindow?: number
 }
 
 export type SwarmUnitHost = UnitHost<SwarmServices>
+
+/** Limit the work that one manager queues, even for a program of 100,000 shards. The job pool controls actual slots. */
+export function checkPool<T, R>(services: SwarmServices, items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  return pool(items, services.checkWindow ?? 8, run)
+}
 
 // The records in the ledger of a unit object
 
@@ -115,11 +122,11 @@ export type UnitRecord = {
 
 /**
  * The summary of a subtree (sections 6 and 10.2): its units, the count of its units in each state, its spend in USD,
- * and its open user questions. `usd` is undefined when a unit of the subtree used a model without a price. The state
+ * and its open user questions. Spend is unknown for an unpriced model or a unit with turns and no usage row. The state
  * of one unit: its ended reason, running, waiting (a manager with a child that can still report, or a unit with no
  * report), or the status of its last report.
  */
-export type UnitSummary = { units: number; states: [string, number][]; usd: number | undefined; questions: number }
+export type UnitSummary = { units: number; states: [string, number][]; usd?: number; questions: number; missingUsage?: number }
 
 /**
  * One row of the table of the children of a manager, under keys.child(id). Only the manager writes it, from its own
@@ -135,6 +142,7 @@ export type UnitSummary = { units: number; states: [string, number][]; usd: numb
  * - summary: the summary of the subtree of the child from its last report or status, or null.
  */
 export type ChildEntry = {
+  manifest?: string
   unit: Unit
   depth: number
   state: 'running' | 'idle' | 'ended'
@@ -183,6 +191,8 @@ export const keys = {
   script: 'script',
   programRun: 'program-run',
   union: 'union',
+  manifest: 'evidence-manifest',
+  assembled: 'assembled-evidence',
   children: 'children',
   child: (id: string) => `child:${id}`,
   sent: 'sent',
@@ -308,7 +318,7 @@ export type VersionBody = { type: 'version'; plan: string; version: number; inde
  * Child to manager: one report. `index` is its index in the reports of the child. `union`: see ChildEntry.union.
  * `active` and `received` are as in StatusBody, after the report.
  */
-export type ReportBody = { type: 'report'; report: UnitReport; index: number; union: Overlay | null; active: boolean; received: number; summary: UnitSummary }
+export type ReportBody = { manifest?: string; type: 'report'; report: UnitReport; index: number; union: Overlay | null; active: boolean; received: number; summary: UnitSummary }
 /**
  * Child to manager, when `active` changes, or with a new summary at most one time in each summaryMs. Active: the unit
  * can still send a report, because a turn runs or must start, its inbox has text, it waits for a user answer, or a
@@ -373,8 +383,8 @@ export type Prompts = {
 
 export type OracleRun = { passed: boolean; results: CheckResult[] }
 
-/** An oracle and the tree that it starts on: its layers, and the files of {files}. Same `tree` names give same layers. */
-export type StartTree = { name: string; oracle: Oracle; tree: string; layers: Overlay[]; changed: string[] }
+/** Plan siblings share layers. A program builds each large overlay only when a worker can use it. */
+export type StartTree = { name: string; oracle: Oracle; layers: Overlay[] | (() => Overlay[]); changed: string[] }
 
 /** checks.ts: layers, unions, the gates of a done report, base checks, and run_oracle. A function with a host reads only the ledger of that host. */
 export type Checks = {
@@ -395,8 +405,8 @@ export type Checks = {
   doneUnion(children: ChildEntry[]): Overlay
   /** `options.retry` only where a failure refuses a done report or fails a shard (D14, SG3). */
   runOracle(services: SwarmServices, oracle: Oracle, layers: Overlay[], changed: string[], options?: JobOptions): Promise<OracleRun>
-  /** The oracles that do not give their base value on their start trees, one line each. Same command lines on the same tree run one time. */
-  baseProblems(services: SwarmServices, starts: StartTree[]): Promise<string[]>
+  /** Record the actual result for each start. Equal commands on the same start tree share a job. */
+  baselines(services: SwarmServices, starts: StartTree[]): Promise<OracleBaseline[]>
   /** The union of a manager (section 4.4), and why it is not ready. */
   unionFor(host: SwarmUnitHost): { union: Overlay; problems: string[] }
   /**

@@ -127,8 +127,10 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
   },
 }
 
-const summaryText = (summary: UnitSummary) =>
-  `${summary.units} units: ${summary.states.map(([state, count]) => `${count} ${state}`).join(', ')}; spend ${summary.usd === undefined ? 'no price' : formatUsd(summary.usd)}${summary.questions > 0 ? `; ${summary.questions} open user questions` : ''}`
+const summaryText = (summary: UnitSummary) => {
+  const spend = summary.missingUsage ? 'unknown (missing usage)' : summary.usd === undefined ? 'no price' : formatUsd(summary.usd)
+  return `${summary.units} units: ${summary.states.map(([state, count]) => `${count} ${state}`).join(', ')}; spend ${spend}${summary.questions > 0 ? `; ${summary.questions} open user questions` : ''}`
+}
 
 /** The oracle commands of the config, for the agents that write oracles. */
 function oracleCommandList(config: RepoConfig): string {

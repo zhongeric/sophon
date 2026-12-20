@@ -104,7 +104,7 @@ export const plan = {
   smallest_change: 'Two new modules and one test file.',
   goals: ['sub and mul return the right numbers'],
   non_goals: ['No division'],
-  done: [{ check: 'The tests pass', command: 'node --test test/ops.test.ts' }],
+  done: [{ check: 'The examples cover the public behavior', command: 'node --test test/ops.test.ts', evidence: { owner: '@parent', kind: 'review' as const, reason: 'Review the coverage of the examples.' } }],
   sections: [],
   tasks: [task('sub', ['src/sub.ts']), task('mul', ['src/mul.ts']), task('tests', ['test/'], ['sub', 'mul'])],
 }

@@ -9,11 +9,21 @@ export type DomainCommand = 'known' | 'inject' | 'reproduce' | 'analyze'
 /** The outputs of a domain command: path to the lowercase SHA-256 hex of its bytes. */
 export type DomainOutputs = Record<string, string>
 
+/** An assertion from a command. Its result file must still be archived and checked. */
+type Gate = { passed: boolean; result: string; measured_only?: true }
+
+/** A verified result. A measurement without a preregistered cutoff has no pass/fail claim. */
+export type GateEvidence = { status: 'pass' | 'fail' | 'measured' | 'incomplete'; result: string; sha256: string; reason?: string }
+export type GatedCalibration = {
+  outcome: 'passed' | 'negative' | 'incomplete' | 'error'
+  gates: Partial<Record<'known' | 'inject', GateEvidence>>
+}
+
 /**
  * The last line of a domain command. Only known gives a recall. Only known and inject give reads: the path prefixes that
  * they read, in the form of git paths (readsPrefix). reads is null when the command does not give it.
  */
-export type DomainJson = { recall: number | null; outputs: DomainOutputs; reads: string[] | null }
+export type DomainJson = { recall: number | null; outputs: DomainOutputs; reads: string[] | null; gate?: Gate }
 
 /** One run of a domain command. `problem` is set exactly when the run failed or its last line is not valid. */
 export type DomainRun = { name: DomainCommand; command: string; exit_code: number | null; output: string } & (
@@ -61,9 +71,9 @@ export type SweepMergeRun = CommandRun<'merge', Candidates>
  */
 export type UnitsManifest = { units: { id: string; status: 'done' | 'failed'; attempts: number; reason?: string }[] }
 
-export type Calibration = { recall: number | null; threshold: number; outputs: DomainOutputs } & (
+export type Calibration = { recall: number | null; threshold: number; outputs: DomainOutputs } & Partial<GatedCalibration> & (
   | { pass: true }
-  | { pass: false; reason: string; tail: string }
+  | { pass: false; reason: string; tail: string; recallMiss?: true }
 )
 
 export type AnalysisVerdict = { outputs: DomainOutputs } & ({ pass: true } | { pass: false; reason: string; tail: string })
@@ -139,8 +149,13 @@ function parseOutputs(value: unknown, problems: string[], files = false): Domain
   return outputs
 }
 
+function gatedPath(path: string): boolean {
+  return !/[\\\u0000-\u001f]/.test(path) && !/^[a-z]:/i.test(path) &&
+    path.split('/').every(part => !['', '.', '..', '.git', '__proto__'].includes(part.toLowerCase()))
+}
+
 /** The DomainJson of one object by the contract of the command. Each problem goes into `problems`. */
-function domainJson(name: DomainCommand, value: Record<string, unknown>, problems: string[]): DomainJson {
+function domainJson(name: DomainCommand, value: Record<string, unknown>, problems: string[], gated = false): DomainJson {
   let recall: number | null = null
   if (name === 'known') {
     if (typeof value.recall === 'number' && Number.isFinite(value.recall) && value.recall >= 0 && value.recall <= 1) recall = value.recall
@@ -151,9 +166,21 @@ function domainJson(name: DomainCommand, value: Record<string, unknown>, problem
     const items: (string | null)[] = Array.isArray(value.reads) ? value.reads.map(readsPrefix) : [null]
     const prefixes = items.filter((item): item is string => item !== null)
     if (prefixes.length < items.length) problems.push('reads must be a list of non-empty path prefixes in the repository')
+    else if (gated && prefixes.some((path, index) => path !== (value.reads as string[])[index] || !gatedPath(path.replace(/\/$/, ''))))
+      problems.push('reads must be canonical repository paths')
     else reads = prefixes
   }
-  return { recall, outputs: parseOutputs(value.outputs, problems), reads }
+  const json: DomainJson = { recall, outputs: parseOutputs(value.outputs, problems, gated), reads }
+  if (gated) {
+    if (isObject(value.outputs) && Object.keys(value.outputs).some(path => !gatedPath(path))) problems.push('unsafe calibration output path')
+    const gate = value.gate
+    if (!isObject(gate) || typeof gate.passed !== 'boolean' || typeof gate.result !== 'string' || !Object.hasOwn(json.outputs, gate.result))
+      problems.push('gate needs a boolean passed and a result path in outputs')
+    else if (gate.measured_only !== undefined && !(name === 'inject' && gate.measured_only === true && gate.passed))
+      problems.push('only a successful inject measurement can declare measured_only')
+    else json.gate = { passed: gate.passed, result: gate.result, ...(gate.measured_only ? { measured_only: true } : {}) }
+  }
+  return json
 }
 
 const unitId = /^[A-Za-z0-9_-]{1,64}$/
@@ -241,7 +268,7 @@ function candidatesJson(value: Record<string, unknown>, problems: string[]): Can
 }
 
 /** The known part and the inject part of the last line of merge, each by the contract of that command. */
-function mergeParts(value: Record<string, unknown>, problems: string[]): Record<'known' | 'inject', DomainJson> {
+function mergeParts(value: Record<string, unknown>, problems: string[], gated: boolean): Record<'known' | 'inject', DomainJson> {
   const part = (name: 'known' | 'inject'): DomainJson => {
     const given = value[name]
     if (!isObject(given)) {
@@ -249,7 +276,7 @@ function mergeParts(value: Record<string, unknown>, problems: string[]): Record<
       return { recall: null, outputs: {}, reads: null }
     }
     const own: string[] = []
-    const json = domainJson(name, given, own)
+    const json = domainJson(name, given, own, gated)
     problems.push(...own.map((item) => `in ${name}, ${item}`))
     return json
   }
@@ -275,8 +302,13 @@ export async function runDomainCommand(
   const template = args[0] === 'analyze' ? analyzeCommand(config.research, args[2]) : config.research.commands[args[0]]
   const command = template.replaceAll('{prereg}', quote(preregPath))
   const { exit_code, output, problem } = await runOnMachine(config, machine, name, command)
-  if (problem !== null) return { name, command, exit_code, output, json: null, problem }
-  return { name, command, exit_code, output, ...parseLastLine(name, output, (value, problems) => domainJson(name, value, problems)) }
+  const gated = config.research.calibration_policy !== undefined && (name === 'known' || name === 'inject')
+  if (problem !== null && !(gated && exit_code === 1)) return { name, command, exit_code, output, json: null, problem }
+  return { name, command, exit_code, output, ...parseLastLine(name, output, (value, problems) => {
+    const json = domainJson(name, value, problems, gated)
+    if (json.gate && json.gate.passed !== (exit_code === 0)) problems.push('gate disagrees with exit code')
+    return json
+  }) }
 }
 
 /**
@@ -370,7 +402,13 @@ export function unitCommand(config: RepoConfig, preregPath: string, unit: string
 export async function runMerge(config: RepoConfig, machine: Machine, preregPath: string, unitsDir: string): Promise<{ known: DomainRun; inject: DomainRun }> {
   const command = fillCommand(fanOutTemplate(config, 'merge'), { prereg: quote(preregPath), units: quote(unitsDir) })
   const { exit_code, output, problem } = await runOnMachine(config, machine, 'merge', command)
-  const parsed = problem === null ? parseLastLine('merge', output, mergeParts) : { json: null, problem }
+  const gated = config.research?.calibration_policy !== undefined
+  const parsed = problem === null || (gated && exit_code === 1) ? parseLastLine('merge', output, (value, problems) => {
+    const parts = mergeParts(value, problems, gated)
+    if (gated && (parts.known.gate?.passed && parts.inject.gate?.passed) !== (exit_code === 0))
+      problems.push('combined gates disagree with exit code')
+    return parts
+  }) : { json: null, problem }
   const run = (name: 'known' | 'inject'): DomainRun =>
     parsed.problem === null ? { name, command, exit_code, output, json: parsed.json[name], problem: null } : { name, command, exit_code, output, json: null, problem: parsed.problem }
   return { known: run('known'), inject: run('inject') }
@@ -382,27 +420,103 @@ function tails(runs: { name: string; command: string; exit_code: number | null; 
   return runs.map((run) => `--- ${run.name}: ${run.command} (exit code ${run.exit_code})\n${run.output.slice(-chars)}`).join('\n')
 }
 
+/** Read only the result bytes already checked against the declared SHA-256 and archived by the host. */
+export function gateEvidence(run: DomainRun, bytes: Uint8Array, preregSha256: string, threshold: number): GateEvidence {
+  const gate = run.json?.gate
+  if (!gate || !run.json || (run.name !== 'known' && run.name !== 'inject')) throw new Error('missing calibration gate')
+  const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+  if (!isObject(value) || value.command !== run.name || value.prereg_sha256 !== preregSha256)
+    throw new Error('result does not identify this command and frozen prereg SHA-256')
+  if (gate.measured_only ? value.pass !== undefined : value.pass !== gate.passed)
+    throw new Error('result pass disagrees with gate')
+  const receipt = { result: gate.result, sha256: run.json.outputs[gate.result]! }
+  const failed = value.failed_units
+  if (failed !== undefined && (!Array.isArray(failed) || failed.some(id => typeof id !== 'string' || !unitId.test(id))))
+    throw new Error('invalid failed_units list')
+  if (run.name === 'known') {
+    if (value.threshold !== threshold || value.recall !== run.json.recall || run.json.recall === null)
+      throw new Error('result disagrees with the frozen threshold or reported recall')
+    // Counts, when present, distinguish zero eligible cases from a measured zero. Recheck
+    // the unrounded ratio before trusting a reported recall rounded to six decimals.
+    if (value.counts !== undefined && !isObject(value.counts)) throw new Error('invalid known counts')
+    const counts = value.counts
+    const topLevel = value.total !== undefined || value.recovered !== undefined
+    if (topLevel && (counts?.matched !== undefined || counts?.passed !== undefined))
+      throw new Error('ambiguous known counts')
+    const total = topLevel ? value.total : counts?.matched
+    const recovered = topLevel ? value.recovered : counts?.passed
+    if (total !== undefined || recovered !== undefined) {
+      if (typeof total !== 'number' || typeof recovered !== 'number' || !Number.isSafeInteger(total) ||
+        !Number.isSafeInteger(recovered) || total < recovered || recovered < 0) throw new Error('invalid known counts')
+      if (total === 0) {
+        if (gate.passed || value.recall !== 0) throw new Error('invalid known result without eligible cases')
+        return { ...receipt, status: 'incomplete', reason: 'no eligible known cases' }
+      }
+      const recall = recovered / total
+      if (Math.abs(recall - run.json.recall) > 0.0000005 + Number.EPSILON || gate.passed !== (recall >= threshold))
+        throw new Error('known counts disagree with the reported recall or gate')
+    }
+    if (gate.passed !== (run.json.recall >= threshold)) throw new Error('known gate disagrees with recall and threshold')
+  }
+  if (Array.isArray(failed) && failed.length > 0)
+    return { ...receipt, status: 'incomplete', reason: `failed units in ${run.name} result: ${failed.join(', ')}` }
+  return { ...receipt, status: gate.measured_only ? 'measured' : gate.passed ? 'pass' : 'fail' }
+}
+
 /**
- * The verdict of one calibration round (decision 2): it passes only when known and inject give valid JSON and the known
- * recall is the threshold or more. The outputs are those of known and inject together.
+ * With a calibration policy both commands need a verified result and all planned units must complete.
+ * The legacy contract checks command success, output hashes and recall alone.
  */
-export function calibrationVerdict(known: DomainRun, inject: DomainRun, threshold: number): Calibration {
+export function calibrationVerdict(
+  known: DomainRun,
+  inject: DomainRun,
+  threshold: number,
+  evidence?: { gates: GatedCalibration['gates']; incomplete?: string },
+): Calibration {
   const recall = known.json?.recall ?? null
   const outputs: DomainOutputs = { ...known.json?.outputs }
   const conflicts: string[] = []
   for (const [path, hash] of Object.entries(inject.json?.outputs ?? {})) {
-    if (outputs[path] !== undefined && outputs[path] !== hash) conflicts.push(path)
+    if (Object.hasOwn(outputs, path) && outputs[path] !== hash) conflicts.push(path)
     outputs[path] = hash
   }
+  const checked = evidence !== undefined || !!known.json?.gate || !!inject.json?.gate
+  const gates = evidence?.gates ?? {}
+  const error = (reason: string, runs = [known, inject]): Calibration => ({
+    pass: false, recall, threshold, outputs, reason, tail: tails(runs),
+    ...(checked ? { outcome: 'error', gates } : {}),
+  })
   const failed = [known, inject].filter((run) => run.problem !== null)
-  if (failed.length > 0) return { pass: false, recall, threshold, outputs, reason: failed.map((run) => run.problem).join('\n'), tail: tails(failed) }
+  if (failed.length > 0) return error(failed.map((run) => run.problem).join('\n'), failed)
   // With no outputs, the reproduction compares no hash and always passes.
   if (Object.keys(outputs).length === 0)
-    return { pass: false, recall, threshold, outputs, reason: 'known and inject give no outputs, but the reproduction needs at least one path to SHA-256 hex', tail: tails([known, inject]) }
+    return error('known and inject give no outputs, but the reproduction needs at least one path to SHA-256 hex')
   if (conflicts.length > 0)
-    return { pass: false, recall, threshold, outputs, reason: `known and inject give different hashes for ${conflicts.join(', ')}`, tail: tails([known, inject]) }
-  if (recall === null || recall < threshold)
-    return { pass: false, recall, threshold, outputs, reason: `the known recall ${recall} is below the threshold ${threshold}`, tail: tails([known]) }
+    return error(`known and inject give different hashes for ${conflicts.join(', ')}`)
+  if (checked) {
+    if (!gates.known || !gates.inject || !known.json?.gate || !inject.json?.gate || recall === null)
+      return error('calibration needs verified known and inject results')
+    for (const [receipt, gate] of [[gates.known, known.json.gate], [gates.inject, inject.json.gate]] as const) {
+      const expected = gate.measured_only ? 'measured' : gate.passed ? 'pass' : 'fail'
+      if (receipt.result !== gate.result || receipt.sha256 !== outputs[gate.result] ||
+        (receipt.status === 'incomplete' ? !receipt.reason : receipt.status !== expected))
+        return error('calibration receipt disagrees with command or output hash')
+    }
+    const incomplete = [evidence?.incomplete, gates.known.reason, gates.inject.reason].filter(Boolean)
+    if (incomplete.length) return { ...error(incomplete.join('\n')), outcome: 'incomplete' }
+    const reasons = [
+      ...(recall < threshold ? [`the known recall ${recall} is below the threshold ${threshold}`] : []),
+      ...(gates.inject.status === 'fail' ? ['the injection gate failed'] : []),
+    ]
+    if (reasons.length > 0) return {
+      ...error(reasons.join('\n')), outcome: 'negative', ...(recall < threshold ? { recallMiss: true } : {}),
+    }
+    return { pass: true, recall, threshold, outputs, outcome: 'passed', gates }
+  }
+  if (recall === null || recall < threshold) {
+    const reason = `the known recall ${recall} is below the threshold ${threshold}`
+    return { pass: false, recall, threshold, outputs, ...(recall === null ? {} : { recallMiss: true }), reason, tail: tails([known]) }
+  }
   return { pass: true, recall, threshold, outputs }
 }
 

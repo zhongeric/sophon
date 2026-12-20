@@ -7,9 +7,10 @@ import { checkTails, failureText, type CheckResult } from '../../checks.ts'
 import { overlayDiff, overlayFileSystem, unionOverlays, type JobOptions, type Overlay, type OverlayEntry } from '../../overlay.ts'
 import { inScope } from '../../plan.ts'
 import { staticFindings } from '../../profiles.ts'
-import { oracleCommands, type Oracle } from '../../units.ts'
+import { oracleCommands, type Oracle, type OracleBaseline } from '../../units.ts'
 import { readOnly } from '../../workspace.ts'
-import { unitState, type ChildEntry, type Checks, type ProgramRun, type StartTree, type SwarmServices, type SwarmUnitHost } from './types.ts'
+import { treeRevision, verifyUnion } from './evidence.ts'
+import { checkPool, unitState, type ChildEntry, type Checks, type ProgramRun, type StartTree, type SwarmServices, type SwarmUnitHost } from './types.ts'
 
 const written = (overlay: Overlay) => Object.keys(overlay).filter((path) => overlay[path] !== null)
 
@@ -44,29 +45,47 @@ const doneUnion = (children: ChildEntry[]): Overlay =>
   unionOverlays(children.filter((child) => child.state === 'idle' && child.last?.status === 'done').map((child) => child.union ?? {})).overlay
 
 async function runOracle(services: SwarmServices, oracle: Oracle, layers: Overlay[], changed: string[], options?: JobOptions) {
-  const results = await services.deps.jobs.run(layers, oracleCommands(oracle, services.input.config, changed), options)
-  return { passed: results.every((result) => result.status !== 'fail'), results }
+  const commands = oracleCommands(oracle, services.input.config, changed)
+  const results = await services.deps.jobs.run(layers, commands, options)
+  // A failed setup can replace the command rows. A missing or mismatched pass cannot certify any work.
+  if (results.some((row) => row.status === 'fail')) return { passed: false, results }
+  if (results.length !== commands.length || commands.some(({ name, command }, index) => {
+    const row = results[index]
+    return row?.name !== name || row.command !== command || row.status !== 'pass' || row.exit_code !== 0
+  })) throw new Error('missing or invalid oracle results from the job pool')
+  return { passed: true, results }
 }
 
 /**
  * An oracle that passes on its start tree cannot show the work of a unit, and one that fails cannot show that nothing
  * broke.
  */
-async function baseProblems(services: SwarmServices, starts: StartTree[]): Promise<string[]> {
-  const lines = new Map<string, Promise<boolean>>()
-  const passes = async ({ oracle, tree, layers, changed }: StartTree) => {
+async function baselines(services: SwarmServices, starts: StartTree[]): Promise<OracleBaseline[]> {
+  const revisions = new WeakMap<Overlay[], Promise<string>>()
+  const lines = new Map<string, Promise<OracleBaseline>>()
+  return checkPool(services, starts, async ({ name: owner, oracle, layers: start, changed }) => {
+    const layers = typeof start === 'function' ? start() : start
+    let revision = revisions.get(layers)
+    if (!revision) revisions.set(layers, (revision = treeRevision(services.input.base, layers)))
+    const startRevision = await revision
+    let observation: OracleBaseline = { revision: startRevision, outcome: 'no matching files', command: '', exit: null }
     for (const { name, command } of oracleCommands(oracle, services.input.config, changed)) {
-      const key = `${tree}\n${command}`
-      let result = lines.get(key)
-      if (!result) lines.set(key, (result = services.deps.jobs.run(layers, [{ name, command }]).then((results) => results.every((entry) => entry.status !== 'fail'))))
-      if (!(await result)) return false
+      const key = `${startRevision}\n${command}`
+      let job = lines.get(key)
+      if (!job) {
+        job = services.deps.jobs.run(layers, [{ name, command }]).then((rows) => {
+          const [row] = rows
+          if (rows.length !== 1 || !row || row.name !== name || row.command !== command || row.status === 'skipped' || row.exit_code === null || !Number.isInteger(row.exit_code) || row.exit_code < 0 || row.exit_code >= 124 || (row.exit_code === 0) !== (row.status === 'pass'))
+            throw new Error(`${owner}: no baseline result for ${command}`)
+          return { revision: startRevision, outcome: row.status === 'pass' ? 'pass' : 'fail', command, exit: row.exit_code }
+        })
+        lines.set(key, job)
+      }
+      observation = await job
+      if (observation.outcome === 'fail') break
     }
-    return true
-  }
-  const actual = await Promise.all(starts.map(passes))
-  return starts
-    .filter(({ oracle }, index) => (actual[index] ? 'passes' : 'fails') !== oracle.base)
-    .map(({ name, oracle }) => `${name}: the oracle ${oracle.base === 'fails' ? 'passes' : 'fails'} on its start tree, but base says ${oracle.base}`)
+    return observation
+  })
 }
 
 /**
@@ -112,8 +131,11 @@ async function checkDone(host: SwarmUnitHost): Promise<Overlay> {
   const findings = staticFindings(await overlayDiff(layered(services, below), made, services.deps.blobs), written(made), services.profiles)
   if (findings.length > 0)
     throw new Error(['the static rules of the repository refuse these lines:', ...findings.map((finding) => `${finding.location}: ${finding.title}. ${finding.recommendation}. Line: ${finding.evidence}`)].join('\n'))
-  const { passed, results } = await runOracle(services, record.unit.oracle, [...below, union], written(union), { retry: true })
-  if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
+  if (manager) await verifyUnion(host, union)
+  if (record.parent !== null) {
+    const { passed, results } = await runOracle(services, record.unit.oracle, [...below, union], written(union), { retry: true })
+    if (!passed) throw new Error(['the oracle fails. Fix the cause, and report again. When you cannot fix it, report failed or blocked.', failures(results)].join('\n'))
+  }
   if (manager) state.setUnion(union)
   return union
 }
@@ -128,7 +150,7 @@ export const checks: Checks = {
   childLayers,
   doneUnion,
   runOracle,
-  baseProblems,
+  baselines,
   unionFor,
   checkDone,
   runOracleTool: {
