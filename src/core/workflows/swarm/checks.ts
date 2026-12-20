@@ -9,6 +9,7 @@ import { inScope } from '../../plan.ts'
 import { staticFindings } from '../../profiles.ts'
 import { oracleCommands, type Oracle, type OracleBaseline } from '../../units.ts'
 import { readOnly } from '../../workspace.ts'
+import { checkStackSize } from './delivery.ts'
 import { treeRevision, verifyUnion } from './evidence.ts'
 import { checkPool, unitState, type ChildEntry, type Checks, type ProgramRun, type StartTree, type SwarmServices, type SwarmUnitHost } from './types.ts'
 
@@ -125,6 +126,7 @@ async function checkDone(host: SwarmUnitHost): Promise<Overlay> {
   const below = state.layers()
   const own = state.overlay()
   const { union, problems } = manager ? unionFor(host) : { union: own, problems: [] }
+  if (services.input.delivery === 'stacked' && record.depth === 1) checkStackSize(record.unit.id, Object.keys(union).length)
   if (problems.length > 0) throw new Error(['your union is not ready:', ...problems].join('\n'))
   // A program made the passed shards outside its units with its script.
   const made = record.unit.kind === 'program' ? passedOutside(state.programRun(), state.live().flatMap((child) => child.unit.scope)) : own

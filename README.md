@@ -9,8 +9,8 @@ Sophon (Agent Factory) runs [NanoCode](https://github.com/nanocodexyz/nanocode-t
 | --- | --- | --- |
 | Code review loop | Context-free reviewers at the same time, a gate, patch agents, and a second pass on another model family | Built |
 | Development workflow | From an issue to a reviewed PR: intake, plan, builders, then the review loop while CI runs | Built |
-| Research workflow | Hypotheses and tests on public data, with preregistration and blinding | In progress |
-| Swarm workflow | Units at the same time, each checked by an oracle that it cannot change, then one draft PR | In progress, locally |
+| [Research](docs/specs/research-workflow.md) | Preregister, calibrate, sweep, screen and reproduce a candidate or null | Node. Worker through calibration and dossier review |
+| [Swarm](docs/specs/swarm-workflow.md) | Check independent units together and deliver one draft or a stack | Node. [Worker](docs/specs/swarm-worker.md) returns a verified artifact |
 
 ## The review loop
 
@@ -74,7 +74,7 @@ For another stack, or to change a default, add `.agent-factory.json` at the root
 | `answerers` | Who can answer questions. |
 | `questions` | `"recommended"`: the host takes the recommendation for every question, asks nobody, and lists the answers in the report. `--hotfix` does the same for one run. |
 | `merge` | `"squash"`, `"merge"` or `"rebase"`: the host merges a ready development PR with that method. With `research.records`, it also merges the record PR of each research run at once. Without it, the host does not merge. |
-| `research` | The research notebook. Its commands print a JSON last line, and exit 75 when an outside service did not answer: the host waits and runs them again (RD11). A run checks its `setup` on each kind of machine before its first turn, and a failed setup stops the run with the cause, never as a research result (RD12). `research.timeouts` are in ms. `plan`, `fetch`, `unit` and `merge` fan out stage 6 to `--parallel` units (default 32). `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11). `research.placement`, or the `machine` of a plan, puts the units on vast.ai leases of `research.machines` (GPU, or CPU with `gpus: 0`), locally with `VAST_API_KEY` ([machines spec](docs/specs/machines.md)). `research.records` is a directory where each run writes its record at its end, also when it is blocked, for later runs. The host merges the record PR with `merge`, with no review (RD10). |
+| `research` | The research notebook. Its commands print a JSON last line. The host waits and retries public commands on exit 75 (RD11). Private tests stop on any failure. A run checks its `setup` on each kind of machine before its first turn, and a failed setup stops the run with the cause, never as a research result (RD12). `research.timeouts` are in ms. `plan`, `fetch`, `unit` and `merge` fan out stage 6 to `--parallel` units (default 32). `research.sweep` runs stage 7, only locally ([spec, 6.3](docs/specs/research-workflow.md#63-the-domain-in-the-notebook), RG11). `research.placement`, or the `machine` of a plan, puts the units on vast.ai leases of `research.machines` (GPU, or CPU with `gpus: 0`), locally with `VAST_API_KEY` ([machines spec](docs/specs/machines.md)). `research.records` is a directory where each run writes its record at its end, also when it is blocked, for later runs. The host merges the record PR with `merge`, with no review (RD10). |
 
 ## Run locally
 
@@ -88,10 +88,10 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
 ```
 
 - **Questions** go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Use `/answer` with one line per question (`Q1: b` or your own words), or `/answer recommended`.
-- **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
-  fixes stay on `factory/<run>`. The run deletes that branch at its end after `--ship` or a closed PR.
+- **Results** in `runs/<run>/` include the report, gate log, ledger and agent journals. Review fixes stay on `factory/<run>` until the run ends after `--ship` or the PR closes.
 - **Development** asks work best when they name what should change and what should keep working. The planner writes cases automatically. The host checks each baseline before building and requires each case to pass on the final SHA. To bring your own test, add `--acceptance case.json`. [Case format and replay](docs/replays/217/report.md).
-- **Swarm** checks each active unit's promise on the assembled tree before opening the PR. In either workflow, read **Plan evidence** in `report.md` for the owner, baseline, and final result.
+- **Research** can use a [private partition](docs/specs/research-confirmation.md) for one frozen selection. Use a trusted notebook and Docker. Keep the original evidence and preregistration. [Scout and release](docs/specs/research-release.md) preview issues. Publishing requires approval of the exact text.
+- **Swarm** checks each active unit on the assembled tree. Read **Plan evidence** in `report.md` for each owner, baseline and result. Optional controls include [review](docs/specs/swarm-review.md), [offline commands](docs/specs/swarm-workflow.md#83-nanocode-hands), [stacked drafts](docs/specs/swarm-delivery.md) and [provider limits](docs/specs/provider-limits.md).
 - **Flags:** `--models file.json` sets the model of each role. `--run <id>` resumes a stopped run from its ledger.
 - **Budget:** `--budget <usd>` gives a notice at the budget and at each doubling of it (on Cloudflare, in the status
   comment). It stops nothing and counts only the model cost. `MODEL_PRICES` (on Cloudflare, a secret) is JSON with the
@@ -104,7 +104,7 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
 ## Cloudflare
 
 ```bash
-# needs Workers Paid, Containers (for development runs, research runs and review runs with tests), and local Docker
+# needs Workers Paid, Containers and local Docker. For swarms set SWARM_IMAGE and prepare offline setup.
 git switch main && git pull --ff-only && npx wrangler deploy
 for name in GITHUB_TOKEN GITHUB_WEBHOOK_SECRET ANTHROPIC_API_KEY OPENAI_API_KEY ADMIN_TOKEN ALLOWED_USERS; do
   npx wrangler secret put $name

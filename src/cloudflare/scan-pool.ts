@@ -37,8 +37,8 @@ const capacityError = /no container instance that can be provided|maximum number
 /**
  * The scan boxes of a research run on Cloudflare: one ScanBoxes object for each slot name. A start that the container
  * capacity refuses is `full`, so that the fan-out waits. Each other error goes to the fan-out as a lost box.
- * The slots have no egress: the outbound HTTP interception of Cloudflare Containers is not in the installed Worker
- * types, so a slot cannot send its requests to the run egress. Thus a sweep config stops at the start (gap RG11).
+ * A fetch slot needs an authenticated route to its own run's egress (RG11). Until that route checks the holdout,
+ * rates and provenance for each request, keep the network off and refuse sweeps before the first turn.
  */
 export function scanPool<Id>(namespace: ScanNamespace<Id>, pollMs = 5_000): ScanBoxes {
   const slot = (name: string) => namespace.get(namespace.idFromName(name))

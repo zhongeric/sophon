@@ -37,6 +37,23 @@ const minReliability = 0.98
 /** The directory of the jobs on a lease, and the user that runs them (MG4). */
 const leaseRoot = '/work'
 const jobUser = 'job'
+
+/**
+ * On a shared PID namespace a fork per process can exceed the cleanup timeout. Bound the argument list,
+ * ignore entries that disappeared and check ownership again before signalling a matching PID.
+ */
+export const stopLeaseJobs = [
+  'stat -c %u /proc/self >/dev/null || exit 1',
+  'processes=(/proc/[0-9]*)',
+  'for ((i=0; i<${#processes[@]}; i+=512)); do',
+  '  while read -r path owner; do',
+  `    [[ "$owner" == ${jobUser} && "$path" =~ ^/proc/[1-9][0-9]*$ ]] || continue`,
+  `    [[ "$(stat -c %U -- "$path" 2>/dev/null)" == ${jobUser} ]] || continue`,
+  '    kill -KILL "${path#/proc/}" 2>/dev/null || true',
+  '  done < <(stat -c "%n %U" -- "${processes[@]:i:512}" 2>/dev/null)',
+  'done',
+].join('\n')
+
 export const leaseLabelPrefix = 'af-lease'
 const defaultPath = '/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
@@ -294,8 +311,7 @@ function leasePool(name: string, machine: MachineSpec, options: VastLeaseOptions
 
   /** Stops each process of the job user. One lease runs one job, so nothing of an earlier job shares its GPUs (MD6). */
   const stopJobs = async (lease: Lease) => {
-    const script = `for p in /proc/[0-9]*; do [ "$(stat -c %U "$p" 2>/dev/null)" = ${jobUser} ] && kill -KILL "\${p#/proc/}" 2>/dev/null; done; true`
-    const stopped = await lease.box!.exec(['bash', '-c', script], { cwd: '', env: boxEnv, timeoutMs: 60_000 })
+    const stopped = await lease.box!.exec(['bash', '-c', stopLeaseJobs], { cwd: '', env: boxEnv, timeoutMs: 60_000 })
     if (stopped.exit_code !== 0) throw new Error(`the stop of the processes of ${jobUser} failed: ${stopped.output.slice(-300)}`)
   }
 

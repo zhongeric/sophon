@@ -18,13 +18,13 @@ import type { CheckResult, RepoConfig } from '../../checks.ts'
 import type { Ledger } from '../../ledger.ts'
 import type { Envelope, Json } from '../../message-types.ts'
 import type { JobOptions, Overlay, OverlayEntry } from '../../overlay.ts'
-import { pool } from '../../pool.ts'
 import type { Profile } from '../../profiles.ts'
 import type { asker, Question } from '../../questions.ts'
 import { runObject, type UnitFactory, type UnitHost } from '../../unit-host.ts'
 import { objectLedger } from '../../unit-objects.ts'
 import type { Oracle, OracleBaseline, OracleMode, Unit, UnitContext, UnitKind } from '../../units.ts'
 import type { SwarmInput } from '../swarm.ts'
+import { scheduleProgram } from './schedule.ts'
 import type { ServiceDeps } from './services.ts'
 
 export { runObject }
@@ -70,7 +70,7 @@ export type SwarmUnitHost = UnitHost<SwarmServices>
 
 /** Limit the work that one manager queues, even for a program of 100,000 shards. The job pool controls actual slots. */
 export function checkPool<T, R>(services: SwarmServices, items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
-  return pool(items, services.checkWindow ?? 8, run)
+  return scheduleProgram(items, services.checkWindow ?? 8, run)
 }
 
 // The records in the ledger of a unit object

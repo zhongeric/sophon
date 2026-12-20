@@ -33,6 +33,10 @@ export abstract class SwarmObject extends UnitLogicObject<SwarmServices, SwarmOb
   /** What the services get from the platform for the run `run`, for example from the env of the Worker. */
   protected abstract platform(run: string): ServiceDeps | Promise<ServiceDeps>
 
+  protected origin(): Origin | undefined {
+    return this.ledger.get<Origin>(originKey)
+  }
+
   protected services(): SwarmServices {
     if (!this.built) throw new Error('this object has no services: it got no run')
     return this.built
@@ -87,8 +91,7 @@ export abstract class SwarmObject extends UnitLogicObject<SwarmServices, SwarmOb
     try {
       if (!(await this.prepare())) return
     } catch (error) {
-      console.error('the build of the services failed', error)
-      await this.ctx.storage.setAlarm(Date.now() + this.retryMs)
+      if (await this.retryWake(error)) await this.ctx.storage.setAlarm(Date.now() + this.retryMs)
       return
     }
     await super.alarm()

@@ -3,8 +3,10 @@
  * A manager changes its children only by messages, and decides only from the table in its own ledger.
  */
 import type { Overlay } from '../../overlay.ts'
+import { checkStackSize } from './delivery.ts'
 import { agentUsage, costOf, priceOf } from '../../usage.ts'
 import { checkUnits, oracleProblems, unitLimits, type Oracle, type Unit } from '../../units.ts'
+import { reviewAction, reviewKey, type ReviewLog } from './review.ts'
 import {
   checkPool,
   endTurn,
@@ -91,7 +93,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     unitState(host.ledger).putChild(unit.id, newEntry(unit, depth, siblings))
   }
 
-  async function start(host: SwarmUnitHost, record: UnitRecord, args: { units?: unknown; frozen?: unknown; oracle?: unknown }) {
+  async function start(host: SwarmUnitHost, record: UnitRecord, args: { units?: unknown; frozen?: unknown; oracle?: unknown; resolutions?: unknown }) {
     const { services } = host
     const state = unitState(host.ledger)
     const { unit } = record
@@ -118,6 +120,10 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     let units: Unit[] = []
     try {
       units = checkUnits({ id: unit.id, scope: unit.scope, depth: record.depth, frozen, siblings: live.map((child) => child.unit.scope), count: state.children().length }, args.units, services.rails)
+      if (services.input.delivery === 'stacked' && record.parent === null) {
+        checkStackSize(unit.id, frozen.length)
+        for (const child of units) checkStackSize(child.id, child.scope.length)
+      }
     } catch (error) {
       problems.push(...(error as Error).message.split('\n'))
     }
@@ -135,9 +141,12 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const layersOf = (child: Unit) => unit.kind === 'program' ? [...below, checks.passedOutside(run, child.scope), siblings] : planLayers
     const initial = units.map((child) => unit.kind === 'program' ? checks.outputIn(run, child.scope) : {})
     const tree = checks.layered(services, below)
-    for (const file of new Set([...(rootOracle?.files ?? []), ...units.flatMap((child) => child.oracle.files)]))
+    const oracleFiles = [...new Set([...(rootOracle?.files ?? []), ...units.flatMap((child) => child.oracle.files)])]
+    for (const file of oracleFiles)
       if (!(await tree.stat(`/${file}`))) problems.push(`the oracle file ${file} is not in the base tree or in the frozen files`)
     if (problems.length > 0) throw new Error(problems.join('\n'))
+    if (services.input.review)
+      await reviewAction(host, checks, 'start', first ? state.layers() : below, first ? overlay : {}, oracleFiles, { frozen, oracle: rootOracle, units }, args.resolutions)
     const starts: StartTree[] = [
       ...(rootOracle ? [{ name: 'the root oracle', oracle: rootOracle, layers: below, changed: [] }] : []),
       ...units.map((child, index) => {
@@ -152,6 +161,7 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
       return actual === oracle.base ? [] : [`${name}: the oracle ${actual} on its start tree, but base says ${oracle.base}`]
     })
     if (wrong.length > 0) throw new Error(wrong.join('\n'))
+    if (first && services.input.review && JSON.stringify(overlay) !== JSON.stringify(state.overlay())) throw new Error('the frozen files changed during review. Retry start')
     for (const [index, child] of units.entries()) child.baseline = observations[index + (rootOracle ? 1 : 0)]
     // The first start of a plan freezes its files as version 1.
     const current = state.update((each) => ({
@@ -210,14 +220,15 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
    * Makes the draft of a plan the next version of its frozen files (section 4.6). Each child that reported done runs its
    * oracle again on the new version, as at its done report. A failure comes back as a failed report of the child.
    */
-  async function interfaces(host: SwarmUnitHost, record: UnitRecord, args: { reason?: unknown }) {
+  async function interfaces(host: SwarmUnitHost, record: UnitRecord, args: { reason?: unknown; resolutions?: unknown }) {
     const { services } = host
     const state = unitState(host.ledger)
     const { unit, frozen } = record
     if (frozen === null) throw new Error('call start first. interfaces gives a new version of the files that you froze at your first start')
     if (typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('reason is empty')
     const current = state.overlay()
-    const changes = Object.entries(state.draft()).filter(([path, entry]) => !checks.sameEntry(current[path], entry))
+    const draft = state.draft()
+    const changes = Object.entries(draft).filter(([path, entry]) => !checks.sameEntry(current[path], entry))
     if (changes.length === 0) throw new Error(`your draft changes none of the files that you froze: ${frozen.join(', ') || 'none'}. Write their new content in /repo first`)
     // A removed file that only the plan wrote leaves the overlay.
     const layers = state.layers()
@@ -229,12 +240,14 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const version = (record.version ?? 1) + 1
     const files = changes.map(([path]) => path).sort()
     const reason = args.reason.trim().split('\n')[0]
+    if (services.input.review) await reviewAction(host, checks, 'interfaces', [...layers, current], Object.fromEntries(changes), [], { reason, files, version }, args.resolutions)
     const done = state.live().filter((child) => child.state === 'idle' && child.last?.status === 'done')
     const runs = await checkPool(services, done, async (child) => {
       const changed = child.union ?? {}
       return { child, ...(await checks.runOracle(services, child.unit.oracle, [...layers, next, child.siblings, changed], checks.written(changed), { retry: true })) }
     })
     // When a pool call throws, keep the previous version and the draft so the manager can retry.
+    if (services.input.review && JSON.stringify(draft) !== JSON.stringify(state.draft())) throw new Error('the draft changed during review. Retry interfaces')
     state.setOverlay(next)
     state.setDraft({})
     state.update((each) => ({ ...each, version }))
@@ -331,6 +344,14 @@ export function managerPart({ checks }: { checks: Checks }): Manager {
     const price = row && priceOf(host.services.deps.prices ?? {}, row.model)
     let missingUsage = Number(!row && record.turns.length > 0)
     let usd = row && price ? costOf(row.tokens, price) : !row && !missingUsage ? 0 : undefined
+    if (host.services.input.review) {
+      for (const pass of host.ledger.get<ReviewLog>(reviewKey)?.passes ?? []) for (const id of pass.sessions) {
+        const usage = agentUsage(host.services.host.ledger, id)
+        const rate = usage && priceOf(host.services.deps.prices ?? {}, usage.model)
+        if (!usage) missingUsage++
+        usd = usd === undefined || !usage || !rate ? undefined : usd + costOf(usage.tokens, rate)
+      }
+    }
     let units = 1
     let questions = record.asked.length
     for (const id of state.children()) {

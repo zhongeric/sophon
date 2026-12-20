@@ -19,6 +19,8 @@ const help = `Sophon   Research and engineering with NanoCode
   ./sophon forks init <record.md> <dir>  Start five lines of inquiry
   ./sophon investigate <dir>             Preview or propose independent follow-ups
   ./sophon trials --help                 Compare assigned calibration retries
+  ./sophon scout --repo <path>          Preview a weekly research digest
+  ./sophon release --help               Check a dossier before submission
   ./sophon research --program-file <md>  Run research with preregistration
 
   ./sophon swarm --ask "..."             Split a change into checked units
@@ -29,11 +31,13 @@ const help = `Sophon   Research and engineering with NanoCode
   ./sophon metrics                       Inspect run metrics
 
 Use --help after a command for its options. See docs/specs/sophon.md.
-Review, develop, swarm and research can use provider credits and write to GitHub.`
+Review, develop, swarm and research can use provider credits and write to GitHub.
+Scout and release require explicit approval to open an issue.`
 
 const commands = {
   trials: 'trials', exchange: 'exchange', optimize: 'optimize', forks: 'forks', investigate: 'investigate', benchmark: '../../scripts/relay-benchmark',
   swarm: 'swarm', 'swarm-watch': 'swarm-watch', watch: 'swarm-watch', research: 'research',
+  scout: 'scout', release: 'release',
   remote: 'remote', metrics: 'metrics', review: 'cli', develop: 'develop',
 }
 

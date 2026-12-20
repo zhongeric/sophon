@@ -21,7 +21,7 @@ import { githubSigning } from './signing.ts'
 import { settleSetup } from './checker.ts'
 import { baseConfig } from './config.ts'
 import { reviewPass } from './review.ts'
-import { answerersOf, credentialsFor, defaultCiTimeoutMinutes, Runs, setupTimeoutMs, type Call } from './runs.ts'
+import { answerersOf, modelAccess, defaultCiTimeoutMinutes, Runs, setupTimeoutMs, type Call } from './runs.ts'
 import { sqlFiles, sqlLedger } from './storage.ts'
 import { encodePath } from './trees.ts'
 
@@ -82,7 +82,7 @@ export class DevelopmentRuns extends Runs<DevelopRequest> {
       },
       ci: { pollMs: 0, startMs: Number(this.env.CI_TIMEOUT_MINUTES ?? defaultCiTimeoutMinutes) * 60_000, waitMs: 0 },
       clock,
-      credentials: credentialsFor(this.env, developProviders(input.models)),
+      ...modelAccess(this.env, developProviders(input.models)),
       files: sqlFiles(this.ctx.storage.sql, run),
       guides: await bundledGuides(),
       ledger,

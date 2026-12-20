@@ -5,8 +5,8 @@ import type { FailedFinalCheck, MergeMethod, RepoConfig } from '../checks.ts'
 import { systemClock, type Clock } from '../clock.ts'
 import { build, intake, plan, writeSpec, type BuildLog, type DevelopContext } from '../develop-steps.ts'
 import { step, type Ledger } from '../ledger.ts'
-import { alarmLines, keepFailure } from '../planned-stop.ts'
-import { frozenAsk, inScope, overlap, renderPlan, route, routeQuestions, type Intake, type Plan, type PlanTask, type Route } from '../plan.ts'
+import { alarmLines } from '../planned-stop.ts'
+import { frozenAsk, inScope, renderPlan, route, routeQuestions, type Intake, type Plan, type PlanTask, type Route } from '../plan.ts'
 import type { AgentStore, Branch, Branches, Checker, Files, Guides, MergeRefusal, PullRequests, RerunStart, Signing } from '../platform.ts'
 import { forbiddenPaths, presentProfiles, profilesById } from '../profiles.ts'
 import { branchesSection, pruneBranches, reasonOf, type BranchFacts, type BranchRun, type PruneResult } from '../prune.ts'
@@ -17,6 +17,7 @@ import { signingLine, type SigningRecord } from '../signing.ts'
 import { StopError } from '../stop.ts'
 import { budgetGate, checkPriced, resolveBudget, usageOf, usageSection, zeroTokens, type Prices, type RunUsage, type UsageRow } from '../usage.ts'
 import { checkAllowedModels, checkFamilySwap, decisionSections, defaultAllowedModels, loopModelIds, providersOf, type Criterion, type LoopModels, type LoopResult } from './code-review-loop.ts'
+import { schedulePlan } from './swarm/schedule.ts'
 
 /** The models of the development roles. The planner model runs both turns of the planner session, the intake and the plan (D19). */
 export type DevelopModels = Record<'spec' | 'planner' | 'builder', ModelChoice>
@@ -372,45 +373,21 @@ export async function develop(input: DevelopInput, deps: DevelopDeps): Promise<D
         label: `agent-factory: ${task.id}`,
       })
     })
-  // A task starts when its dependencies are merged, a builder is free, and no running task shares its files. The host
-  // merges each task when it ends, so that a long task does not hold back the tasks that wait for a builder (P3).
-  type Ended = { task: PlanTask; log: BuildLog } | { task: PlanTask; error: unknown }
-  const running: { task: PlanTask; ended: Promise<Ended> }[] = []
-  const waiting = [...planned.tasks]
-  const blocked: { task: PlanTask; log: BuildLog }[] = []
-  let failure: { error: unknown } | undefined
-  for (;;) {
-    // After an error or a blocked task, no task starts, and all running tasks end before finish checks or deletes their branches.
-    for (const task of failure || blocked.length > 0 ? [] : [...waiting]) {
-      if (running.length >= limit) break
-      if (!task.depends_on.every((id) => mergedTasks.has(id)) || running.some((other) => overlap(other.task.files, task.files))) continue
-      waiting.splice(waiting.indexOf(task), 1)
-      const from = await step(ledger, `from.${task.id}`, () => dev.head())
-      running.push({ task, ended: buildTask(task, from).then((log): Ended => ({ task, log }), (error: unknown): Ended => ({ task, error })) })
-    }
-    if (running.length === 0) break
-    const ended = await Promise.race(running.map((entry) => entry.ended))
-    running.splice(running.findIndex((entry) => entry.task === ended.task), 1)
-    if ('error' in ended) {
-      failure = keepFailure(failure, ended.error)
-      continue
-    }
-    state.built.push(ended)
-    if (ended.log.blocked.trim()) blocked.push(ended)
-    if (failure || blocked.length > 0) continue
-    const { task } = ended
-    await step(ledger, `merge.${task.id}`, async () => {
-      await dev.merge(taskBranch(task), `agent-factory: merge task ${task.id} (${input.runId})`)
-      return dev.head()
-    })
-    mergedTasks.add(task.id)
-    // A delete is safe to repeat on a resume. When it fails, the prune at the end tries again and reports it.
-    await branches.deleteLocal(taskBranch(task)).catch((error: unknown) => deps.log(`task branch ${taskBranch(task)} not deleted: ${reasonOf(error)}`))
-  }
-  if (failure) throw failure.error
-  state.built.sort((a, b) => planned.tasks.indexOf(a.task) - planned.tasks.indexOf(b.task))
+  const blocked = await schedulePlan(planned.tasks, limit, {
+    merged: mergedTasks,
+    built: state.built,
+    prepare: task => step(ledger, `from.${task.id}`, () => dev.head()),
+    build: buildTask,
+    async merge(task) {
+      await step(ledger, `merge.${task.id}`, async () => {
+        await dev.merge(taskBranch(task), `agent-factory: merge task ${task.id} (${input.runId})`)
+        return dev.head()
+      })
+      // A delete is safe to repeat on a resume. When it fails, the prune at the end tries again and reports it.
+      await branches.deleteLocal(taskBranch(task)).catch((error: unknown) => deps.log(`task branch ${taskBranch(task)} not deleted: ${reasonOf(error)}`))
+    },
+  })
   if (blocked.length > 0) return finish('blocked', [], blocked.map((entry) => `Task ${entry.task.id} is blocked: ${entry.log.blocked}`).join('\n'))
-  if (waiting.length > 0) throw new Error(`tasks that never became ready: ${waiting.map((task) => task.id).join(', ')}`)
 
   // Draft PR and CI. CI and the review loop see the pushed commit.
   // `point` names the push in the run. A resume gets the head of each push from the ledger, not the local head, which a

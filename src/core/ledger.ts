@@ -48,6 +48,8 @@ const stageOf = (key: string) => key.slice('step:'.length).split(/[.:]/)[0] ?? '
  */
 export function stageLedger(ledger: Ledger, onStage: (stage: string) => void): Ledger {
   return {
+    ...(ledger.safePoint ? { safePoint: ledger.safePoint.bind(ledger) } : {}),
+    ...(ledger.timeLeft ? { timeLeft: ledger.timeLeft.bind(ledger) } : {}),
     ...(ledger.keys ? { keys: ledger.keys.bind(ledger) } : {}),
     get: <T>(key: string) => ledger.get<T>(key),
     put(key, value) {

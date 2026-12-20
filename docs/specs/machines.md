@@ -176,3 +176,17 @@ start.
   local machine. Open: one sweep of the droplet example on one RTX 4090 lease, after the user approves its cost.
 - **M3**: campaign tier jobs on the pools, with C2.2 of the campaign spec.
 - **M4**: an agent on the lease for Cloudflare hosts (MG1).
+
+## Swarm and private research jobs
+
+A Node [manager hand](swarm-workflow.md#83-nanocode-hands) gets an ephemeral offline snapshot. Its edits
+never enter an oracle checkout. [Worker swarms](swarm-worker.md) use a separate pool with offline setup.
+[Private evaluation](research-confirmation.md) uses a trusted checkout on Node, independent of the public
+scan jobs. Keep private data out of machine images, leases, setup commands and run stores.
+
+### Cleanup on a busy lease
+
+One lease runs one job at a time (MD6). When a job ends, the host reads process owners in batches of
+up to 512 entries. It rechecks each matching owner before it stops a remaining job process. A process
+that disappeared or changed owners is left alone. This bounds the number of directory arguments and
+avoids a new shell command for every unrelated process.

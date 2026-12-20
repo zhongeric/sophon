@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +21,7 @@ import { hostTerminal, type HostTerminal } from './host-terminal.ts'
 import { swarmLedger } from './ledger.ts'
 import { cliImageMachine } from './machine.ts'
 import { loadRepoConfig, nodeSwarm } from './platform.ts'
+import { ghStackPulls } from './swarm-delivery.ts'
 import { resumeOptions, titleOf } from './terminal.ts'
 
 const pausedExitCode = 3
@@ -44,8 +46,13 @@ Options:
   --claude-plan          Sign Claude requests with the nc Claude login instead of ANTHROPIC_API_KEY
   --codex-plan           Sign Codex requests with the ChatGPT plan of the Codex CLI login instead of OPENAI_API_KEY
   --budget <usd>         Cost budget in USD, a guideline: a notice at the budget and at each doubling of it.
+  --review               Check strict units and a sample of other work with fresh reviewers
+  --delivery <mode>      Open one draft (single, default) or checked draft PRs in order (stacked)
+  --hands                Give plan and program agents a disposable offline Docker shell for one turn
   --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
 
+Choose review, hands and delivery when starting a run. A resume keeps these settings.
+Hands require Docker and cannot run with --host-machine.
 The units can use each allowed model of a provider that has a credential.
 
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
@@ -60,8 +67,11 @@ async function main(shown: HostTerminal): Promise<number> {
       budget: { type: 'string' },
       'claude-plan': { type: 'boolean' },
       'codex-plan': { type: 'boolean' },
+      hands: { type: 'boolean' },
       help: { short: 'h', type: 'boolean' },
       'host-machine': { type: 'boolean' },
+      delivery: { type: 'string' },
+      review: { type: 'boolean' },
       models: { type: 'string' },
       parallel: { type: 'string' },
       repo: { type: 'string' },
@@ -74,14 +84,25 @@ async function main(shown: HostTerminal): Promise<number> {
     console.log(usage)
     return 0
   }
+  if (values.ask !== undefined && values['ask-file'] !== undefined)
+    throw new StopError('choose --ask or --ask-file')
+  if (values.run && [values.ask, values['ask-file'], values.base, values.repo, values.models, values.parallel].some(v => v !== undefined))
+    throw new StopError('the ask, base, repo, models and parallel limit come from the saved run')
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
+  if (values.delivery !== undefined && values.delivery !== 'single' && values.delivery !== 'stacked')
+    throw new StopError('--delivery must be single or stacked')
   const started = values.run ? resumeInput(runsDir, values.run) : await newInput(values)
   const { repo } = started
+  if (started.input.hands && values['host-machine']) throw new StopError('--hands requires Docker')
+  if (values.run && values.hands && !started.input.hands) throw new StopError('cannot add hands on resume')
+  if (values.run && values.review && !started.input.review) throw new StopError('cannot add review on resume')
+  if (values.run && values.delivery && values.delivery !== (started.input.delivery ?? 'single'))
+    throw new StopError('cannot change delivery on resume')
   const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'slots', 'claude-plan', 'codex-plan', 'host-machine'])
   shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   const credentials: Credentials = {}
-  for (const provider of ['claude', 'codex'] as Provider[])
+  for (const provider of ['claude', 'codex', 'antigravity'] as Provider[])
     try {
       credentials[provider] = credential(provider, { claudePlan: values['claude-plan'], codexPlan: values['codex-plan'] })
     } catch (error) {
@@ -101,11 +122,14 @@ async function main(shown: HostTerminal): Promise<number> {
     module: await WebAssembly.compile(readFileSync(fileURLToPath(import.meta.resolve('nanocode-ts/nanocode_wasm.wasm')))),
     prices: parsePrices(process.env.MODEL_PRICES),
     pulls: ghPullRequests(repo, input.baseRef),
+    stackPulls: (base) => ghStackPulls(repo, base),
     repo,
     runsDir,
     slots,
   })
-  deps.ledger.put('repo', repo)
+  const savedRepo = deps.ledger.get<string>('repo')
+  if (savedRepo && savedRepo !== repo) throw new StopError('cannot change repository on resume')
+  if (!savedRepo) deps.ledger.put('repo', repo)
   try {
     const result = await swarm(input, { ...deps, status: shown.status, checkWindow: Math.max(8, slots) })
     await deps.release()
@@ -150,11 +174,14 @@ async function newInput(values: Record<string, string | boolean | undefined>): P
   const input: SwarmInput = {
     allowedModels: allowedModelsFrom(process.env.ALLOWED_MODELS),
     ask,
+    ...(values.review ? { review: true } : {}),
+    ...(values.delivery === 'stacked' ? { delivery: 'stacked' } : {}),
+    ...(values.hands ? { hands: true } : {}),
     base,
     baseRef,
     config,
     models: { ...defaultSwarmModels, ...overrides },
-    runId: `swarm-${stamp}`,
+    runId: `swarm-${stamp}-${randomUUID().slice(0, 8)}`,
     source: `${repo} on ${baseRef}`,
     ...(values.parallel !== undefined ? { parallel: parseParallel(String(values.parallel)) } : {}),
   }

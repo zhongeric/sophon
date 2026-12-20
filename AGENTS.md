@@ -57,7 +57,7 @@ own PRs, and its rules reviewer reads this file first.
   example to a paragraph.
 - Docs, comments and agent guidelines use Simplified Technical English for their words and grammar
   (`agents/shared/ste.md`, dictionary: `agents/guides/ste/README.md`). An STE fix never makes text longer.
-- README.md tells a user how to install, configure and run agent-factory. `test/docs.test.ts` keeps it to 200 lines.
+- README.md tells a user how to install, configure and run agent-factory. `test/docs.test.ts` keeps it to 140 lines.
   Design, rationale and internals go to `docs/specs/` or to a code comment. Change the README only when a command, a
   setting or a behavior that users rely on changes, and replace text instead of appending it.
 - Issues: the problem, the change and the done checks, in about 15 lines. Link the spec instead of copying it.
