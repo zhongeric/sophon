@@ -77,6 +77,7 @@ import {
 } from '../research-steps.ts'
 import { researchPools, type LeaseProviders, type ResearchPools } from '../machines.ts'
 import { runSweep, type SweepResult } from '../research-sweep.ts'
+import { checkHoldout, confirm as confirmSelection, verifyConfirmation, type Confirmation, type HoldoutHost } from '../research-confirmation.ts'
 import { assignTrial, endTrial, openTrial, trialReproduction } from '../research-trial.ts'
 import { fansOut, type ResearchDomain } from '../research.ts'
 import type { ModelChoice } from '../roles.ts'
@@ -193,6 +194,8 @@ export type ResearchDeps = {
   /** Runs the code review loop on a commit of the run branch. */
   review(request: ReviewRequest): Promise<LoopResult>
   domain: ResearchDomain
+  /** Private confirmation commands are available only on hosts with a persistent one-shot registry. */
+  holdoutHost?: HoldoutHost
   egress: EgressHost
   /**
    * The platform pool: the units of a fan-out config and of the sweep, and the sweep fetches. A fan-out config or a sweep
@@ -229,7 +232,12 @@ const noCap = 'No cap'
 const noneOption = 'None'
 const approveOptions = ['Approve and freeze', 'Reject (write the reason)', 'Drop the hypothesis']
 const heldOptions = ['Accept and continue', 'Stop the run']
-const lockLines = ['- The lock binds the agents only, not the commands of a box (RG1).', '- The lock does not bind web search, because web search runs at the provider (RG10).']
+const lockLines = (confirmation: boolean) => [
+  '- The lock binds the agents only, not the commands of a box (RG1).',
+  confirmation
+    ? '- Provider web search is disabled for private confirmation. Only trusted host commands receive the external holdout.'
+    : '- The lock does not bind web search, because web search runs at the provider (RG10).',
+]
 const frozenKey = 'frozen'
 /** The cap of the intake answer, after the host applied it. Null is no cap. */
 const capKey = 'cap'
@@ -271,6 +279,7 @@ type Finish = (status: ResearchStatus, note: string) => Promise<ResearchResult>
 
 type ReportState = {
   input: ResearchInput
+  confirmation: boolean
   parent?: string
   intake: ResearchIntake | null
   surveys: LensSurvey[]
@@ -336,6 +345,7 @@ type Analysis = {
   runs: AnalysisRun[]
   /** Stage 7, only for a sweep config. */
   sweep?: SweepResult & { head: string }
+  confirmation?: Confirmation
   rounds: VetRound[]
   answers: HeldAnswer[]
   dossier: Dossier | null
@@ -371,6 +381,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     throw new StopError(errorMessage(error))
   }
   const sweeps = domain.config.sweep !== undefined
+  await checkHoldout(deps)
   const pools = researchPools(domain.config, deps.scanBoxes, deps.leases ?? {})
   // Any plan can name a machine of the config (MD11), so each one needs a provider of this platform from the start.
   for (const [name, machine] of Object.entries(domain.config.machines ?? {}))
@@ -389,6 +400,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   if (resolveBudget(ledger, recordedBudget, input.budgetOverride) !== undefined) checkPrices()
   const state: ReportState = {
     input,
+    confirmation: !!domain.config.confirmation,
     parent: parents[0],
     intake: null,
     surveys: [],
@@ -675,13 +687,26 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     }
     const changed = await branch.touchedFiles(revision, await branch.head())
     if (changed.some(path => path.startsWith('analysis/'))) return finish('blocked', 'The analysis changed after the sweep. Start a new run.')
+    if (domain.config.confirmation) {
+      const dossiers = new Set(state.analyses.map(analysis => `dossier/${analysis.freeze.hypothesis}.md`))
+      if (changed.some(path => !dossiers.has(path))) return finish('blocked', 'The notebook changed after the sweep. Start a new run.')
+      try {
+        const receipts = await confirmSelection(deps, input, context, parallel, state.analyses, revision)
+        for (const [i, receipt] of receipts.entries()) state.analyses[i]!.confirmation = receipt
+        const unresolved = receipts.find(item => item.outcome === 'inconsistent' || item.outcome === 'insufficient')
+        if (unresolved) return finish('blocked', `Holdout of ${unresolved.hypothesis} was ${unresolved.outcome}. Preserve the result and register a new test separately.`)
+      } catch (error) {
+        if (error instanceof StopError) return finish('blocked', `Confirmation stopped. ${error.message}`)
+        throw error
+      }
+    }
   }
 
   // 11. The dossiers. The frozen preregs must not change before a dossier cites them.
   await checkFrozen(branch, state.frozen)
   for (const analysis of state.analyses) {
     const { hypothesis } = analysis.freeze
-    const task = { ...vetTask(branch, analysis), rounds: analysis.rounds, answers: analysis.answers }
+    const task = { ...vetTask(branch, analysis), rounds: analysis.rounds, answers: analysis.answers, confirmation: analysis.confirmation }
     const dossier = await step(ledger, `writer.${hypothesis}`, () => writeDossier(context, models.writer, task))
     analysis.dossier = dossier
     try {
@@ -689,9 +714,7 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
         const outside = await outsidePaths(branch, (path) => path === `dossier/${hypothesis}.md`)
         if (outside.length > 0) throw new AnalysisScopeError(`Before the dossier of ${hypothesis}, the run branch has uncommitted changes: ${outside.join(', ')}. ${notPushed}`)
         await branch.tree.mkdir('/dossier')
-        // After a sweep, the host trial count replaces the trials of the writer (RG5).
-        const written = analysis.sweep ? { ...dossier, trials: analysis.sweep.trials } : dossier
-        await branch.tree.write(`/dossier/${hypothesis}.md`, new TextEncoder().encode(renderDossier(hypothesis, written, analysis.rounds, analysis.answers, finalAnalysis(analysis).outputs)))
+        await branch.tree.write(`/dossier/${hypothesis}.md`, dossierBytes(analysis))
         await branch.commit(`agent-factory: dossier ${hypothesis} (${input.runId})`)
         return branch.head()
       })
@@ -701,6 +724,15 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     }
   }
   const head = await branch.head()
+  if (domain.config.confirmation) {
+    // A resumed write step may have finished on a different checkout. Bind the review to the exact host-rendered bytes.
+    const tree = await deps.branches.view(head)
+    for (const analysis of state.analyses) {
+      const bytes = await tree.read(`/dossier/${analysis.freeze.hypothesis}.md`).catch(() => null)
+      if (!bytes || await artifactId(bytes) !== await artifactId(dossierBytes(analysis)))
+        return finish('blocked', 'A confirmed dossier changed after the host wrote it. Preserve the frozen evidence.')
+    }
+  }
   if (!(await reproduce(stages, state.analyses, head))) return finish('blocked', `The reproduction on a clean checkout of ${head.slice(0, 12)} failed, so the PR stays draft. ${notPushed}`)
 
   // The push, the draft PR and one review loop pass on the analysis code.
@@ -755,6 +787,17 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
     if (!(await reproduce(stages, state.analyses, final))) return finish('failed', `The reproduction on a clean checkout of ${final.slice(0, 12)} failed after the review fixes. The PR stays draft.`)
   }
   if (!review.pass) return finish('failed', 'The review loop did not pass. The PR stays draft.')
+  if (domain.config.confirmation) {
+    const final = await branch.head()
+    if (final !== state.pushed || review.head !== at || at !== head || (await branch.touchedFiles(review.head, final)).length)
+      return finish('failed', 'The reviewed dossier changed before confirmation. The PR stays draft.')
+    try {
+      await verifyConfirmation(deps, state.analyses.map(item => item.confirmation!), final)
+    } catch (error) {
+      if (error instanceof StopError) return finish('failed', `Confirmation failed after review. ${error.message} The PR stays draft.`)
+      throw error
+    }
+  }
   await step(ledger, 'ready', async () => (await deps.pulls.ready(pr), true))
   return finish('ready', 'The dossiers are ready for your review. You merge.')
 }
@@ -1643,7 +1686,7 @@ function prBody(input: ResearchInput, analyses: Analysis[], answers: Answer[]): 
     ...decisionLists(answers, { user: '# Decisions of the user', run: '# Decisions the run made' }),
     '# Holdout lock',
     '',
-    ...lockLines,
+    ...lockLines(analyses.some(analysis => !!analysis.confirmation)),
     '',
     '</details>',
   ].join('\n')
@@ -1702,6 +1745,14 @@ function gateLines(calibration: CalibrationRound): string[] {
   ]
 }
 
+/** Host counts supersede writer estimates, across the entire program for a joint holdout. */
+function dossierBytes(analysis: Analysis): Uint8Array {
+  const { freeze, sweep, confirmation, rounds, answers } = analysis
+  const dossier = analysis.dossier!
+  const written = sweep ? { ...dossier, trials: confirmation?.trials ?? sweep.trials } : dossier
+  return new TextEncoder().encode(renderDossier(freeze.hypothesis, written, rounds, answers, finalAnalysis(analysis).outputs, confirmation))
+}
+
 function analysisLines(analysis: Analysis): string[] {
   const { hypothesis } = analysis.freeze
   const handoff = analysis.handoff?.calibration
@@ -1725,6 +1776,12 @@ function analysisLines(analysis: Analysis): string[] {
         `- Analysis round ${run.round} at ${run.head.slice(0, 12)}: ${run.pass ? 'PASS' : 'FAIL'}, analyze output ${run.command}, output files ${run.files.join(', ') || 'none'}${run.pass ? '' : `. ${oneLine(run.reason)}`}`,
     ),
     ...(analysis.sweep ? [`- Sweep input commit: ${analysis.sweep.head}`, ...sweepLines(analysis.sweep)] : []),
+    ...(analysis.confirmation ? [
+      `- Holdout test ${analysis.confirmation.attempt} over ${analysis.confirmation.trials} program trials: ${analysis.confirmation.outcome}, artifact ${analysis.confirmation.artifact}`,
+      `  - Screening and frozen selection: ${analysis.confirmation.selection}`,
+      `  - Private partition SHA-256: ${analysis.confirmation.holdout}`,
+      `  - Post-review reproduction: ${analysis.confirmation.verified ?? 'unverified'}`,
+    ] : []),
     ...objectionLines(analysis.rounds, analysis.answers),
     ...(analysis.dossier ? [`- Dossier: dossier/${hypothesis}.md, outcome ${analysis.dossier.outcome}`] : []),
     ...analysis.reproductions.flatMap(reproductionLines),
@@ -1773,7 +1830,7 @@ function renderReport(state: ReportState, status: ResearchStatus, note: string, 
           '',
         ]
       : []),
-    ...(lock ? ['## Holdout lock', '', ...lockLines, ''] : []),
+    ...(lock ? ['## Holdout lock', '', ...lockLines(state.confirmation), ''] : []),
     ...usage,
     '',
     ...decisionSections(answers),

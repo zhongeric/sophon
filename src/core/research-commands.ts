@@ -1,3 +1,4 @@
+import { artifactId } from './artifacts.ts'
 import { commandOptions, quote, setupOnce, type Machine, type RepoConfig } from './checks.ts'
 import { fillCommand, type ResearchConfig } from './research.ts'
 import { SetupFailed, setupEnd, setupText } from './setup-check.ts'
@@ -352,10 +353,41 @@ export async function runFetch(config: RepoConfig, machine: Machine, preregPath:
   return lastLineRun('fetch', command, await runOnMachine(config, machine, 'fetch', command), fileOutputs)
 }
 
+type SweepMachine = Machine & { read?(path: string): Promise<Uint8Array> }
+
+/** A large sweep may print only a digest. Read a fixed checkout-relative file and check its bytes before parsing. */
+async function sweepOutput(config: RepoConfig, machine: SweepMachine, name: 'plan' | 'merge', command: string) {
+  const ran = await runOnMachine(config, machine, name, command)
+  if (ran.problem !== null || !config.research?.confirmation) return ran
+  const line = parseLastLine(name, ran.output, value => value)
+  if (!line.json || !Object.hasOwn(line.json, 'sweep_sha256')) return ran
+  const path = `.sophon-sweep-${name}.json`
+  const digest = line.json.sweep_sha256
+  if (Object.keys(line.json).length !== 1 || typeof digest !== 'string' || !sha256Hex.test(digest) || !machine.read)
+    return { ...ran, problem: `invalid or unsupported sweep_sha256 for ${path}` }
+  try {
+    const bytes = await machine.read(path)
+    if (await artifactId(bytes) !== digest) return { ...ran, problem: `hash mismatch for ${path}` }
+    const json: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes))
+    if (isObject(json)) return { ...ran, output: ran.output.trimEnd() + '\n' + JSON.stringify(json) }
+  } catch {
+    // A missing or malformed file is an operational failure, never an empty sweep.
+  }
+  return { ...ran, problem: `missing or invalid sweep JSON at ${path}` }
+}
+
 /** Runs the sweep plan for one frozen prereg on a machine, as runPlan. */
-export async function runSweepPlan(config: RepoConfig, machine: Machine, preregPath: string): Promise<PlanRun> {
+export async function runSweepPlan(config: RepoConfig, machine: SweepMachine, preregPath: string): Promise<PlanRun> {
   const command = fillCommand(fanOutTemplate(config, 'plan', 'sweep'), { prereg: quote(preregPath) })
-  return lastLineRun('plan', command, await runOnMachine(config, machine, 'plan', command), planJson)
+  return lastLineRun('plan', command, await sweepOutput(config, machine, 'plan', command), (value, problems) => {
+    const plan = planJson(value, problems)
+    if (config.research?.confirmation) {
+      const covered = new Set(plan.units.flatMap(unit => unit.targets))
+      if (plan.targets.some(target => !covered.has(target)) || plan.units.some(unit => !unit.targets.length))
+        problems.push('confirmation requires every target to be tested and every unit to have targets')
+    }
+    return plan
+  })
 }
 
 /** The shell command of the sweep fetch of one target on a scan box, as unitCommand. */
@@ -369,9 +401,9 @@ export function sweepUnitCommand(config: RepoConfig, preregPath: string, unit: s
 }
 
 /** Runs the sweep merge on a machine, with {units} as the path of the units directory (UnitsManifest). */
-export async function runSweepMerge(config: RepoConfig, machine: Machine, preregPath: string, unitsDir: string): Promise<SweepMergeRun> {
+export async function runSweepMerge(config: RepoConfig, machine: SweepMachine, preregPath: string, unitsDir: string): Promise<SweepMergeRun> {
   const command = fillCommand(fanOutTemplate(config, 'merge', 'sweep'), { prereg: quote(preregPath), units: quote(unitsDir) })
-  return lastLineRun('merge', command, await runOnMachine(config, machine, 'merge', command), candidatesJson)
+  return lastLineRun('merge', command, await sweepOutput(config, machine, 'merge', command), candidatesJson)
 }
 
 /** A CommandRun from a finished command and the parser of its last line. */

@@ -37,6 +37,8 @@ families, your pick, and one prereg for each pick. You approve each prereg befor
 factory/research-<run>. Then each prereg gets an analysis, a calibration, skeptics and an analyst, and a dossier.
 After the reproduction on a clean checkout, the run pushes factory/research-<run> and opens a dossier PR with one
 review loop pass. Stage 11 needs the gh CLI login (gh auth login).
+For a private test, set research.confirmation and SOPHON_HOLDOUT_FILE before the run.
+Use Docker and a trusted notebook. See docs/specs/research-confirmation.md.
 
 Options:
   --repo <path>          The notebook (default: current directory). Its ${repoConfigFile} at the base needs a

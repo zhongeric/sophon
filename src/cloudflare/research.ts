@@ -25,7 +25,7 @@ import { loopChoices, type PreflightNeeds } from './preflight.ts'
 import { githubPulls } from './pulls.ts'
 import { r2DataStore } from './r2.ts'
 import { reviewPass } from './review.ts'
-import { answerersOf, credentialsFor, Runs, setupTimeoutMs, type Call } from './runs.ts'
+import { answerersOf, modelAccess, Runs, setupTimeoutMs, type Call } from './runs.ts'
 import { scanPool, standard4 } from './scan-pool.ts'
 import { sqlFiles } from './storage.ts'
 import { encodePath } from './trees.ts'
@@ -97,7 +97,7 @@ export class ResearchRuns extends Runs<ResearchRequest> {
       },
       compute: { runBox: standard4 },
       config,
-      credentials: credentialsFor(this.env, researchProviders(input.models)),
+      ...modelAccess(this.env, researchProviders(input.models)),
       ...(this.env.SWEEP_DATA ? { data: r2DataStore(this.env.SWEEP_DATA) } : {}),
       domain,
       egress: {

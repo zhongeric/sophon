@@ -30,6 +30,7 @@ import type { Profile } from './profiles.ts'
 import { checkQuestions, decisionsFile, decisionsLine, questionsSchema, type Question } from './questions.ts'
 import { analyzeCommand } from './research-commands.ts'
 import type { ResearchDomain } from './research.ts'
+import type { Confirmation } from './research-confirmation.ts'
 import { instructions, researchRoles, type ModelChoice, type Role } from './roles.ts'
 import { StopError } from './stop.ts'
 import { allowFiles, createWorkspace, guard, readOnly } from './workspace.ts'
@@ -82,7 +83,7 @@ function checkResearchIntake(input: unknown): ResearchIntake {
 /** The egress of a role with egress: true. Web search runs at the provider, outside the holdout lock (RG10). */
 export function researchEgress(domain: ResearchDomain): Egress {
   const { egress, credentials } = domain.config
-  return { hosts: egress, web_search: true, ...(credentials ? { credentials } : {}) }
+  return { hosts: egress, web_search: !domain.config.confirmation, ...(credentials ? { credentials } : {}) }
 }
 
 /** The notebook (at the base commit, or the tree of the run branch) and the run store, for the claim checks. */
@@ -539,7 +540,7 @@ export async function analyst(context: ResearchContext, model: ModelChoice, task
   return { responses, changed: [...pending.changed, ...pending.removed].some((path) => inScope(path, scope)) }
 }
 
-export type WriterTask = VetTask & { rounds: VetRound[]; answers: HeldAnswer[] }
+export type WriterTask = VetTask & { rounds: VetRound[]; answers: HeldAnswer[]; confirmation?: Confirmation }
 
 /**
  * Stage 11: the writer of the dossier of one hypothesis, read-only on the run branch. Besides checkDossier, the
@@ -549,9 +550,17 @@ export async function writeDossier(context: ResearchContext, model: ModelChoice,
   const { hypothesis } = task.prereg
   const id = `writer.${hypothesis}`
   const inject = task.calibration.inject
+  const result = task.confirmation
+  const expected = result?.outcome === 'recovered' ? 'candidate' : 'null'
+  const evidence = result && JSON.stringify({ hypothesis, prereg: result.prereg, outcome: result.outcome, recovered: result.recovered })
   const sources = researchSources(context, task.branch.tree)
   const tools = submitOnce(context.host, `output:${id}`, submitDossier, async (input) => {
     const dossier = await checkDossier(input, sources, context.domain.checklist)
+    if (result) {
+      if (dossier.outcome !== expected) throw new Error(`holdout outcome requires a ${expected} dossier`)
+      if (!dossier.claims.some(claim => claim.location === 'artifact:' + result.artifact && claim.evidence === evidence))
+        throw new Error('cite the exact public confirmation row for this hypothesis')
+    }
     const uncited = (['completeness', 'false_positives'] as const).filter((field) => !dossier[field].some((artifact) => inject.includes(artifact)))
     if (uncited.length > 0) throw new Error(uncited.map((field) => `${field} must cite at least one inject output artifact: ${inject.join(', ')}`).join('\n'))
     return dossier
@@ -559,6 +568,11 @@ export async function writeDossier(context: ResearchContext, model: ModelChoice,
   const review = { ...(await vetReview(task)), '/objections.md': renderVet(task.rounds, task.answers) }
   const prompt = [
     `Write the dossier of ${hypothesis}. The host writes dossier/${hypothesis}.md from it.`,
+    ...(result ? [
+      `The verified holdout result requires outcome ${expected}. Use ${result.trials} program trials.`,
+      `Include a claim with location artifact:${result.artifact} and this exact evidence string: ${evidence}`,
+      `Read /artifacts/${result.selection} for the screened candidates and /artifacts/${result.table} for the original sweep rows.`,
+    ] : []),
     '',
     ...vetInputs(context),
     '- The objections, the analyst responses and the user answers: /review/objections.md',
@@ -581,7 +595,7 @@ export function conceded(rounds: VetRound[]): { objection: Objection; reason: st
 }
 
 /** dossier/<id>.md, from the dossier, the vet record and the analysis outputs (path to artifact ID). The same input always gives the same text. */
-export function renderDossier(hypothesis: string, dossier: Dossier, rounds: VetRound[], answers: HeldAnswer[], analysis: Record<string, string>): string {
+export function renderDossier(hypothesis: string, dossier: Dossier, rounds: VetRound[], answers: HeldAnswer[], analysis: Record<string, string>, confirmation?: Confirmation): string {
   const kept = conceded(rounds)
   const artifacts = (ids: string[]) => ids.map((id) => `- artifact:${id}`)
   return [
@@ -589,6 +603,13 @@ export function renderDossier(hypothesis: string, dossier: Dossier, rounds: VetR
     '',
     `- Outcome: ${dossier.outcome}`,
     `- Trials: ${dossier.trials}`,
+    ...(confirmation ? [
+      `- Holdout test ${confirmation.attempt} in this notebook clone: ${confirmation.outcome} (artifact:${confirmation.artifact})`,
+      `- Recovered sweep row indexes: ${confirmation.recovered.join(', ') || 'none'}`,
+      `- Sweep table: artifact:${confirmation.table}`,
+      `- Screening and frozen selection: artifact:${confirmation.selection}`,
+      `- Holdout SHA-256: ${confirmation.holdout}`,
+    ] : []),
     '',
     '## Summary',
     '',

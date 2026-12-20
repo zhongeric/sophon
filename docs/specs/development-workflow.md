@@ -363,3 +363,9 @@ Each default applies until the user replaces it.
   - A PR with 3,000 or more files stops. Files over the tree size limit are skipped. The freeze holds the whole tarball
     in memory, under the 128 MB limit.
 - Not built: the review bot loop after the PR is ready.
+
+## Plan scheduling
+
+The S4 scheduler in `src/core/workflows/swarm/schedule.ts` keeps a dependency pending until its branch merges.
+It limits builders and excludes overlapping file scopes. After a blocked task or an error preparing, building
+or merging, it drains the running builders before cleanup. The existing ledger keys and D12 recovery stay in use.

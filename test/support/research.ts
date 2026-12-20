@@ -10,6 +10,7 @@ import type { ScanBoxes } from '../../src/core/fanout.ts'
 import type { LeaseProviders } from '../../src/core/machines.ts'
 import type { Prices } from '../../src/core/usage.ts'
 import { defaultResearchModels, research, type ResearchDeps, type ResearchInput } from '../../src/core/workflows/research.ts'
+import { localMachine } from '../../src/node/machine.ts'
 import { nodeResearch } from '../../src/node/platform.ts'
 import { fakePulls } from './develop.ts'
 import { credentials, memoryChannel, module } from './fixture.ts'
@@ -438,6 +439,14 @@ export async function runResearch(
 ) {
   const pulls = options.pulls ?? fakePulls()
   const deps = await nodeResearch({
+    // Synthetic partitions and trusted fixture commands only. The CLI never supplies this factory.
+    privateMachine: tree => ({
+      setup: localMachine(tree),
+      seal: async () => ({
+        run: (command, options) => localMachine(tree).run(command, { ...options, env: ['PATH'] }),
+      }),
+      release: async () => {},
+    }),
     channel: options.channel,
     credentials,
     dispatch: options.dispatch,

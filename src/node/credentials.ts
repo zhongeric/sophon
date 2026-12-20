@@ -3,6 +3,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { apiKeyCredential, defaultEndpoints, mergeHeaders, MissingCredentialError, type Credential, type Provider } from '../core/providers.ts'
 
+import { limitedCredential } from './provider-limits.ts'
+
 const claudeOauthBeta = 'oauth-2025-04-20'
 const planRefreshMarginMs = 60_000
 /** The endpoint of the Codex models of a ChatGPT plan. nanocode-ts uses it for a codex session with `subscription`. */
@@ -15,6 +17,10 @@ export type CredentialOptions = {
 }
 
 export function credential(provider: Provider, options: CredentialOptions = {}): Credential {
+  return limitedCredential(provider, sign(provider, options), options.env ?? process.env)
+}
+
+function sign(provider: Provider, options: CredentialOptions): Credential {
   const env = options.env ?? process.env
   if (provider === 'antigravity') return apiKeyCredential('antigravity', env.GEMINI_API_KEY)
   if (provider === 'codex') {

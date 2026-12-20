@@ -1,8 +1,10 @@
 # Spec: the swarm workflow
 
-Status: S1 with its exit runs, interface versions, and S2.1 to S2.7 are built on Node. S2.8 has its first three steps.
+Node supports plan, program and build units, optional reviews, hands and stacked drafts.
+The [Worker](swarm-worker.md) supports bounded issue runs and artifact delivery. See section 16 for scale targets.
+Use [provider limits](provider-limits.md) to share capacity across runs.
 
-agent-factory does work of any size, up to millions of units in one run. Agents select how to do the work, programs
+The design targets up to a million units per run. Agents select how to do the work, programs
 and agents do it, and machines check it. Section 11 lists the parts of the current system that this spec replaces.
 The design rules of `AGENTS.md`, the principles of the development workflow and D11 stay. In swarm runs, SD1
 replaces RD1.
@@ -33,7 +35,7 @@ Terms:
 8. **Rails, not trust in managers** (section 5).
 9. **The attention of the user stays the same** (section 10.1).
 
-## 3. Where the current system stops
+## 3. Limits of the original development host
 
 - **Brain**: one object for each issue or PR holds all state and sessions, in 128 MB and one alarm call at a time.
 - **Direction**: each report and each decision goes through the host.
@@ -224,9 +226,14 @@ type JobResult = { exit_code: number | null; output: string; outputs: string | n
 
 ### 8.3 nanocode hands
 
-A plan or program agent that needs real commands can get a pool machine for one turn. It
-attaches to the session as a nanocode hand, with the tree of the unit, which the pool removes at the end of the turn.
-Build agents get no hand. They run only the oracle and the tests, as jobs.
+On Node, add `--hands` to a new swarm run with Docker. A plan or program agent can call `run_hand` up to
+12 times per turn. The first command copies the current unit files to `/work` (64 MiB and 50,000 files maximum).
+The commands share that scratch copy for this turn only. Each has 60 seconds. The host returns the exit status
+and the last 20,000 output characters. No edits go back. Check the final change with an oracle.
+
+A hand has no setup, network, host mounts, Git metadata or host environment. It runs as a non-root user.
+The host limits concurrent hands to `--slots`. Hands expire after 15 minutes if the host dies.
+Builders, subagents, the Worker and `--host-machine` have no hand.
 
 ## 9. Agents and review
 
@@ -248,10 +255,10 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
   result to every owner. A missing result or a failure refuses the root report and gives the affected unit IDs.
 - The **Plan evidence** section lists each unit's task, oracle, baseline and assembled result. The tree digest identifies
   the base and overlay before Git export. Cancelled and replaced work stays visible in the report.
-- **The strict review loop** reads each program, and the interfaces and oracle files of each plan (section 5).
-- **Samples.** After a union, a context-free bugs reviewer reads a random 2% of the passed build units, and at least
-  one. The manager answers each finding with evidence (section 5). A finding also doubles the sample rate of that
-  unit, to at most 100%.
+- With [`--review`](swarm-review.md), **the strict review loop** reads each program, and the interfaces and oracle files of each plan (section 5).
+- **Samples with review on.** A fresh bugs reviewer reads 2% of each manager’s eligible builds, rounded up.
+  A digest fixes the order across retries. Each finding doubles the rate up to 100%. The host checks the owner's
+  evidence before it accepts a resolution. Read `swarm-reviews.json` and the review counts in `swarm-metrics.json`.
 
 ## 10. The user
 
@@ -270,12 +277,12 @@ Build agents get no hand. They run only the oracle and the tests, as jobs.
 
 ### 10.3 Delivery
 
-- The root interfaces go first, in one PR. Then each subtree of a child of the root goes in its own PR, after its
-  union, in the sequence of its dependencies.
-- Each PR gets CI and the base merge of D16. Its report lists the reviews of its interfaces, programs and samples.
-- The user merges, or the `merge` permission of the config lets the host merge.
+Node opens one draft PR by default. Use [`--delivery stacked`](swarm-delivery.md) for a sequence of drafts.
+The root interfaces go first, then each active subtree in start order. The host checks each proposed revision
+and combines groups until their oracles pass. Read `swarm-delivery.json`, check CI and merge in order.
+The host never merges a swarm draft. The Worker returns the checked overlay to its administrator.
 
-The current Node host opens one draft PR for the union. Above 200 units or 60,000 bytes of PR text, it gives a
+For a single draft, the host limits the description. Above 200 units or 60,000 bytes of PR text, it gives a
 short summary with the assembled revision. The complete evidence stays in `report.md` in the run directory.
 
 ## 11. Fit with the current system
@@ -389,19 +396,24 @@ At a ready or failed result, the host writes `swarm-metrics.json` next to `repor
 | SG2 | Work without a mechanical oracle, for example UI or docs | It stays in the development workflow. |
 | SG3 | Flaky oracles | One more run for each failed key in a run. The report names each flaky command. |
 | SG4 | The model for each kind | Opus 5.5, until S1 measures the first-session pass rate and cost of each model. |
-| SG5 | Provider rate limits | One object for each provider account counts the requests of all runs. A unit starts only when the account has capacity. |
+| SG5 | Provider rate limits | Optional rolling windows before a model request. Node shares SQLite per account, the Worker shares a Durable Object per provider. |
 | SG6 | The cost of one object for each build unit | S2 measures it. Above 5% of the model cost of a build unit, one object holds a group of them. |
-| SG7 | Delivery limits: files in a PR, Git Data API blobs, CI time | The host refuses a plan that gives a child of the root more than 3,000 files. |
-| SG8 | Setup needs the network, and jobs have none | Setup jobs get the network, on machines that run no other jobs. |
-| SG9 | A subtree that cannot pass the root oracle alone | The plan marks such subtrees, and they go in one PR. |
-| SG10 | The base moves in a long run | The run base stays frozen. Each PR gets the base merge of D16. |
-| SG11 | The job queue on Cloudflare | A queue in pool objects, divided by job key, until a measurement shows a need for Cloudflare Queues. |
+| SG7 | Delivery limits: files in a PR, Git Data API blobs, CI time | Stacked delivery limits each group to 3,000 files. |
+| SG8 | Setup needs the network, and jobs have none | Worker swarm setup runs offline. Put dependencies in the image. |
+| SG9 | A subtree that cannot pass the root oracle alone | The host combines groups until the prefix passes. |
+| SG10 | The base moves in a long run | The run base stays frozen. See [delivery](swarm-delivery.md) for the checks on a moved base. |
+| SG11 | The job queue on Cloudflare | Worker swarm jobs use a Durable Object per run and job key. |
 | SG12 | A store for 10^6 logs on Node | SQLite for S1 and S2. Postgres when a scripted run of 10^6 units needs it. |
 | SG13 | Open-weight models, for example Qwen and Kimi, for simple tasks | Not in the allowed list. The user adds them later. |
 | SG14 | Models that nanocode-ts does not list | The pinned build does not list Opus 5.6, so Opus 5.6 turns fail, and it stays off the list until a build lists it. |
 | SG15 | Limits on spend and retries for each unit or subtree | None in the core (D23). A later policy layer can add them. |
 
 ## 16. Build plan
+
+The exit runs below are acceptance targets. A scripted run measures scheduling, without live model calls.
+S4 shares the depth-one scheduler for development and the ordered program pool for swarm checks and research.
+A completed research step skips job construction. Development still uses Git branches. D12 still applies to
+older Worker hosts. Keep their recovery paths until in-flight runs can migrate safely.
 
 - **S0**, for all workflows: the log behind `Ledger`, the pool on Node (Docker) and on Cloudflare, and the allowed list
   (SG14). Exit: all tests pass, no local command runs on the host machine, the simulation makes each run again from
@@ -440,6 +452,6 @@ Each step is one PR, on Node first.
   each unit is a `UnitLogic` (src/core/unit-host.ts) that changes other units only by messages.
 - **S2.6**: the usage of each agent under its own key.
 - **S2.7**: jobs that run to their end when the process of the host stops.
-- **S2.8**: one Durable Object for each unit on Cloudflare. Built: the engine of S2.5 with scripted turns
-  (src/cloudflare/swarm-objects.ts).
+- **S2.8**: one Durable Object per unit, private questions, bounded model and job starts, SQLite recovery and a
+  checked artifact. See [Worker setup](swarm-worker.md) and [the CLI](sophon.md#operate-a-worker-swarm).
 - **S2.9**: the exit runs. Built: `scripts/scale.ts` runs scripted trees of up to 1,000,101 units on the SQLite ledger.

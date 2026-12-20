@@ -1,8 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { parseAcceptance } from '../core/acceptance.ts'
+import { artifactId } from '../core/artifacts.ts'
+import { isObject } from '../core/config-fields.ts'
+import type { Overlay } from '../core/overlay.ts'
 import type { Inbox, InboxKind } from '../core/inbox.ts'
 import type { LiveStatus, StatusReport } from '../core/live-status.ts'
 import { parseParallel } from '../core/plan.ts'
@@ -22,6 +25,13 @@ Commands:
                     --acceptance <case.json>, --hotfix, --spec, --full, --parallel <n>, as in npm run develop)
   research <issue>  Start a research run on the program issue: its title and body are the program (--base <branch>,
                     --parallel <n>)
+  swarm [action] <issue> --id <run>   Read status by default. Choose one action.
+    start           Start on the issue with optional --model <id>, --calls <n> and --jobs <n>
+    status          Read the run and any pending questions
+    answer          Send --answers <file.json> with the exact batch and answers
+    resume, cancel  Retry recoverable work or stop this run
+    report          Read the assembly report
+    artifact        Verify the assembled changes and print JSON or save with --output <new-file>
   resume <number>   Wake a paused run of the PR or issue now, for example after you answered its questions, and
                     print the state of the latest run and the reason (exit 1 when the run does not wake)
   status <number>   Print the runs of the PR or issue
@@ -287,12 +297,103 @@ export function setting(name: string): string {
   return value
 }
 
-export type RemoteOptions = { acceptance?: string; base?: string; budget?: string; every?: string; full?: boolean; hotfix?: boolean; json?: boolean; parallel?: string; ship?: boolean; spec?: boolean }
+type SwarmOptions = { action?: string; id?: string; answers?: string; model?: string; calls?: string; jobs?: string; output?: string }
+export type RemoteOptions = SwarmOptions & { acceptance?: string; base?: string; budget?: string; every?: string; full?: boolean; hotfix?: boolean; json?: boolean; parallel?: string; ship?: boolean; spec?: boolean }
 
 export type RemoteRequest = { body?: string; method: 'GET' | 'POST'; path: string }
 
+const swarmFlags = ['action', 'id', 'model', 'calls', 'jobs', 'answers', 'output'] as const
+
+function swarmAnswers(file: string | undefined) {
+  const invalid = () => new StopError('swarm answer needs --answers <file.json> with a batch and a complete answers object, up to 32 KiB')
+  if (!file) throw invalid()
+  let value: unknown
+  try {
+    const stat = statSync(file)
+    if (!stat.isFile() || stat.size > 32768) throw invalid()
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)))
+  } catch {
+    // A parse error must not print the private answers.
+    throw invalid()
+  }
+  if (!isObject(value) || Object.keys(value).length !== 2 || typeof value.batch !== 'string' ||
+    !/^swarm-[1-9]\d*$/.test(value.batch) || !isObject(value.answers)) throw invalid()
+  const answers = value.answers
+  const count = Object.keys(answers).length
+  if (!count) throw invalid()
+  for (let i = 1; i <= count; i++) {
+    const text = answers['Q' + i]
+    if (typeof text !== 'string' || !text.trim() || text.length > 4096) throw invalid()
+  }
+  return JSON.stringify(value)
+}
+
+function swarmRequest(target: string | undefined, options: RemoteOptions): RemoteRequest {
+  const action = options.action ?? 'status'
+  if (!['status', 'report', 'artifact', 'start', 'resume', 'cancel', 'answer'].includes(action))
+    throw new StopError('unknown swarm action ' + action)
+  if (!target || target.includes('/pull/')) throw new StopError('swarm needs an issue and --id <run>')
+  const { owner, repo, pr } = parseTarget(target)
+  const { id, model, answers } = options
+  if (!/^[\w-]{1,39}$/.test(owner) || !/^[A-Za-z0-9_-][\w.-]{0,99}$/.test(repo) || !/^[1-9]\d{0,9}$/.test(String(pr)))
+    throw new StopError('invalid swarm issue')
+  if (!id || !/^[A-Za-z0-9_-]{1,48}$/.test(id)) throw new StopError('swarm needs --id with 1 to 48 letters, digits, _ or -')
+  const allowed = ['action', 'id', ...(action === 'start' ? ['calls', 'jobs', 'model'] :
+    action === 'answer' ? ['answers'] : action === 'artifact' ? ['output'] : [])]
+  for (const [key, value] of Object.entries(options))
+    if (value !== undefined && !allowed.includes(key)) throw new StopError('swarm ' + action + ' does not take --' + key)
+  const path = '/swarm/' + owner + '/' + repo + '/' + pr + '/' + id
+  if (action === 'start') {
+    const limit = (name: 'calls' | 'jobs') => {
+      const n = options[name]
+      if (n === undefined) return undefined
+      if (!/^[1-9]\d*$/.test(n) || Number(n) > 10_000) throw new StopError('--' + name + ' must be an integer from 1 to 10000')
+      return Number(n)
+    }
+    if (model !== undefined && (!model.trim() || model.length > 256 || /[\r\n]/.test(model))) throw new StopError('invalid swarm model')
+    return { method: 'POST', path, body: JSON.stringify({ model, calls: limit('calls'), jobs: limit('jobs') }) }
+  }
+  if (action === 'answer') return { method: 'POST', path: path + '/answer', body: swarmAnswers(answers) }
+  if (action === 'resume' || action === 'cancel') return { method: 'POST', path: path + '/' + action }
+  if (options.output !== undefined && (!options.output || existsSync(options.output))) throw new StopError('--output needs a new file')
+  return { method: 'GET', path: action === 'status' ? path : path + '/' + action }
+}
+
+/** Verify the handoff without materializing paths or applying removals in the local checkout. */
+export async function verifySwarmArtifact(text: string) {
+  const fail = () => new StopError('invalid or unverified swarm artifact')
+  let result: unknown
+  try { result = JSON.parse(text) } catch { throw fail() }
+  if (!isObject(result) || typeof result.base !== 'string' || !/^[a-f0-9]{40}$/.test(result.base) ||
+    !Array.isArray(result.files) || typeof result.revision !== 'string') throw fail()
+  const layer: Overlay = Object.create(null)
+  let total = 0
+  for (const file of result.files) {
+    if (!isObject(file) || typeof file.path !== 'string' || Object.hasOwn(layer, file.path) ||
+      /[\\\x00-\x1f]/.test(file.path) || file.path.split('/').some(part => ['', '.', '..', '.git', '__proto__'].includes(part.toLowerCase()))) throw fail()
+    if (file.remove === true && Object.keys(file).length === 2) {
+      layer[file.path] = null
+      continue
+    }
+    if (Object.keys(file).length !== 4 || typeof file.mode !== 'number' || !Number.isInteger(file.mode) ||
+      file.mode < 0 || file.mode > 0o777 || typeof file.base64 !== 'string') throw fail()
+    const bytes = Buffer.from(file.base64, 'base64')
+    total += bytes.length
+    if (total > 8 * 1024 * 1024 || bytes.toString('base64') !== file.base64 || await artifactId(bytes) !== file.sha256) throw fail()
+    layer[file.path] = { blob: String(file.sha256), mode: file.mode, size: bytes.length }
+  }
+  const { treeRevision } = await import('../core/workflows/swarm/evidence.ts')
+  if (await treeRevision(result.base, [layer]) === result.revision) return
+  // treeRevision serializes the nested fields in insertion order. The store can also put the size before the mode.
+  const bySize = Object.fromEntries(Object.entries(layer).map(([path, entry]) =>
+    [path, entry && { blob: entry.blob, size: entry.size, mode: entry.mode }]))
+  if (await treeRevision(result.base, [bySize]) !== result.revision) throw fail()
+}
+
 /** Checks the options of a command and gives its request to the Worker. A bad option stops before any network call. */
 export function remoteRequest(command: string, target: string | undefined, options: RemoteOptions): RemoteRequest {
+  if (command === 'swarm') return swarmRequest(target, options)
+  for (const flag of swarmFlags) if (options[flag] !== undefined) throw new StopError('only swarm takes --' + flag)
   if (options.budget !== undefined && command !== 'start' && command !== 'develop' && command !== 'research')
     throw new StopError('only start, develop and research take --budget')
   if (options.acceptance !== undefined && command !== 'develop') throw new StopError('only develop takes --acceptance')
@@ -333,6 +434,12 @@ async function main(): Promise<number> {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
+      id: { type: 'string' },
+      model: { type: 'string' },
+      calls: { type: 'string' },
+      jobs: { type: 'string' },
+      answers: { type: 'string' },
+      output: { type: 'string' },
       acceptance: { type: 'string' },
       base: { type: 'string' },
       budget: { type: 'string' },
@@ -351,7 +458,10 @@ async function main(): Promise<number> {
     console.log(usage)
     return values.help ? 0 : 2
   }
-  const request = remoteRequest(command, target, values)
+  if (command === 'swarm' && positionals.length > 3) throw new StopError('swarm takes one action and one issue')
+  const request = command === 'swarm' && positionals.length === 3
+    ? remoteRequest(command, positionals[2], { ...values, action: target })
+    : remoteRequest(command, target, values)
   const factory = setting('FACTORY_URL').replace(/\/$/, '')
   const headers: Record<string, string> = { authorization: `Bearer ${setting('ADMIN_TOKEN')}` }
   if (request.body !== undefined) headers['content-type'] = 'application/json'
@@ -363,8 +473,24 @@ async function main(): Promise<number> {
     }
     return watch(get, values.every)
   }
-  const response = await fetch(`${factory}${request.path}`, { body: request.body, headers, method: request.method })
+  if (command === 'swarm') {
+    const url = new URL(factory)
+    if (url.username || url.password || url.search || url.hash ||
+      (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))))
+      throw new StopError('swarm needs an HTTPS Worker URL or a local development server')
+  }
+  const response = await fetch(`${factory}${request.path}`, {
+    body: request.body, headers, method: request.method, ...(command === 'swarm' ? { redirect: 'error' } : {}),
+  })
   const text = await response.text()
+  if (command === 'swarm' && target === 'artifact' && response.ok) {
+    await verifySwarmArtifact(text)
+    if (values.output) {
+      writeFileSync(values.output, text, { flag: 'wx', mode: 0o600 })
+      console.log('Verified swarm artifact saved to ' + values.output)
+      return 0
+    }
+  }
   if (command === 'inbox') {
     const outcome = inboxOutcome({ ok: response.ok, text }, { json: values.json === true })
     console.log(outcome.text)

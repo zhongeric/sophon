@@ -37,3 +37,9 @@ Status: phases 1 and 2 are built.
 | 2 | Questions mention the answerers. | The owner gets a notification. |
 | 3 | The App webhook. | `/develop` works without a repository webhook. |
 | 4 | Remove `GITHUB_TOKEN` and repository webhook docs. | No personal token. |
+
+## Private swarm runs
+
+The [swarm API](swarm-worker.md) requires the admin token. It reads a pinned issue and repository with GitHub
+access. No App label starts a swarm. Questions and checked artifacts stay behind the admin API.
+The separate [scout and submission commands](research-release.md) use the local GitHub CLI and explicit approval.

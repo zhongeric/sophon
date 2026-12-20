@@ -1,6 +1,8 @@
 # Spec: the research workflow
 
-Status: R1 is built, locally and on Cloudflare (section 11).
+R1 runs on Node and Cloudflare. On Node, stage 7 supports sweeps. Enable [private confirmation](research-confirmation.md)
+for stages 8 and 10. [Scout and release](research-release.md) run separately on Node. See the
+[fan-out comparison](research-performance.md) for measured host time and recovery.
 
 A swarm of agents reads large public data, makes hypotheses, tests them, and reports a candidate or a calibrated null.
 The workflow is domain-neutral (RD6).
@@ -47,14 +49,15 @@ The principles of the development workflow apply. Also:
   own, then a blocker stops the run.
 - **7 Sweep** (the host, on scan boxes): after stage 9 for all hypotheses, use one vetted commit for every sweep. `merge` gives the
   candidate table, an artifact. A failure stops the run.
-- **8 Screen** (screeners, in batches): one screener labels each batch, and each label cites an artifact. A `not sure`
+- **8 Screen** (with `research.confirmation`, in batches): one screener labels each batch, and each label cites an artifact. A `not sure`
   label goes to a second screener on the other family.
 - **9 Vet** (skeptics, then the analyst as the patch agent, then late skeptics on the other family): the evidence check
   on artifacts. The analyst marks each objection as addressed or conceded. A conceded critical or high objection goes
   to the user. Domain checks are host findings. Skeptics, analyst and writer get the analysis outputs as artifacts.
   After analyst changes, the analysis runs again. A failure stops the run.
-- **10 Holdout** (the host): `evaluate` on the holdout, with the frozen prereg. The outcome is recovered,
-  inconsistent, excluded or insufficient.
+- **10 Holdout** (with `research.confirmation`). The host binds one selection to the sweep revision, accepted
+  rows, trial count and private digest. The base evaluator reports recovered, inconsistent, excluded or insufficient.
+  The private reproducer must agree after review. The reservation survives a crash and a failed command.
 - **11 Dossier** (a writer, then the code review loop on the analysis code): each number cites an artifact. After
   review fixes, the analysis runs again. A failed analysis or a changed analysis hash fails the run, and the PR stays
   a draft. `reproduce` runs on a clean box.
@@ -86,9 +89,9 @@ hypothesis, approves each prereg and accepts each conceded objection. Blockers s
 
 ### Scout
 
-A read-only workflow (R4, RG7). A cron trigger and a Durable Object alarm read the domain `feeds` (papers, alerts,
-data releases). Screeners compare each item with the open programs and the notebook interests. The host posts a weekly
-digest issue and opens proposal issues. A proposal becomes a program only when the user labels it.
+Use `./sophon scout --repo notebook` in a weekly job (R4, RG7). It compares public feeds to notebook interests
+and open programs, then previews a digest and up to three proposals. A designated approver must authorize
+each issue with `/go` and its digest. Only a separate label starts a program. [Setup and approval](research-release.md).
 
 ## 4. Research rules as rails
 
@@ -335,7 +338,7 @@ These measurements concern implementation repair. They do not establish that a h
 - `src/core/`: `workflows/research.ts`, `workflows/scout.ts` (R4), `research-steps.ts` (the roles, with the builder
   step reused), `prereg.ts` (`submit_prereg` and the freeze), `claims.ts` (the submit tools) and `research-sweep.ts`
   (stage 7, the candidate table and the trial count).
-- `src/cloudflare`: `ResearchRuns`, `/research` on a notebook issue, and the scout cron trigger.
+- `src/cloudflare` runs `ResearchRuns` on a notebook issue. Scout uses a Node schedule.
 
 ## 7. Platforms
 
@@ -364,9 +367,9 @@ These measurements concern implementation repair. They do not establish that a h
 ## 8. Trust boundary
 
 - **Agents** reach the network only through the host egress (section 6.2): GET and query requests to the domain origins.
-- **Sweep fetch jobs** use the same egress, with the holdout lock and `fetch_rate`.
+- **Sweep fetch jobs** get the host proxy with the holdout lock and `fetch_rate`. Ordinary local scan processes require trusted commands.
 - **The box** reaches the network directly (`enableInternet`), for setup (RG1).
-- **Web search** runs at the model provider, outside the egress (RD9, RG10).
+- **Web search** runs at the provider outside the egress (RD9, RG10). Confirmation disables it.
 - **Archive credentials** stay in the egress, as model keys stay in the dispatch.
 - **Fetched text can carry prompt injection.** The agents that read it write only in their scope, and only the host
   posts. Two outward channels stay: the egress requests of agents (allowlisted, small, logged) and the box network
@@ -399,15 +402,18 @@ These measurements concern implementation repair. They do not establish that a h
 | RG3 | Data volume | No mirrors: runs fetch queries, cutouts and per-target data, never a whole archive. Artifacts over a size limit stay on the box, with their hash as the name. Sweep data files go to the data store by SHA-256 (section 7). Their provenance records stay in the run artifacts (SQLite on Cloudflare). |
 | RG4 | Archives change | Each fetch records its hash and time (section 4). `reproduce` reports a drift. |
 | RG5 | Many trials in one program | The host counts the sweep trials: the targets and the `tls_passes` of each done unit. The dossier shows this count, not the count of the writer. |
-| RG6 | Submission to outside bodies | A later workflow with a `/go` for an exact scope. |
-| RG7 | New developments: papers, alerts and data releases | Scout (section 3), in phase R4. |
+| RG6 | Submission to outside bodies | Node release verifies a merged, reproduced candidate and an authorized `/go` for one exact issue. |
+| RG7 | New developments: papers, alerts and data releases | Node scout (section 3), with a weekly preview and separate approval. |
 | RG8 | Large sweeps on a rented machine | `research.placement.sweep` puts the sweep units on leases from a Node host (section 7, machines spec). A Cloudflare host has no leases (MG1). |
 | RG9 | Programs in one notebook share the holdout | After the first outcome, the holdout is not blind to later programs. The dossier reports the count of holdout tests across the notebook. |
 | RG10 | Web search and the holdout | The lock cannot refuse the holdout to web search, and the egress does not log it (RD9). The report says so. |
-| RG11 | Sweep egress on Cloudflare | The installed Worker types have no outbound HTTP interception of Containers, so the scan slots have no egress. Until they have it, a sweep config stops at the start on Cloudflare. |
+| RG11 | Sweep egress on Cloudflare | Container interception needs an authenticated route to the run egress with the holdout lock, rate control and provenance at each hop. Until verified, the Worker refuses sweeps before the first turn. |
 | RG12 | A run that never reaches an end: a lost host, a kill, or a stop error | It has no record. A resume that ends the run writes it. The owner writes the record of a run that is not resumed. |
 
 ## 11. Build plan
+
+These exits include field evidence. Fixture tests use synthetic targets and simulated approvals.
+A real submission and four weekly digests require an operator and an approved notebook.
 
 - **R0**: the core changes of section 6.2. Exit: each rail has tests. A scripted run fetches through the egress and
   cites an artifact.

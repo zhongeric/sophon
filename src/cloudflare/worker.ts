@@ -1,6 +1,8 @@
 import { parseAcceptance } from '../core/acceptance.ts'
 import { DevelopmentRuns, type DevelopRequest } from './develop.ts'
 import { ResearchRuns } from './research.ts'
+import { swarmRoute, SwarmUnits } from './swarm.ts'
+import { SwarmJobs } from './swarm-jobs.ts'
 import { ScanBoxes } from './scan.ts'
 import { StopError } from '../core/stop.ts'
 import { parseBudget } from '../core/usage.ts'
@@ -13,7 +15,7 @@ import { sweepBranches } from './prune.ts'
 import { allowedUsers, PullRequestRuns, type Env } from './run.ts'
 import { sweepWork, type WorkItem } from './work-sweep.ts'
 
-export { DevelopmentRuns, PullRequestRuns, ResearchRuns, ScanBoxes }
+export { DevelopmentRuns, PullRequestRuns, ResearchRuns, ScanBoxes, SwarmUnits, SwarmJobs }
 
 const key = (owner: string, repo: string, number: number) => `${owner}/${repo}#${number}`.toLowerCase()
 const pullRequest = (env: Env, owner: string, repo: string, pr: number) => env.PULL_REQUESTS.get(env.PULL_REQUESTS.idFromName(key(owner, repo, pr)))
@@ -155,8 +157,10 @@ export default {
     const route = /^\/(runs|develop|research)\/([^/]+)\/([^/]+)\/(\d+)(?:\/(report|resume))?$/.exec(url.pathname)
     const pruneRoute = /^\/prune\/([^/]+)\/([^/]+)$/.exec(url.pathname)
     const inboxRoute = url.pathname === '/inbox'
-    if (!route && !pruneRoute && !inboxRoute) return new Response('agent-factory', { status: url.pathname === '/' ? 200 : 404 })
+    const swarm = url.pathname.startsWith('/swarm/')
+    if (!route && !pruneRoute && !inboxRoute && !swarm) return new Response('agent-factory', { status: url.pathname === '/' ? 200 : 404 })
     if (!env.ADMIN_TOKEN || !sameSecret(request.headers.get('authorization') ?? '', `Bearer ${env.ADMIN_TOKEN}`)) return new Response('unauthorized', { status: 401 })
+    if (swarm) return swarmRoute(request, env)
     if (inboxRoute) return request.method === 'GET' ? inbox(env) : new Response('method not allowed', { status: 405 })
     if (pruneRoute) {
       if (request.method !== 'POST') return new Response('method not allowed', { status: 405 })

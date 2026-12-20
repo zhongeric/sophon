@@ -5,6 +5,7 @@
 import { quote } from '../../checks.ts'
 import { unionOverlays, type Overlay } from '../../overlay.ts'
 import { checkShards, namedFiles, type OracleMode } from '../../units.ts'
+import { reviewAction } from './review.ts'
 import { checkPool, unitState, type Checks, type Program, type ProgramReport, type ProgramRun, type ShardRun, type SwarmUnitHost, type UnitRecord } from './types.ts'
 
 /** A path of an agent as a path of the repository: without /repo/ and without a first slash. */
@@ -73,7 +74,7 @@ export function programPart(parts: { checks: Checks }): Program {
     return { command, mode, shards, failure: checks.failures(failed.filter((_, index) => named[index]!.size === 0)) }
   }
 
-  async function runProgram(host: SwarmUnitHost, record: UnitRecord, args: { command?: unknown; shards?: unknown; mode?: unknown }): Promise<ProgramReport> {
+  async function runProgram(host: SwarmUnitHost, record: UnitRecord, args: { command?: unknown; shards?: unknown; mode?: unknown; resolutions?: unknown }): Promise<ProgramReport> {
     const state = unitState(host.ledger)
     const problems: string[] = []
     const live = state.live()
@@ -90,6 +91,11 @@ export function programPart(parts: { checks: Checks }): Program {
     const tree = checks.layered(host.services, state.layers())
     for (const file of shards.flat()) if ((await tree.stat(`/${file}`))?.kind === 'directory') problems.push(`${file} is a directory, and a shard lists files`)
     if (problems.length > 0) throw new Error(problems.slice(0, 20).join('\n'))
+    if (host.services.input.review) {
+      const script = state.script()
+      await reviewAction(host, checks, 'run_program', state.layers(), script, [], { command: args.command, mode: args.mode, shards }, args.resolutions)
+      if (JSON.stringify(script) !== JSON.stringify(state.script())) throw new Error('the script changed during review. Retry run_program')
+    }
     const run: ProgramRun = { number: (state.programRun()?.number ?? 0) + 1, ...(await runScript(host, { command: args.command as string, mode: args.mode as OracleMode, shards })) }
     state.setProgramRun(run)
     return programReport(run)

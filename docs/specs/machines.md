@@ -176,3 +176,10 @@ start.
   local machine. Open: one sweep of the droplet example on one RTX 4090 lease, after the user approves its cost.
 - **M3**: campaign tier jobs on the pools, with C2.2 of the campaign spec.
 - **M4**: an agent on the lease for Cloudflare hosts (MG1).
+
+## Swarm and private research jobs
+
+A Node [manager hand](swarm-workflow.md#83-nanocode-hands) gets an ephemeral offline snapshot. Its edits
+never enter an oracle checkout. [Worker swarms](swarm-worker.md) use a separate pool with offline setup.
+[Private evaluation](research-confirmation.md) uses a trusted checkout on Node, independent of the public
+scan jobs. Keep private data out of machine images, leases, setup commands and run stores.

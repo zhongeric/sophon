@@ -3,7 +3,9 @@ import { systemClock, type Clock } from '../core/clock.ts'
 import { stageLedger, type Ledger } from '../core/ledger.ts'
 import { callBudget, PlannedStop } from '../core/planned-stop.ts'
 import { failedChecksText } from '../core/preflight.ts'
-import { apiKeyCredential, type Credential, type Credentials, type Provider } from '../core/providers.ts'
+import type { AgentHost } from '../core/agent.ts'
+import { parseProviderLimits } from '../core/provider-limits.ts'
+import { apiKeyCredential, dispatcher, type Credential, type Credentials, type Provider } from '../core/providers.ts'
 import { PausedError, type Comments } from '../core/questions.ts'
 import { StopError } from '../core/stop.ts'
 import { afterError, alarmBudgetMs, countRestart, initCounters, preflightKey, progressLedger, restartAtKey } from './alarm.ts'
@@ -21,6 +23,8 @@ import { preflight, PreflightFailed, type PreflightNeeds } from './preflight.ts'
 import type { State } from './prune.ts'
 import type { ResearchRuns } from './research.ts'
 import type { PullRequestRuns } from './run.ts'
+import type { SwarmUnits } from './swarm.ts'
+import type { SwarmJobs } from './swarm-jobs.ts'
 import type { ScanBoxes } from './scan.ts'
 import { createTables, sqlFiles, sqlLedger } from './storage.ts'
 import { postSummary, runStatus, type RunStatus } from './status.ts'
@@ -30,6 +34,11 @@ export type Env = {
   PULL_REQUESTS: DurableObjectNamespace<PullRequestRuns>
   DEVELOPMENT_RUNS: DurableObjectNamespace<DevelopmentRuns>
   RESEARCH_RUNS: DurableObjectNamespace<ResearchRuns>
+  UNIT_OBJECTS?: DurableObjectNamespace<SwarmUnits>
+  SWARM_JOBS?: DurableObjectNamespace<SwarmJobs>
+  /** Immutable build image identifier. Change this with each rebuild. */
+  SWARM_IMAGE?: string
+  SOPHON_PROVIDER_RPM?: string
   SCAN_BOXES: DurableObjectNamespace<ScanBoxes>
   /** The R2 bucket of the sweep data files (RG3). Without it, a research config with research.sweep stops at the start. */
   SWEEP_DATA?: R2Bucket
@@ -147,6 +156,48 @@ export function credentialsFor(env: Env, providers: Iterable<Provider>): Credent
   const credentials: Credentials = {}
   for (const provider of providers) credentials[provider] = credentialFor(env, provider)
   return credentials
+}
+
+/**
+ * The optional request window is shared by all model turns in this Worker deployment.
+ * A waiter releases the object between attempts and must win an immediate permit before sending.
+ */
+export function modelAccess(env: Env, providers: Iterable<Provider>): Pick<AgentHost, 'credentials' | 'dispatch'> {
+  const credentials = credentialsFor(env, providers)
+  const limits = parseProviderLimits(env.SOPHON_PROVIDER_RPM)
+  if (!Object.keys(limits).length) return { credentials }
+  const units = env.UNIT_OBJECTS
+  if (!units) throw new Error('SOPHON_PROVIDER_RPM requires the UNIT_OBJECTS binding')
+  return {
+    credentials,
+    async dispatch(request, signal, timing) {
+      const matches = (Object.keys(credentials) as Provider[]).filter(key => credentials[key]?.endpoint === request.endpoint)
+      const provider = request.provider ?? (matches.length === 1 ? matches[0] : undefined)
+      if (!provider || !credentials[provider]) throw new Error('no unambiguous model provider')
+      if (limits[provider]) {
+        const id = units.idFromName('provider:' + provider)
+        for (;;) {
+          signal.throwIfAborted()
+          const wait = await units.get(id).admit(provider)
+          if (!wait) break
+          await new Promise<void>((resolve, reject) => {
+            const abort = () => {
+              clearTimeout(timer)
+              reject(new Error('provider wait cancelled'))
+            }
+            const timer = setTimeout(() => {
+              signal.removeEventListener('abort', abort)
+              resolve()
+            }, wait)
+            signal.addEventListener('abort', abort, { once: true })
+            if (signal.aborted) abort()
+          })
+        }
+      }
+      signal.throwIfAborted()
+      return dispatcher(credentials, provider)(request, signal, timing)
+    },
+  }
 }
 
 /**

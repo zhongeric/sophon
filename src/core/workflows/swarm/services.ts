@@ -56,7 +56,7 @@ export async function swarmServices(input: SwarmInput, deps: ServiceDeps, ledger
     host: { module: deps.module, store: deps.store, ledger, credentials: deps.credentials, dispatch: deps.dispatch, log: deps.log, beforeTurn: gate.check, clock: deps.clock, transportWaits },
     profiles: active,
     stackGuides: [...new Set(active.flatMap((profile) => profile.guides))],
-    rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: isStrictPath },
+    rails: { allowedModels: allowed, config: input.config, isProtected: (path) => isProtected(input.config, path), isStrict: (path) => !input.review && isStrictPath(path) },
     priced(models) {
       if (budget !== undefined) checkPriced(models, prices)
     },
