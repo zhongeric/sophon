@@ -599,3 +599,43 @@ test('fanout: a fetch output replaces a file of the merge checkout, but one unde
   assert.match(fetchCollision({ c: { '.agent-factory/units/units.json': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units\/units\.json,/)
   assert.match(fetchCollision({ c: { '.agent-factory/units': 'x' } }, []) ?? '', /^fetch c declares the output \.agent-factory\/units,/)
 })
+
+test('each fan-out reuses only verified inputs and gives each unit a copy', async () => {
+  const id = sha('ok')
+  let reads = 0
+  const store = { async get() {
+    reads++
+    if (reads === 1) throw new Error('offline')
+    if (reads === 2) return null
+    if (reads === 3) return bytes('corrupt')
+    return bytes('ok')
+  } }
+  const start = () => unitInputs(async () => [], { a: { x: id }, b: { y: id } }, store)
+  const run = start()
+  const pair = () => Promise.all([run(unit('1', ['a'])), run(unit('2', ['b']))])
+  for (const re of [/offline/, /missing/, /SHA-256/]) await assert.rejects(pair(), re)
+  const [x, y] = await pair()
+  x[0]!.data[0] = 0
+  assert.deepEqual(y[0]!.data, bytes('ok'))
+  y[0]!.data[0] = 0
+  assert.deepEqual((await run(unit('3', ['a'])))[0]!.data, bytes('ok'))
+  assert.equal(reads, 4)
+  await start()(unit('4', ['a']))
+  assert.equal(reads, 5)
+})
+
+test('the artifact cache evicts old inputs after 512 entries', async () => {
+  const values = new Map(Array.from({ length: 513 }, (_, i) => [sha(String(i)), bytes(String(i))] as const))
+  let reads = 0
+  const store = { async get(id: string) {
+    reads++
+    return values.get(id) ?? null
+  } }
+  const fetched = Object.fromEntries([...values.keys()].map((id, i) => [String(i), { x: id }]))
+  const run = unitInputs(async () => [], fetched, store)
+  for (const target of Object.keys(fetched)) await run(unit('u', [target]))
+  await run(unit('u', ['512']))
+  assert.equal(reads, 513)
+  await run(unit('u', ['0']))
+  assert.equal(reads, 514)
+})

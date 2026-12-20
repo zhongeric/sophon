@@ -52,6 +52,7 @@ const agentsKey = 'usage.agents'
 const sumsKey = 'usage.sums'
 const modelAgentsKey = 'usage.model-agents'
 const computeKey = 'compute'
+const computePrefix = 'compute:'
 const budgetKey = 'budget'
 const priceFields = ['input', 'cached_input', 'cache_write', 'output'] as const
 
@@ -150,20 +151,38 @@ export function checkPriced(models: string[], prices: Prices): void {
 export function startCompute(ledger: Ledger, key: string, step: string, instance: InstanceSpec | null, at = Date.now()): void {
   const record = computeRecord(ledger)
   if (record.entries[key]) return
+  if (ledger.keys) {
+    const id = computePrefix + key
+    if (!ledger.get(id)) ledger.put(id, { step, instance, startedAt: at })
+    return
+  }
   ledger.put(computeKey, { entries: { ...record.entries, [key]: { step, instance, startedAt: at } } } satisfies ComputeRecord)
 }
 
 /** Records the end of a metered command. The first end stays, so that a replay does not add seconds. */
 export function finishCompute(ledger: Ledger, key: string, at = Date.now()): void {
   const record = computeRecord(ledger)
-  const entry = record.entries[key]
+  const id = computePrefix + key
+  const entry = (ledger.keys ? ledger.get<ComputeEntry>(id) : undefined) ?? record.entries[key]
   if (!entry || entry.endedAt !== undefined) return
+  if (ledger.keys) return ledger.put(id, { ...entry, endedAt: at })
   ledger.put(computeKey, { entries: { ...record.entries, [key]: { ...entry, endedAt: at } } } satisfies ComputeRecord)
+}
+
+/** Include commands from legacy snapshots, with any later per-command updates taking precedence. */
+export function computeEntries(ledger: Ledger): ComputeEntry[] {
+  const entries = { ...computeRecord(ledger).entries }
+  for (const id of ledger.keys?.() ?? []) {
+    if (!id.startsWith(computePrefix)) continue
+    const entry = ledger.get<ComputeEntry>(id)
+    if (entry) entries[id.slice(computePrefix.length)] = entry
+  }
+  return Object.values(entries)
 }
 
 /** The compute rows of the run. An entry without an end counts until `now`, because its container still runs. */
 export function computeOf(ledger: Ledger, now = Date.now()): ComputeRow[] {
-  return Object.values(computeRecord(ledger).entries).map((entry) => ({
+  return computeEntries(ledger).map((entry) => ({
     step: entry.step,
     instance: entry.instance,
     seconds: Math.max(0, ((entry.endedAt ?? now) - entry.startedAt) / 1000),
