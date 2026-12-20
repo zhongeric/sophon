@@ -74,6 +74,19 @@ after(async () => {
   await mock?.close()
 })
 
+// Runs posts the summary before it commits the final state, so a restart can finish the post.
+// Observe both on the same run within the original deadline. Any state other than running is final for this check.
+async function finishedReport(run: string, mark = 0) {
+  return until(async () => {
+    await answer()
+    const result = mock.state.comments.slice(mark).find((entry) => entry.issue === 5 && entry.body.startsWith('# Research run:'))
+    if (!result) return undefined
+    const latest = (await status(5)).runs[0]
+    assert.equal(latest?.run, run, describe())
+    return latest?.state === 'running' ? undefined : result
+  }, 240_000, describe)
+}
+
 test('on Cloudflare, a domain command that runs longer than an alarm call pauses the run, lives through a Worker restart, and starts one time', { timeout: 600_000 }, async () => {
   const started = (await (await fetch(`${worker.url}/research/acme/app/5`, { body: '{}', headers, method: 'POST' })).json()) as { run: string; started: boolean }
   assert.equal(started.started, true)
@@ -101,14 +114,7 @@ test('on Cloudflare, a domain command that runs longer than an alarm call pauses
   assert.deepEqual(knownStarts(), job)
 
   writeFileSync(gate, '')
-  const result = await until(
-    async () => {
-      await answer()
-      return mock.state.comments.find((entry) => entry.issue === 5 && entry.body.startsWith('# Research run:'))
-    },
-    240_000,
-    describe,
-  )
+  const result = await finishedReport(started.run)
   assert.match(result.body, /^# Research run: READY/, describe())
   assert.equal((await status(5)).runs[0]?.state, 'passed')
   // Each calibration round has a clean directory of its own, and known started one time in each.
@@ -145,10 +151,7 @@ test('on Cloudflare, automatic retries keep the lost-job limit, the run waits 30
     const mark = mock.state.comments.length
     const resumed = await fetch(`${worker.url}/runs/acme/app/5/resume`, { headers, method: 'POST' })
     assert.deepEqual(await resumed.json(), { reason: 'started the run again from its ledger after the error', resumed: true, state: 'queued' })
-    const result = await until(async () => {
-      await answer()
-      return mock.state.comments.slice(mark).find((entry) => entry.issue === 5 && entry.body.startsWith('# Research run:'))
-    }, 240_000, describe)
+    const result = await finishedReport(stopped.run, mark)
     assert.match(result.body, /^# Research run: READY/, describe())
     assert.equal((await status(5)).runs[0]?.state, 'passed')
     assert.ok(knownStarts().length - before > 3)
