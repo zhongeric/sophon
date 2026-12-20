@@ -40,10 +40,10 @@ export async function releaseCandidate(book: Notebook, runDir: string, hypothesi
   const base = row(state.input).base
   if (typeof base !== 'string') throw new Error('missing run base')
   const config = await readAt(book.dir, base, '.agent-factory.json')
-  const { confirmation, ...research } = row(JSON.parse(config).research)
-  const holdout = row(confirmation).sha256
-  if (typeof holdout !== 'string') throw new Error('missing preregistered confirmation hash')
-  const domain = await loadResearchDomain(parseResearchConfig(research, 'run base'), gitTree(book.dir, base).files, 'run base')
+  const research = parseResearchConfig(row(JSON.parse(config).research), 'run base')
+  const holdout = research.confirmation?.sha256
+  if (!holdout) throw new Error('missing preregistered confirmation hash')
+  const domain = await loadResearchDomain(research, gitTree(book.dir, base).files, 'run base')
   const artifacts = nodeArtifacts(dir)
   const result = await candidate({
     run: basename(dir), hypothesis, state, holdout, checklist: domain.checklist,

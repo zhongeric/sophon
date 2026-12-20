@@ -35,8 +35,8 @@ Send `Authorization: Bearer <ADMIN_TOKEN>` on every request. Never put a token i
 underscores or hyphens. For example, with a configured Worker and credentials in environment variables,
 
 ```sh
-run="$WORKER_URL/swarm/acme/app/5/subtraction-1"
-curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" \\
+run="$FACTORY_URL/swarm/acme/app/5/subtraction-1"
+curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" \
   --json '{"model":"claude-opus-5-5","calls":128,"jobs":64}' "$run"
 curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" "$run"
 curl --fail-with-body -H "Authorization: Bearer $ADMIN_TOKEN" "$run/report"

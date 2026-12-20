@@ -193,6 +193,9 @@ async function study(t: TempOwner, mode: string) {
     env,
     channel: memoryChannel({ pick: mode === 'multi' ? '/answer\nQ1: a, c' : '/answer\nQ1: a' }).channel,
     dispatch: scriptedDispatch(worker(mode), turns),
+    ...(mode === 'offline' ? { scanBoxes: (local: import('../src/core/fanout.ts').ScanBoxes) => ({
+      ...local, async start() { throw new Error('no isolated pool') },
+    }) } : {}),
     ...(mode === 'scale' ? { scanBoxes: (local: import('../src/core/fanout.ts').ScanBoxes) => ({ ...local, pollMs: 10 }) } : {}),
   })
   if (mode === 'wrong-hash' || mode === 'duplicate') {
@@ -241,6 +244,12 @@ test('screening isolates providers, binds votes and trials, reproduces after rev
   assert.equal(lost.status, 'blocked')
   assert.match(lost.report, /missing or changed confirmation evidence/)
   assert.equal(turns.length, before)
+})
+
+test('a notebook without setup must prove that private scan isolation works before spending on models', async t => {
+  const { input, run, turns } = await study(t, 'offline')
+  await assert.rejects(run(input.runId), /no isolated pool/)
+  assert.equal(turns.length, 0)
 })
 
 test('a private partition mismatch stops before any model work', async t => { await study(t, 'wrong-hash') })

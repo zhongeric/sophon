@@ -51,6 +51,8 @@ Options:
   --hands                Give plan and program agents a disposable offline Docker shell for one turn
   --host-machine         Run the oracles on this machine, not in a Docker container of containers/build
 
+Choose review, hands and delivery when starting a run. A resume keeps these settings.
+Hands require Docker and cannot run with --host-machine.
 The units can use each allowed model of a provider that has a credential.
 
 Environment: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, ALLOWED_MODELS (model IDs, comma-separated),
@@ -82,6 +84,10 @@ async function main(shown: HostTerminal): Promise<number> {
     console.log(usage)
     return 0
   }
+  if (values.ask !== undefined && values['ask-file'] !== undefined)
+    throw new StopError('choose --ask or --ask-file')
+  if (values.run && [values.ask, values['ask-file'], values.base, values.repo, values.models, values.parallel].some(v => v !== undefined))
+    throw new StopError('the ask, base, repo, models and parallel limit come from the saved run')
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const runsDir = resolve(values['runs-dir'] ?? fileURLToPath(new URL('../../runs/', import.meta.url)))
   if (values.delivery !== undefined && values.delivery !== 'single' && values.delivery !== 'stacked')
@@ -96,7 +102,7 @@ async function main(shown: HostTerminal): Promise<number> {
   const kept = resumeOptions({ ...values, 'runs-dir': values['runs-dir'] && runsDir }, ['runs-dir', 'slots', 'claude-plan', 'codex-plan', 'host-machine'])
   shown.start(`${started.input.runId}: ${titleOf(started.input.ask)}`, ['--run', started.input.runId, ...kept])
   const credentials: Credentials = {}
-  for (const provider of ['claude', 'codex'] as Provider[])
+  for (const provider of ['claude', 'codex', 'antigravity'] as Provider[])
     try {
       credentials[provider] = credential(provider, { claudePlan: values['claude-plan'], codexPlan: values['codex-plan'] })
     } catch (error) {

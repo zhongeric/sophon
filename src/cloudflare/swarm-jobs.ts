@@ -21,7 +21,7 @@ type State = {
   starts: number
   errors: number
   capacitySince?: number
-  active?: { id: string; deadline: number }
+  active?: { id: string; dir: string; phase: 'setup' | 'command'; deadline: number }
   done?: Outcome
 }
 
@@ -37,7 +37,7 @@ export function swarmPool(env: Env, run: string, input: Frozen, blobs: DataStore
     const key = await jobKey(job)
     const description = await blobs.put(new TextEncoder().encode(JSON.stringify(job)))
     const request = { run, key, description, retry, ticket: crypto.randomUUID() }
-    const id = jobs.idFromName(objectName(run, 'job/' + key))
+    const id = jobs.idFromName(objectName(run, 'job/v2/' + key))
     let delay = 250
     for (;;) {
       const reply = await jobs.get(id).poll(request)
@@ -123,7 +123,9 @@ export class SwarmJobs extends DurableObject<Env> {
       return null
     }
     if (!state.done) {
-      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000)
+      // A reset inside step() leaves only its watchdog. An interested caller can poll sooner.
+      const wake = await this.ctx.storage.getAlarm()
+      if (wake === null || wake > Date.now() + 5000) await this.ctx.storage.setAlarm(Date.now() + 1000)
       return null
     }
     const { result, overlay } = state.done
@@ -160,7 +162,13 @@ export class SwarmJobs extends DurableObject<Env> {
     if (!bytes) throw new Error('missing job')
     const job: Description = JSON.parse(new TextDecoder().decode(bytes))
     if (job.image !== this.env.SWARM_IMAGE || await jobKey(job) !== key) return failed('job contract changed')
-    if (result && active) return collect(box, active.id, job, blobs, result)
+    // The oracle can observe only a command exit. A nonzero setup exit proves nothing about the base.
+    if (result && active) {
+      if (active.phase === 'command') return collect(box, active.dir, job, blobs, result)
+      if (result.exit_code !== 0) return failed('setup failed before the command')
+      if (!await owner.available()) return failed('run is stopped')
+      return this.startPhase(state, box, active.dir, 'command', job.command, job.timeoutMs)
+    }
     if (state.starts >= 3) return failed('the machine lost the command three times')
     if (!await owner.available()) return failed('run is stopped')
     // Never reuse the machine of a failed attempt for its flaky retry.
@@ -181,11 +189,15 @@ export class SwarmJobs extends DurableObject<Env> {
     const tree = await checkout(job, blobs)
     const id = 'swarm-' + crypto.randomUUID()
     await syncTree(box, tree, id, null)
+    return this.startPhase(state, box, id, job.setup ? 'setup' : 'command', job.setup || job.command, job.timeoutMs)
+  }
+
+  private async startPhase(state: State, box: Box, dir: string, phase: 'setup' | 'command', command: string, timeoutMs: number) {
     // A reset between this write and startJob polls first, then replaces a missing checkout with a new one.
-    state.active = { id, deadline: Date.now() + job.timeoutMs + 30000 }
+    const id = dir + '-' + phase
+    state.active = { id, dir, phase, deadline: Date.now() + timeoutMs + 30000 }
     this.ledger.put('state', state)
-    const argv = ['bash', '-c', 'bash -c "$1" && exec bash -c "$2"', 'bash', job.setup || 'true', job.command]
-    await box.startJob(id, argv, { cwd: id, env: boxEnv, timeoutMs: job.timeoutMs })
+    await box.startJob(id, ['bash', '-c', command], { cwd: dir, env: boxEnv, timeoutMs })
     return null
   }
 

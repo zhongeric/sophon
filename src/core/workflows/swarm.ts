@@ -101,7 +101,7 @@ const defaultParallel = 4
 
 /**
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
- * root reports done and its union passes the root oracle, the host opens one draft PR.
+ * root reports done and its union passes the root oracle, the host can deliver the checked union as one or more drafts.
  */
 export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<SwarmResult> {
   if (input.hands && !platform.openHand) throw new StopError('this host cannot isolate manager hands')

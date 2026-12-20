@@ -434,7 +434,9 @@ export async function research(input: ResearchInput, deps: ResearchDeps): Promis
   await step(ledger, `setup-check.${input.base}`, async () => {
     const inputs = () => deps.branches.view(input.base).then((tree) => treeInputs(tree, [domain.config.holdout]))
     const scan = sweeps && deps.scanBoxes ? { boxes: deps.scanBoxes, slot: `${input.runId}/setup-check`, inputs } : undefined
-    await checkSetups(deps.config, () => deps.cleanBox(input.base, 'setup-check'), scan)
+    // Probe isolation before any model turn even if this notebook needs no dependencies.
+    const config = domain.config.confirmation && !deps.config.setup ? { ...deps.config, setup: 'true' } : deps.config
+    await checkSetups(config, () => deps.cleanBox(input.base, 'setup-check'), scan)
     return true
   })
   const context: ResearchContext = {

@@ -71,7 +71,7 @@ config and the checks of the confirmed ask.
 ### 4.2 Kinds
 
 - **plan**: submits interfaces, oracle files and child units. The host checks the rails, commits the interfaces and
-  oracle files, runs the strict review on them, and starts the children.
+  oracle files, reviews them when enabled, and starts the children.
 - **program**: submits a script, its shards and an oracle mode. The host runs the script on each shard, then the
   oracle, and sends the failed shards to the agent in one report.
 - **build**: submits an overlay in its scope. The host runs the oracle on the base tree with the overlay, and sends a
@@ -138,7 +138,7 @@ to the plan that froze the file, which answers all its requests in one turn: a n
 - **Versions.** The first `start` gives version 1. `interfaces` with a reason moves the draft into the overlay of the
   plan and gives the next version, which the record of the plan keeps. The host refuses it when the draft changes
   nothing.
-- **After a new version**, the strict review loop reads the interface diff. Each idle child with a `done` report runs
+- **After a new version**, optional reviewers read the interface diff. Each idle child with a `done` report runs
   its oracle again on its overlay, or its union for a manager. A failure adds a `failed` report with the version and
   the output, which `wait_reports` accepts. A busy child gets the new version in its oracle runs and next turn.
 - **No loop.** The run fails when the root reports `blocked` with questions 3 times in a row with no change between.
@@ -160,10 +160,10 @@ The host checks each rule.
 - **Each tool call:** a manager directs only its own children. Siblings never send messages to each other. Build
   units have no direction tools, and subagents cannot call them or `report` (SD14).
 - **Each `done` report:** the static rules of the matched profiles pass on the changes of the unit itself.
-- **Before the children start:** the strict review loop passes on the interfaces and the oracle files.
-- **The union:** a build unit with a strict path (D20) gets the strict review loop, not a sample.
+- **Before the children start** with `--review`, reviewers check interfaces and oracle files.
+- **The union** requires a full review for a strict path (D20). Without `--review`, that path is refused.
 - **`report`:** a manager answers each sample finding: fixed, with the change, or skipped, with the reason.
-- **Each job:** no secret and no network. Its token reads only the blobs of its tree.
+- **Isolation** depends on the machine. Worker swarm jobs and manager hands run offline. Use trusted check commands for Node jobs.
 
 ## 6. Logs and views
 
@@ -183,7 +183,7 @@ Cloudflare, and an actor in the process on Node.
 
 ## 7. Trees
 
-- **Blobs** are bytes with their SHA-256 as their name: in R2 on Cloudflare, and in a directory on Node (`DataStore`).
+- **Blobs** are bytes with their SHA-256 as their name: in chunked SQLite storage on the Worker and in a directory on Node (`DataStore`).
 - **A tree** is a manifest: a sorted map of paths to blob IDs and modes. It is a blob, so its ID is its hash.
 - **An overlay** is the changes of one unit to its base tree: a manifest of changed paths, and the deleted paths.
 - **The workspace** of an agent is the in-process shell over the base tree and its overlay, which is the only part
@@ -212,10 +212,9 @@ type JobResult = { exit_code: number | null; output: string; outputs: string | n
 
 ### 8.2 The pool
 
-- Machines take jobs from a queue, which prefers a free machine with the base of the job. A machine gets only the
-  blobs that are not in its cache.
-- The setup of a repository is a job, except on Node. Its key includes the hashes of the lock files, and its output is
-  an archive. Thus the pool runs each setup one time.
+- The Node pool reuses checkouts. The Worker keeps a job object for each run and job key.
+- Worker setup runs offline as a separate phase before the command. A failed setup gives no baseline evidence.
+  The host keeps the active phase and job ID across restarts.
 - The pool size is a setting. A job waits when the capacity refuses a start.
 - A manager submits at most 8 calls at a time for each batch of baselines, program shards, interface checks or
   assembled checks. The Node CLI raises this to `--slots` when larger. The pool still runs at most `--slots` jobs.
@@ -369,6 +368,14 @@ At a ready or failed result, the host writes `swarm-metrics.json` next to `repor
   Each attempt checks all current obligations, including on a repeated revision. `lastFailure` keeps the revision,
   count and up to 10 owner IDs of the last rejection, also after a successful repair.
 
+### 13.2 Measure the scheduler locally
+
+Run `node --disable-warning=ExperimentalWarning scripts/scale.ts --units 10000 --json`.
+The three-level fixture rounds to 10,187 units. One development run reached READY with 21,361 messages,
+362,265 ledger rows, 160,448,512 bytes on disk and 31.4 MiB peak sampled heap. It took 255.3 seconds
+excluding forced garbage collection, with other tests on the same host. This checks the scheduler only.
+No model calls, build jobs or comparison to a different revision enter this number.
+
 ## 14. Decisions
 
 | # | Conflict | Decision |
@@ -383,7 +390,7 @@ At a ready or failed result, the host writes `swarm-metrics.json` next to `repor
 | SD8 | One box for each run, hands for all agents, or a job pool | A pool of jobs, with keys from their inputs. A machine runs only implementation or research work. A plan or program agent can get a nanocode hand for one turn. |
 | SD9 | Turns fit in one alarm call (D12), or a reset is normal | Normal. A job runs to its end when its caller stops (section 8.1). D12 stays for the current workflows until S4. |
 | SD10 | Cheap models for build units, or frontier models | One allowed list for all workflows (section 9.1). Each unit names its model. |
-| SD11 | One PR for each run, or for each subtree | The root interfaces first, then one PR for each subtree of a child of the root. Only the user or the `merge` permission merges. |
+| SD11 | One PR for each run, or for each subtree | Node defaults to one draft. Stacked drafts start with root interfaces and combine subtrees until their checks pass. The user merges. |
 | SD12 | A budget for each subtree, or for the run | One for the run (G6). Units and subtrees meter their spend, with no limit (SG15). |
 | SD13 | Each unit asks the user, or the tree answers first | The manager answers `run` questions, and the host for the root, with the recommendation (D11). The host removes duplicate `user` questions. |
 | SD14 | nanocode subagents in swarm agents, or none | Inside a unit only. Subagents share the workspace, scope, oracle and session of their unit, so their messages stay in it. They cannot call the direction tools or `report`, so hub and spoke holds between units. |

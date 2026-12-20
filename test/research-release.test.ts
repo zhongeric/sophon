@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { approval, candidate, digest, outreachPolicy, prepare, type ReleaseInput } from '../src/core/research-release.ts'
-import { merged, release, researchSnapshot } from '../src/node/release.ts'
+import { nodeArtifacts } from '../src/node/artifacts.ts'
+import { git } from '../src/node/git.ts'
+import { merged, release, releaseCandidate, researchSnapshot } from '../src/node/release.ts'
 import { journal, publish, type Notebook } from '../src/node/research-outreach.ts'
+import { notebook, sweepConfig } from './support/research.ts'
 import { tempDir } from './support/temp.ts'
 
 const repository = 'owner/lab'
@@ -19,10 +22,15 @@ const pin = '2'.repeat(64)
 const now = new Date('2026-12-20T11:00:00Z')
 const tick = new Date('2026-12-20T11:00:02Z')
 const step = (result: unknown) => ({ result })
-const runAndBase = { version: 1, run, base, head }
+const markdown = '# Prereg hyp-001 v1\nKnown recall: 0.8\n'
 const identity = { holdout, trials: 10 }
 
-async function fixture(change?: 'quote' | 'index' | 'reproduction' | 'prereg' | 'wrong final' | 'wrong table' | 'no claims' | 'uncited' | 'unlisted' | 'foreign freeze') {
+async function fixture(
+  change?: 'quote' | 'index' | 'reproduction' | 'prereg' | 'wrong final' | 'wrong table' | 'no claims' | 'uncited' | 'unlisted' | 'foreign freeze',
+  revisions = { base, final, head },
+) {
+  const { base, final, head } = revisions
+  const runAndBase = { version: 1, run, base, head }
   const data = new Map<string, Uint8Array>()
   const save = async (item: unknown) => {
     const text = JSON.stringify(item) + '\n'
@@ -30,10 +38,9 @@ async function fixture(change?: 'quote' | 'index' | 'reproduction' | 'prereg' | 
     data.set(id, Buffer.from(text))
     return id
   }
-  const markdown = '# Prereg hyp-001 v1\nKnown recall: 0.8\n'
   const prereg = await digest(markdown)
   const path = 'prereg/hyp-001-v1.md'
-  const frozen = { hypothesis, path, version: 1, commit: 'd'.repeat(40), sha256: prereg }
+  const frozen = { hypothesis, path, version: 1, commit: base, sha256: prereg }
   const description = 'red dwarf star'
   const row = { designation: description }
   const table = await save({ candidates: [row] })
@@ -110,6 +117,44 @@ test('R3 builds an exact release from a frozen, reproduced, reviewed and confirm
   assert.match(result.publication.issue.body, /Holdout attempt: 1/)
   for (const id of data.keys()) assert.ok(result.publication.evidence.includes(id), id)
   assert.doesNotMatch(result.publication.issue.body, /red dwarf star|Known recall|private|localhost/)
+})
+
+test('release previews the private confirmation protocol pinned to the run base, ignoring working tree edits', async t => {
+  const sweep = sweepConfig()
+  const research = {
+    ...sweep, calibration_policy: 'frozen',
+    commands: { ...sweep.commands, evaluate: 'evaluate {selection} {holdout}' },
+    confirmation: { sha256: holdout, batch_size: 2, max_candidates: 2, reproduce: 'replay {selection} {holdout}' },
+  }
+  const config = { checks: { smoke: 'true' }, research }
+  const { repo, base } = notebook({
+    config,
+    committed: { 'research/checklist.md': '- artifact check\n', 'prereg/hyp-001-v1.md': markdown },
+    uncommitted: { '.agent-factory.json': '{}' },
+  })
+  // The dossier binds the selection and result. The reproduction receipt also binds the subsequent dossier commit.
+  const selection = await fixture(undefined, { base, head: base, final })
+  const path = 'dossier/hyp-001.md'
+  mkdirSync(join(repo, 'dossier'))
+  writeFileSync(join(repo, path), await selection.input.read(base, path))
+  await git(repo, 'add', path)
+  await git(repo, 'commit', '-q', '-m', 'synthetic dossier')
+  const main = (await git(repo, 'rev-parse', 'HEAD')).trim()
+  const { input, data, confirmation } = await fixture(undefined, { base, head: base, final: main })
+  const dir = join(tempDir(t, 'release-'), run)
+  mkdirSync(dir)
+  const state = { ...input.state, repo }
+  writeFileSync(join(dir, 'state.json'), JSON.stringify(state))
+  writeFileSync(join(dir, 'state.log.jsonl'), Object.entries(state).map(([key, value]) => JSON.stringify({ key, value }) + '\n').join(''))
+  writeFileSync(join(dir, 'report.md'), input.report)
+  const artifacts = nodeArtifacts(dir)
+  for (const bytes of data.values())
+    await artifacts.put(bytes, { source: { command: 'fixture' }, media_type: 'application/json', labels: {} })
+  const book: Notebook = { dir: repo, policy, main, pin, config: '', async api() { throw new Error('unexpected API call') } }
+  const result = await releaseCandidate(book, dir, hypothesis)
+  assert.equal(result.final, main)
+  assert.ok(result.publication.evidence.includes(confirmation.verified))
+  assert.ok(result.publication.evidence.includes(await digest(JSON.stringify(config))))
 })
 
 test('release refuses incomplete, stale or inconsistent evidence at each link', async () => {

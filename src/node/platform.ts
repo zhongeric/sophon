@@ -33,6 +33,7 @@ import { nodeJobPool } from './job-pool.ts'
 import { leaseIdentity, vastLeases } from './leases.ts'
 import { fileLedger, swarmLedger } from './ledger.ts'
 import { localMachine, privateDockerMachine, type ImageMachine, type MachineFactory, type PrivateMachineFactory } from './machine.ts'
+import { privateScanBoxes } from './private-scan.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
 import { privateHoldout } from './research-holdout.ts'
 import { vastApi } from './vast.ts'
@@ -391,6 +392,7 @@ export type NodeResearchOptions = {
   machine?: MachineFactory
   /** A trusted host can supply another isolated evaluation machine. The CLI uses a sealed Docker machine. */
   privateMachine?: PrivateMachineFactory
+  privateScans?: typeof privateScanBoxes
 }
 
 /**
@@ -430,6 +432,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
   }
   // The sweep fetch jobs reach the network only through this proxy, which keeps the response bodies in the data store.
   const sweep = domain.config.sweep
+  const pool = domain.config.confirmation ? options.privateScans ?? privateScanBoxes : localScanBoxes
   const scanEgress = sweep
     ? sweepEgressHandler({ egress: researchEgress(domain), host: { ...egress, bodies: data }, log: options.log, limit: rateLimiter(sweep.fetch_rate) })
     : undefined
@@ -485,7 +488,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr) })
     },
     domain,
-    scanBoxes: localScanBoxes(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
+    scanBoxes: pool(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
     leases: vastKey ? { vast: vastLeases({ runId: input.runId, api: vastApi(vastKey), identity: leaseIdentity(join(dir, 'lease-ssh')), log: options.log }) } : {},
     data,
     compute: { runBox: null },

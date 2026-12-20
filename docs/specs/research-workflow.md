@@ -100,8 +100,8 @@ each issue with `/go` and its digest. Only a separate label starts a program. [S
 - **Measure completeness and false positives with injections:** the domain `inject` command. The dossier requires
   its outputs.
 - **Write thresholds and predictions before the data:** stage 4 freezes the prereg. The domain config on the base branch
-  defines the holdout. The egress refuses the holdout to agents from the start of the run, and to box commands only
-  after RG1. Only `evaluate` (stage 10) and `reproduce` (stage 11) read it.
+  defines public exclusions. Agent egress and private sweep fetches enforce them from the start (RG1).
+  Only the trusted evaluator and the private reproducer receive the external partition.
 - **A fresh session challenges the analysis:** skeptics are new sessions that never see the conversation of the
   analyst. Late skeptics use the other model family.
 - **Reproduce:** each fetch is an artifact with its URL, query, time and hash. `reproduce` runs before the dossier PR.
@@ -240,7 +240,9 @@ The last line of a command output that is not empty is a JSON object:
   paths, the host does not run the calibration again (stages 6 and 9).
 - A timeout, a malformed last line or a non-zero exit fails the round, subject to the verified gate and service
   rules below. The ledger keeps the output tail.
-- Exit code 75 (EX_TEMPFAIL) is not a failure: an outside service that the command needs did not answer after the
+- The private evaluator and reproducer each spend their reservation before setup. Any failure, including exit
+  75, stops the private test. Never retry a private observation to change the outcome.
+- For public commands, exit code 75 (EX_TEMPFAIL) means an outside service that the command needs did not answer after the
   retries of the command, for example a timeout, a lost connection or an HTTP 5xx (RD11). The step does not end, and the
   run runs it again after 10 minutes. The Node host waits in its process for up to 24 hours, then pauses the run (exit
   3), and `--run` resumes it. On Cloudflare, the run pauses, and its alarm tries again 10 minutes later. A unit or a
@@ -367,7 +369,7 @@ These measurements concern implementation repair. They do not establish that a h
 ## 8. Trust boundary
 
 - **Agents** reach the network only through the host egress (section 6.2): GET and query requests to the domain origins.
-- **Sweep fetch jobs** get the host proxy with the holdout lock and `fetch_rate`. Ordinary local scan processes require trusted commands.
+- **Sweep fetch jobs** get the host proxy with the holdout lock and `fetch_rate`. Ordinary local scan processes require trusted commands. Private scans use a network-disabled Linux container with a single socket for a fetch.
 - **The box** reaches the network directly (`enableInternet`), for setup (RG1).
 - **Web search** runs at the provider outside the egress (RD9, RG10). Confirmation disables it.
 - **Archive credentials** stay in the egress, as model keys stay in the dispatch.
@@ -381,15 +383,15 @@ These measurements concern implementation repair. They do not establish that a h
 | --- | --- | --- |
 | RD1 | A swarm that agents steer, or fan-out that the host schedules | The host schedules. Agents get bounded subagents in a turn. |
 | RD2 | Agents that look at each target, or code that sweeps | Code sweeps. Agents write the search, screen and vet. |
-| RD3 | Blinding by prompt, or by data access | By data access: the domain config defines the holdout, and the egress locks it (section 4). Only the host evaluates it (stage 10). Web search is outside the lock (RD9). |
+| RD3 | Blinding by prompt, or by data access | By data access: the domain config defines the holdout, and the egress locks it (section 4). Only the host evaluates the private partition (stage 10). Confirmation disables provider search (RD9). |
 | RD4 | What counts as evidence | An artifact that a recorded command or fetch made, with a quote. |
 | RD5 | PASS means a discovery, or a calibrated result | A calibrated result. |
 | RD6 | The domain in agent-factory, or in the notebook | In the notebook. agent-factory holds only the workflow, the roles and the rails. |
 | RD7 | Local or Cloudflare first | Cloudflare. Local for tests and development. |
 | RD8 | One model tier, or tiers | One allowed list for all workflows (SD10 of the swarm spec). The family swap applies to skeptics. |
-| RD9 | Web search for research roles: off under the holdout lock, or open | Open. Web search runs at the provider, outside the egress and the lock. The user accepts that it can reach holdout data (RG10). |
+| RD9 | Web search for research roles: off under the holdout lock, or open | Open for public runs. Provider search is outside the lock (RG10). Disable it for confirmation. |
 | RD10 | A blocked run keeps its work local, or publishes it | Publishes it. The progress of each run is visible to later runs: a record on the base branch, and the branch and a draft PR of a run with a frozen prereg. A later run builds on it, and does not repeat a dead end. |
-| RD11 | An outside service that does not answer: a failed round, or a wait | A wait. A domain command exits 75, and the host runs the step again later (section 6.3). A slow or down archive is not a result of the research, so it never ends a run as blocked. The domain says which failures are temporary, so the host needs no rule of any archive. |
+| RD11 | An outside service that does not answer: a failed round, or a wait | For public commands the host waits and retries exit 75 (section 6.3). Private commands stop on any failure. A slow or down archive is not a result of the research, so it never ends a run as blocked. The domain says which failures are temporary, so the host needs no rule of any archive. |
 | RD12 | A failed setup: a failed round, or a stop of the run | A stop, with the cause. A setup is the environment of the run: a version that does not match or a missing tool is never a research result, and the builder cannot fix it. The run checks the setup on each kind of machine before its first turn, so that such an error stops it in the first minutes and not after hours of work. |
 | RD13 | A unit over its time limit: a failed attempt, or a longer limit | A longer limit. Rented machines of one type differ in speed by 3 to 5 times (the CPU leases of droplet runs R3 and R4), and the expected time of a unit comes from the domain before it sees the data. A slow machine is the environment of the run, not a failed unit, so each timeout doubles the next limit, and only a timeout at the largest limit counts. |
 
@@ -397,7 +399,7 @@ These measurements concern implementation repair. They do not establish that a h
 
 | # | Gap | Default |
 | --- | --- | --- |
-| RG1 | The network access of the box | The holdout lock applies to agents only, and a box command can send notebook or holdout data out of the run. The fix: after setup, the box reaches the network through the host egress. Until then, the report says so. |
+| RG1 | The network access of the box | General command boxes still have network access. Trust the base and setup. Private evaluation and reproduction run offline. Local confirmation scans use isolated containers and a fetch-only route to the host proxy. |
 | RG2 | Cost (G6) | A budget for each program, set at intake, for the model cost from `MODEL_PRICES` only. As G6 and D23: a notice at the budget and at each doubling of it, with no pause and no stop. |
 | RG3 | Data volume | No mirrors: runs fetch queries, cutouts and per-target data, never a whole archive. Artifacts over a size limit stay on the box, with their hash as the name. Sweep data files go to the data store by SHA-256 (section 7). Their provenance records stay in the run artifacts (SQLite on Cloudflare). |
 | RG4 | Archives change | Each fetch records its hash and time (section 4). `reproduce` reports a drift. |
@@ -405,10 +407,17 @@ These measurements concern implementation repair. They do not establish that a h
 | RG6 | Submission to outside bodies | Node release verifies a merged, reproduced candidate and an authorized `/go` for one exact issue. |
 | RG7 | New developments: papers, alerts and data releases | Node scout (section 3), with a weekly preview and separate approval. |
 | RG8 | Large sweeps on a rented machine | `research.placement.sweep` puts the sweep units on leases from a Node host (section 7, machines spec). A Cloudflare host has no leases (MG1). |
-| RG9 | Programs in one notebook share the holdout | After the first outcome, the holdout is not blind to later programs. The dossier reports the count of holdout tests across the notebook. |
-| RG10 | Web search and the holdout | The lock cannot refuse the holdout to web search, and the egress does not log it (RD9). The report says so. |
+| RG9 | Programs in one notebook share the holdout | A Git clone reserves one evaluation and its verification per private digest. The dossier gives the local test number. A fresh clone cannot detect prior use elsewhere. |
+| RG10 | Web search and the holdout | The lock cannot check provider searches (RD9). Confirmation disables them. The report states which policy applied. |
 | RG11 | Sweep egress on Cloudflare | Container interception needs an authenticated route to the run egress with the holdout lock, rate control and provenance at each hop. Until verified, the Worker refuses sweeps before the first turn. |
 | RG12 | A run that never reaches an end: a lost host, a kill, or a stop error | It has no record. A resume that ends the run writes it. The owner writes the record of a run that is not resumed. |
+
+### Local confirmation check
+
+The [private confirmation fixture](research-confirmation.md) ran 2,000 synthetic targets through the host,
+including a plan longer than the command output limit. The host counted 2,020 trials, ran ten primary
+screening sessions and one independent follow-up, recovered the planted row and verified reproduction.
+This used local processes, scripted models and synthetic private data. Use the separate Docker tests for isolation.
 
 ## 11. Build plan
 

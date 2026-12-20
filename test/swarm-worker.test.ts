@@ -80,21 +80,34 @@ const launchSteps = [
   }),
   call('wait_reports', {}),
 ]
+// Wait for detached commands even if a busy local Worker takes more than one default SDK yield interval.
+const cell = (text: string) => ({ cell: '// @exec: {"yield_time_ms":120000}\n' + text })
 const launch = launchSteps.join('\n')
 
-test('real Worker starts an authenticated NanoCode swarm, recovers a question and exports a checked union', { timeout: 360000 }, async t => {
-  const { repo } = developRepo()
+test('real Worker starts an authenticated NanoCode swarm, recovers a question and exports a checked union', { timeout: 600000 }, async t => {
+  const setup = 'test ! -f test/setup-fail.test.ts'
+  const { repo } = developRepo({
+    stack: 'TypeScript', setup, checks: { smoke: 'true' },
+    tests: { pattern: '\\.test\\.ts$', command: 'env -u NODE_TEST_CONTEXT node --test {tests}' },
+  })
+  let failingSetup = false
   let root = 0
   const mock = await mockServices(repo, {
     owner: 'acme', name: 'app', botLogin: 'factory-bot', issues: { 5: { title: 'Add sub', body: 'Implement subtraction.' } },
     script(turn) {
+      if (failingSetup) {
+        if (turn.output === null) return cell(launch.replaceAll(testPath, 'test/setup-fail.test.ts'))
+        if (turn.output.includes('no baseline result')) return cell(call('report', { status: 'failed', summary: 'Setup failed.' }))
+        return { text: 'ok' }
+      }
       // A stopped SDK cell can leave its file write, but no start. Retry the operation on its original input.
-      if (turn.output?.includes('start your units first')) return { cell: launchSteps.slice(1).join('\n') }
+      if (turn.output?.includes('start your units first')) return cell(launchSteps.slice(1).join('\n'))
+      if (turn.output?.includes('still runs. Wait for its report')) return cell(call('wait_reports', {}))
       if (turn.output !== null) return { text: 'ok' }
-      if (turn.role !== 'root') return { cell: write('src/sub.ts', sources.sub) + '\n' + done }
+      if (turn.role !== 'root') return cell(write('src/sub.ts', sources.sub) + '\n' + done)
       root++
       if (root === 1) return { cell: call('report', { status: 'blocked', summary: 'Need a decision.', questions: [question] }) }
-      return { cell: root === 2 ? launch : call('report', { status: 'done', title: 'Add sub', summary: 'Added sub.' }) }
+      return cell(root === 2 ? launch : call('report', { status: 'done', title: 'Add sub', summary: 'Added sub.' }))
     },
   })
   t.after(() => mock.close())
@@ -119,7 +132,7 @@ test('real Worker starts an authenticated NanoCode swarm, recovers a question an
       const data = await response.json() as { state: string; pending?: { batch: string }; counts: { calls: number; jobs: number } }
       if (data.state === expected) return data
       if (!['running', 'queued', 'paused'].includes(data.state)) assert.fail(JSON.stringify(data) + '\n' + show())
-    }, 90000, show)
+    }, 150000, show)
   }
   for (const path of ['', '/report', '/artifact', '/resume', '/answer', '/cancel'])
     assert.equal((await send(path, 'POST', {}, 'wrong')).status, 401)
@@ -139,7 +152,7 @@ test('real Worker starts an authenticated NanoCode swarm, recovers a question an
   assert.equal((await send('/answer', 'POST', { batch: 'wrong', answers: { Q1: 'Keep' } })).status, 409)
   assert.equal((await send('/answer', 'POST', { batch: paused.pending.batch, answers: { Q1: 'Keep' } })).status, 202)
   // Interrupt the caller while a base check is in flight. The separate job and its answer survive.
-  await until(() => mock.state.jobs[0], 60000, show)
+  await until(() => mock.state.jobs[0], 150000, show)
   await worker.stop()
   worker = await startWorker(vars, { persistTo: worker.persistTo })
   const ready = await state('done')
@@ -153,8 +166,17 @@ test('real Worker starts an authenticated NanoCode swarm, recovers a question an
   const result = await response.json() as { files: { path: string; base64: string }[] }
   assert.equal(Buffer.from(result.files.find(file => file.path === 'src/sub.ts')!.base64, 'base64').toString(), sources.sub)
   assert.ok(!mock.state.requests.some(route => /^POST \/repos\//.test(route)))
-  assert.equal(mock.state.jobs.length, ready.counts.jobs)
   assert.equal(ready.counts.jobs, 2)
+  assert.equal(mock.state.jobs.filter(job => job.id.endsWith('-command')).length, ready.counts.jobs)
+  assert.equal(mock.state.jobs.filter(job => job.id.endsWith('-setup')).length, ready.counts.jobs)
+  const before = mock.state.jobs.length
+  failingSetup = true
+  url = '/swarm/acme/app/5/setup-failure'
+  assert.equal((await send('', 'POST', body)).status, 202)
+  assert.equal((await state('failed')).counts.jobs, 1)
+  assert.deepEqual(mock.state.jobs.slice(before).map(job => job.argv), [['bash', '-c', setup]])
+  assert.equal((await send('/artifact')).status, 409)
+  failingSetup = false
   url = '/swarm/acme/app/5/limit'
   assert.equal((await send('', 'POST', { calls: 1 })).status, 202)
   assert.equal((await state('stopped')).counts.calls, 1)
