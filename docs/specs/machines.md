@@ -183,3 +183,10 @@ A Node [manager hand](swarm-workflow.md#83-nanocode-hands) gets an ephemeral off
 never enter an oracle checkout. [Worker swarms](swarm-worker.md) use a separate pool with offline setup.
 [Private evaluation](research-confirmation.md) uses a trusted checkout on Node, independent of the public
 scan jobs. Keep private data out of machine images, leases, setup commands and run stores.
+
+### Cleanup on a busy lease
+
+One lease runs one job at a time (MD6). When a job ends, the host reads process owners in batches of
+up to 512 entries. It rechecks each matching owner before it stops a remaining job process. A process
+that disappeared or changed owners is left alone. This bounds the number of directory arguments and
+avoids a new shell command for every unrelated process.
