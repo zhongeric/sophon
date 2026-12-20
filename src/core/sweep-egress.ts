@@ -46,6 +46,7 @@ export function sweepEgressHandler(options: SweepEgressOptions): (request: Reque
   const upstream = options.host.fetch ?? fetch
   const limited: typeof fetch = async (input, init) => {
     await options.limit()
+    init?.signal?.throwIfAborted()
     return upstream(input, init)
   }
   const send = egressFetch(agent, { ...options.egress, max_bytes: artifactSizeLimit }, { ...options.host, fetch: limited }, options.log)
@@ -61,7 +62,7 @@ export function sweepEgressHandler(options: SweepEgressOptions): (request: Reque
     const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : new Uint8Array(await request.arrayBuffer())
     let response: Response
     try {
-      response = await send(target, { method: request.method, headers: request.headers, body })
+      response = await send(target, { method: request.method, headers: request.headers, body, signal: request.signal })
     } catch (error) {
       const message = errorMessage(error)
       // egressFetch names secrets, never their values, so a refusal message is safe to give.

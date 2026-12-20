@@ -17,7 +17,9 @@ import type { HostObjects, UnitObjects } from '../unit-objects.ts'
 import { belowBudget, checkPriced, costOf, formatUsd, priceOf, spendOf, usageOf, usageSection, type Prices } from '../usage.ts'
 import { defaultAllowedModels } from './code-review-loop.ts'
 import { checkMetrics, directChild, treeRevision, type Assembly } from './swarm/evidence.ts'
+import { deliverStack, stackSummary, type SwarmStack } from './swarm/delivery.ts'
 import { prompts } from './swarm/prompts.ts'
+import { checkReviews, reviewKey, summarizeReviews, type ReviewLog, type UnitReview } from './swarm/review.ts'
 import { swarmFactory, swarmServices } from './swarm/services.ts'
 import { isActive, keys, rootId, runKeys, runObject, type ChildEntry, type ProgramRun, type UnitRecord, type UnitReport, type UnitSummary } from './swarm/types.ts'
 
@@ -27,6 +29,7 @@ export type SwarmModels = { root: ModelChoice }
 export const defaultSwarmModels: SwarmModels = { root: { provider: 'claude', model: 'claude-opus-5-5', thinking: 'high' } }
 
 export type SwarmInput = {
+  hands?: boolean
   runId: string
   /** The ask, verbatim. */
   ask: string
@@ -35,12 +38,16 @@ export type SwarmInput = {
   baseRef: string
   /** What the run changes, for the report, for example a path and a branch. */
   source: string
+  /** One draft for the union by default. Stacked drafts use the checked prefixes of SD11. */
+  delivery?: 'single' | 'stacked'
   config: RepoConfig
   models: SwarmModels
   /** The models that the run accepts. Default: defaultAllowedModels. */
   allowedModels?: string[]
   /** At most this many agent turns at the same time. */
   parallel?: number
+  /** Require strict reviews and reproducible build samples before delivery. Set when starting the run. */
+  review?: boolean
   /** The cost budget of the run in USD (G6). */
   budget?: number
   /** A budget of the current invocation. It replaces the budget, and the ledger does not record it. */
@@ -52,6 +59,7 @@ export type Delivery = { branch: string; layers: Overlay[]; message: string; tit
 
 /** What the platform supplies. */
 export type SwarmDeps = {
+  openHand?: import('./swarm/hand.ts').OpenHand
   module: WebAssembly.Module
   ledger: Ledger
   files: Files
@@ -70,6 +78,7 @@ export type SwarmDeps = {
   /** Maximum concurrent calls to the job pool per manager operation. Defaults to 8. */
   checkWindow?: number
   /** Writes the final tree on a new branch, pushes it, and opens a draft PR. */
+  stack?: SwarmStack
   deliver(delivery: Delivery): Promise<{ number: number; url: string }>
   clock?: Clock
   /** The least time between two turns of a manager for the reports of its children. Default: 60 s (section 4.3). */
@@ -92,10 +101,21 @@ const defaultParallel = 4
 
 /**
  * A swarm run: the root agent plans, starts units and directs them with tools that the host checks (SD1). When the
- * root reports done and its union passes the root oracle, the host opens one draft PR.
+ * root reports done and its union passes the root oracle, the host can deliver the checked union as one or more drafts.
  */
 export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<SwarmResult> {
+  if (input.hands && !platform.openHand) throw new StopError('this host cannot isolate manager hands')
   const { ledger } = platform
+  if (input.delivery === 'stacked' && !platform.stack) throw new StopError('Stacked delivery is unavailable on this platform.')
+  const prior = ledger.get<SwarmInput>('input')
+  // Check identity before recording anything. A changed ask or oracle config would relabel old work as new evidence.
+  if (prior && (prior.runId !== input.runId || prior.base !== input.base || prior.baseRef !== input.baseRef ||
+    prior.ask !== input.ask || prior.source !== input.source || JSON.stringify(prior.config) !== JSON.stringify(input.config)))
+    throw new StopError('a resumed run must keep its original run ID, base, source, ask and oracle configuration')
+  if (prior && !!prior.review !== !!input.review) throw new StopError('a resumed run must keep its original review setting')
+  if (prior && !!prior.hands !== !!input.hands) throw new StopError('a resumed run must keep its original hands setting')
+  if (prior && (prior.delivery ?? 'single') !== (input.delivery ?? 'single'))
+    throw new StopError('a resumed run must keep its original delivery setting')
   const allowed = input.allowedModels ?? defaultAllowedModels
   const rootModel = input.models.root
   if (!allowed.includes(rootModel.model)) throw new StopError(`the root model ${rootModel.model} is outside the allowed list (${allowed.join(', ')})`)
@@ -117,25 +137,29 @@ export async function swarm(input: SwarmInput, platform: SwarmDeps): Promise<Swa
     if (paused !== undefined) throw new PausedError(paused)
     throw new Error('the run is stuck: no unit runs, no report waits, and no question is open')
   }
-  const tree = readTree(objects, ledger, prices)
+  const tree = readTree(objects, ledger, prices, input.review)
   const finish = (status: SwarmStatus, note: string): SwarmResult => {
     const limit = gate.limit()
     const metrics = swarmMetrics(input, ledger, tree, status, limit)
     const text = renderReport(input, ledger, { status, note, pr }, tree, metrics, limit === undefined ? undefined : { limit, spent: gate.spent() }, platform.storage?.())
     platform.files.write('swarm-metrics.json', JSON.stringify(metrics, null, 2) + '\n')
+    if (tree.review) platform.files.write('swarm-reviews.json', JSON.stringify({ version: 1, runId: input.runId, ...tree.review }) + '\n')
     platform.files.write('report.md', text)
     return { status, pr, report: text }
   }
   if (end.status !== 'done') return finish('failed', `The root reported ${end.status}: ${end.summary}`)
   const title = end.title ?? input.runId
+  // A completed delivery skips step('pr') on a resume. Recheck before rewriting its evidence files, too.
+  const union = objects.ledger(rootId).get<Overlay>(keys.union)
+  if (!union || !tree.assembly || tree.assembly.revision !== (await treeRevision(input.base, [union])))
+    throw new StopError('cannot deliver the swarm union without matching assembled evidence')
+  if (tree.incomplete) throw new StopError(`cannot deliver the swarm union: ${tree.incomplete}`)
+  const review = tree.review && await checkReviews(input, objects, ledger, tree.review.units, tree.assembly.revision)
   pr = await step(ledger, 'pr', async () => {
-    // A restart can find a done report before the delivery step. Check the stored evidence again at this boundary.
-    const union = objects.ledger(rootId).get<Overlay>(keys.union)
-    if (!union || !tree.assembly || tree.assembly.revision !== (await treeRevision(input.base, [union])))
-      throw new StopError('cannot deliver the swarm union without matching assembled evidence')
-    if (tree.incomplete) throw new StopError(`cannot deliver the swarm union: ${tree.incomplete}`)
+    if (input.delivery === 'stacked') return deliverStack({ input, objects, platform, jobs: services.deps.jobs, review }, title, prBody(input, tree, end))
     return platform.deliver({ branch: `factory/${input.runId}`, layers: [union], message: title, title, body: prBody(input, tree, end) })
   })
+  if (input.delivery === 'stacked') return finish('ready', stackSummary(ledger))
   return finish('ready', 'The PR is a draft. CI and the review are next.')
 }
 
@@ -155,18 +179,20 @@ type UnitView = {
  */
 type TreeView = {
   assembly?: Assembly
+  review?: ReturnType<typeof summarizeReviews>
   incomplete?: string
   units: UnitView[]
   questions: number
   prices: Prices
   usage: ReturnType<typeof usageOf>
   cost(id: string): number | undefined
-  missingUsage(id: string): boolean
+  missingUsage(id: string): number
   summaryOf(id: string): UnitSummary | undefined
 }
 
-function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeView {
+function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices, reviewEnabled?: boolean): TreeView {
   const units: UnitView[] = []
+  const reviews: UnitReview[] = []
   const assembly = objects.ledger(rootId).get<Assembly>(keys.assembled)
   let incomplete: string | undefined
   let owners = 0
@@ -180,6 +206,7 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
         incomplete ??= `missing done report or passing evidence for ${id}`
     }
     if (!record) return
+    if (reviewEnabled) reviews.push({ owner: id, live, log: own.get<ReviewLog>(reviewKey) })
     const seen = new Set<string>()
     const children = (own.get<string[]>(keys.children) ?? []).flatMap((id) => {
       if (!directChild(record.unit.id, id) || seen.has(id)) throw new StopError(`invalid child ID in the table of ${record.unit.id}`)
@@ -208,7 +235,16 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     return [step, price ? costOf(tokens, price) : undefined] as const
   }))
   const byId = new Map(units.map((view) => [view.record.unit.id, view]))
-  const missingUsage = (id: string) => !costs.has(id) && (byId.get(id)?.record.turns ?? 0) > 0
+  const incompleteReviews = new Map<string, number>()
+  for (const { owner, log } of reviews) {
+    for (const pass of log?.passes ?? []) for (const reviewer of pass.sessions) {
+      if (!costs.has(reviewer)) incompleteReviews.set(owner, (incompleteReviews.get(owner) ?? 0) + 1)
+      const total = costs.get(owner)
+      const spend = costs.get(reviewer)
+      if (costs.has(owner)) costs.set(owner, total === undefined || spend === undefined ? undefined : total + spend)
+    }
+  }
+  const missingUsage = (id: string) => (incompleteReviews.get(id) ?? 0) + Number(!costs.has(id) && (byId.get(id)?.record.turns ?? 0) > 0)
   const cost = (id: string) => costs.has(id) || missingUsage(id) ? costs.get(id) : 0
   const summaries = new Map<string, UnitSummary>()
   // The state of a unit in a summary. The root shows its last report, also after runObject ended it.
@@ -226,7 +262,7 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     const add = (name: string, count: number) => states.set(name, (states.get(name) ?? 0) + count)
     add(shown(view), 1)
     let usd = cost(id)
-    let missing = Number(missingUsage(id))
+    let missing = missingUsage(id)
     let units = 1
     let questions = view.record.state === 'ended' ? 0 : view.record.asked
     for (const child of view.children) {
@@ -248,7 +284,8 @@ function readTree(objects: UnitObjects, ledger: Ledger, prices: Prices): TreeVie
     return summary
   }
   const questions = objects.ledger(runObject).get<unknown[]>(runKeys.questions)?.length ?? 0
-  return { assembly, incomplete, units, questions, prices, usage, cost, missingUsage, summaryOf }
+  const review = reviewEnabled ? summarizeReviews(reviews, units.filter(({ record }) => record.unit.kind === 'build').length) : undefined
+  return { assembly, review, incomplete, units, questions, prices, usage, cost, missingUsage, summaryOf }
 }
 
 /** The result of a unit: its last report, or why it ended. The root shows its last report, also after runObject ended it. */
@@ -300,6 +337,7 @@ function prBody(input: SwarmInput, tree: TreeView, end: UnitReport): string {
     '',
     `Swarm run \`${input.runId.slice(0, 200)}\` has ${tree.units.length} units. The root oracle passed on the union.`,
     ...(tree.assembly ? [`Assembled revision \`${tree.assembly.revision}\`.`] : []),
+    ...(tree.review?.lines ?? []),
     'See report.md in the run directory for all units and their checks.',
   ].join('\n')
   if (tree.units.length > 200) return short()
@@ -308,6 +346,7 @@ function prBody(input: SwarmInput, tree: TreeView, end: UnitReport): string {
     '',
     '<details><summary>Run, oracle and units</summary>',
     '',
+    ...(tree.review?.lines ?? []),
     `agent-factory swarm run \`${input.runId}\` (${input.source}) opened this draft PR. The root oracle passed on the union of the units: ${oracleText(root.unit.oracle)}. Each active unit passed its own oracle.${tree.assembly ? ' The host also checked those oracles on the assembled tree.' : ''}`,
     '',
     ...unitRows(tree.units),
@@ -346,7 +385,7 @@ function swarmMetrics(input: SwarmInput, ledger: Ledger, tree: TreeView, state: 
     if (record.parent !== null && record.ended) {
       ended[record.ended]++
       ended.turns += record.turns
-      if (tree.missingUsage(record.unit.id)) ended.missingUsage++
+      ended.missingUsage += tree.missingUsage(record.unit.id)
       const cost = tree.cost(record.unit.id)
       ended.usd = ended.usd === null || cost === undefined ? null : ended.usd + cost
     }
@@ -358,6 +397,7 @@ function swarmMetrics(input: SwarmInput, ledger: Ledger, tree: TreeView, state: 
       budgetUsd: limit ?? null, budgetReached: limit === undefined || total === null ? null : !belowBudget(total, limit),
     },
     ...checkMetrics(jobCounts(ledger), tree.assembly),
+    ...(tree.review ? { review: tree.review.metrics } : {}),
   }
 }
 
@@ -406,7 +446,7 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
     '| --- | --- |',
     `| Units | ${units.length}: ${(['plan', 'program', 'build'] as const).map((kind) => `${units.filter((record) => record.unit.kind === kind).length} ${kind}`).join(', ')} |`,
     `| Control: ledger rows and storage for each unit | ${storage ? `${Math.round(storage.rows / units.length)} rows, ${kb(storage.bytes / units.length)}` : 'not measured on this platform'} |`,
-    `| Units with turns and no usage row | ${metrics.modelCost.missingUsage} |`,
+    `| ${tree.review ? 'Agents' : 'Units'} with turns and no usage row | ${metrics.modelCost.missingUsage} |`,
     `| Model cost for each build unit, median | ${buildMedian}${measured.length < builds.length ? ` (${measured.length} of ${builds.length} units)` : ''} |`,
     `| Build units done in their first report, by model | ${first.join('; ') || 'none'} |`,
     `| Failed shards of each program | ${shards.join('; ') || 'none'} |`,
@@ -422,12 +462,12 @@ function measurements(ledger: Ledger, tree: TreeView, metrics: SwarmMetrics, sto
       ...(assembly.lastFailure ? [`| Last assembly failure | ${assembly.lastFailure.count} owners including ${assembly.lastFailure.owners.join(', ')} on \`${assembly.lastFailure.revision}\` |`] : []),
     ] : []),
     `| Flaky commands | ${flaky.join(', ') || 'none'} |`,
-    '| Findings in samples, for each 100 build units | Not measured: samples come in S3 |',
+    `| Findings in samples, for each 100 build units | ${tree.review ? tree.review.metrics.findingsPer100Builds?.toFixed(2) ?? 'no builds' : 'reviews disabled'} |`,
     '| Scheduler time for each unit, from 10^3 to 10^6 units | Not measured: S2 |',
     '',
     '| Subtree | Units | Spend |',
     '| --- | ---: | ---: |',
-    `| r (its own agent) | 1 | ${usd(cost(rootId), tree.missingUsage(rootId))} |`,
+    `| r (its own agent${tree.review ? ' and reviewers' : ''}) | 1 | ${usd(cost(rootId), !!tree.missingUsage(rootId))} |`,
     ...root.children.flatMap(({ id }) => {
       const summary = summaryOf(id)
       return summary ? [`| ${id} | ${summary.units} | ${usd(summary.usd, !!summary.missingUsage)} |`] : []
@@ -467,7 +507,8 @@ function renderReport(
   const usage = usageSection(tree.usage.agents, tree.prices, missing ? undefined : budget)
   if (missing) {
     // Keep the measured portion visible without presenting it as the entire run or comparing it with the budget.
-    const note = `Usage is missing for ${missing} ${missing === 1 ? 'unit' : 'units'}. The run cost is unknown.${budget ? ` Budget: ${formatUsd(budget.limit)}.` : ''}`
+    const noun = tree.review ? 'agent' : 'unit'
+    const note = `Usage is missing for ${missing} ${noun}${missing === 1 ? '' : 's'}. The run cost is unknown.${budget ? ` Budget: ${formatUsd(budget.limit)}.` : ''}`
     if (tree.usage.agents.length) usage.splice(1, 0, '', note + ' Totals cover recorded agents only.')
     else usage.splice(1, usage.length - 1, '', note)
   }
@@ -485,6 +526,7 @@ function renderReport(
           `- Files of the root: ${tree.units[0]!.overlay}`,
           '',
           ...evidenceLines(tree),
+          ...(tree.review ? ['## Reviews', '', ...tree.review.lines, 'See \`swarm-reviews.json\` for review IDs, evidence, revisions and reasons.', ''] : []),
           '## Units',
           '',
           ...unitRows(tree.units),

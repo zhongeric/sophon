@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -37,6 +38,9 @@ families, your pick, and one prereg for each pick. You approve each prereg befor
 factory/research-<run>. Then each prereg gets an analysis, a calibration, skeptics and an analyst, and a dossier.
 After the reproduction on a clean checkout, the run pushes factory/research-<run> and opens a dossier PR with one
 review loop pass. Stage 11 needs the gh CLI login (gh auth login).
+For a private test, set research.confirmation and SOPHON_HOLDOUT_FILE before the run.
+Private tests require Docker on Linux and a trusted notebook. Remove --host-machine.
+See docs/specs/research-confirmation.md.
 
 Options:
   --repo <path>          The notebook (default: current directory). Its ${repoConfigFile} at the base needs a
@@ -88,6 +92,10 @@ async function main(shown: HostTerminal): Promise<number> {
     console.log(usage)
     return 0
   }
+  if (values.program !== undefined && values['program-file'] !== undefined)
+    throw new StopError('choose --program or --program-file')
+  if (values.run && [values.program, values['program-file'], values.base, values.repo, values.models, values.parallel].some(v => v !== undefined))
+    throw new StopError('the program, base, repo, models and parallel limit come from the saved run')
   const budget = values.budget !== undefined ? parseBudget(values.budget) : undefined
   const waitMs = parseWait(values.wait ?? String(defaultWaitMinutes))
   const prices = parsePrices(process.env.MODEL_PRICES)
@@ -123,7 +131,9 @@ async function main(shown: HostTerminal): Promise<number> {
     },
     runsDir,
   })
-  deps.ledger.put('repo', repo)
+  const savedRepo = deps.ledger.get<string>('repo')
+  if (savedRepo && savedRepo !== repo) throw new StopError('cannot change repository on resume')
+  if (!savedRepo) deps.ledger.put('repo', repo)
   try {
     // A service that a domain command needs did not answer: the run waits and runs from its ledger again (RD11).
     const ledger = stageLedger(deps.ledger, (stage) => shown.status.run({ state: 'working', message: `stage: ${stage}` }))
@@ -231,7 +241,7 @@ export async function newInput(values: Values, budget?: number): Promise<{ input
     baseRef,
     models,
     program,
-    runId: `research-${stamp}`,
+    runId: `research-${stamp}-${randomUUID().slice(0, 8)}`,
     source: `${repo} on ${baseRef}`,
     ...(parallel !== undefined ? { parallel } : {}),
     ...(budget !== undefined ? { budget } : {}),

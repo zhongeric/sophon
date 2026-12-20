@@ -356,12 +356,13 @@ if [ -e "$d/$1.pid" ]; then read pid start < "$d/$1.pid"; [ -e "/proc/$pid" ] &&
 echo lost`
 
 /** Runs one command in a running container. The time limit applies in the container, so that its kill also stops the children. */
-function containerCommand(container: string, command: string, timeoutMs: number, allowed: string[]): Promise<Ended> {
-  const env = containerEnv(allowed)
+function containerCommand(container: string, command: string, timeoutMs: number, allowed: string[], clean = false): Promise<Ended> {
+  const env = clean ? [] : containerEnv(allowed)
+  const prefix = clean ? ['/usr/bin/env', ...privateEnv] : []
   const seconds = timeoutSeconds(timeoutMs)
   const started = Date.now()
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', ['exec', ...env, container, 'timeout', '-k', '10', String(seconds), 'sh', '-c', command], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('docker', ['exec', ...env, container, ...prefix, 'timeout', '-k', '10', String(seconds), 'sh', '-c', command], { stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString()).slice(-outputTailChars)
@@ -447,5 +448,66 @@ export function dockerMachine(tree: string, options: { image?: string; log?: (li
         return ended
       }),
     findJob: (key, { timeoutMs }) => serial(() => wait(key, timeoutMs)),
+  }
+}
+
+/** Finish public setup and seal the machine before the host creates either private input. */
+export type PrivateMachine = { setup: Machine; seal(): Promise<Machine>; release(): Promise<void> }
+export type PrivateMachineFactory = (tree: string) => PrivateMachine
+
+const privateEnv = ['-i', 'HOME=/tmp', 'PATH=/root/.foundry/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin']
+
+/**
+ * Use a dedicated temporary worktree. Setup can fetch dependencies, then every container of that tree must end.
+ * Start the evaluator in a new network namespace with only a read-only mount and scratch space.
+ */
+export function privateDockerMachine(tree: string, options: { image?: string; log?: (line: string) => void } = {}): PrivateMachine {
+  const serial = serializer()
+  const setup = dockerMachine(tree, options)
+  const image = options.image ?? buildImage
+  const label = 'agent-factory.tree=' + tree
+  const list = async () => (await docker('docker', ['ps', '-aq', '--no-trunc', '--filter', 'label=' + label])).stdout.trim().split('\n').filter(Boolean)
+  let phase: 'public' | 'sealing' | 'private' | 'closed' = 'public'
+  let id: string | undefined
+  const stop = async () => {
+    const ids = await list()
+    if (ids.length) await docker('docker', ['rm', '-f', ...ids])
+    if ((await list()).length) throw new StopError('A container still has the private worktree mounted.')
+    if (id) containers.delete(id)
+    containers.delete('agent-factory-' + createHash('sha256').update(tree).digest('hex').slice(0, 12))
+  }
+  return {
+    setup: {
+      run: (command, options) => serial(async () => {
+        if (phase !== 'public') throw new StopError('Private setup is closed.')
+        return setup.run(command, { ...options, env: [] })
+      }),
+    },
+    seal: () => serial(async () => {
+      if (phase !== 'public') throw new StopError('Private setup is closed.')
+      phase = 'sealing'
+      await stop()
+      await ensureImage(image, options.log ?? (() => {}))
+      const user = process.getuid && process.getgid ? ['--user', String(process.getuid()) + ':' + process.getgid()] : []
+      id = (await docker('docker', ['run', '--detach', '--rm', '--pull=never', '--label', label, '--network', 'none',
+        '--read-only', '--tmpfs', '/tmp:rw,nosuid,nodev,mode=1777', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--log-driver', 'none', '-v', tree + ':/work:ro', '-w', '/work', ...user, '--entrypoint', '/usr/bin/env',
+        image, ...privateEnv, 'sleep', String(containerSeconds)])).stdout.trim()
+      removeAtExit(id)
+      const state = (await docker('docker', ['inspect', '--format', '{{.HostConfig.NetworkMode}} {{.State.Running}} {{.HostConfig.ReadonlyRootfs}}', id])).stdout.trim()
+      const mounted = await list()
+      if (state !== 'none true true' || mounted.length !== 1 || mounted[0] !== id) throw new StopError('The private worktree is not isolated.')
+      phase = 'private'
+      return {
+        run: (command, { timeoutMs }) => serial(async () => {
+          if (phase !== 'private' || !id) throw new StopError('The private machine is closed.')
+          return containerCommand(id, command, timeoutMs, [], true)
+        }),
+      }
+    }),
+    release: () => serial(async () => {
+      phase = 'closed'
+      await stop()
+    }),
   }
 }

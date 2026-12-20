@@ -9,6 +9,8 @@ export type Credential = {
   endpoint: string
   subscription: boolean
   headers(): [string, string][]
+  /** Reserve one HTTP request on this provider account (SG5). */
+  admit?(signal: AbortSignal): Promise<void>
   /** Opens the model WebSockets of a session with this credential. Codex sessions on a ChatGPT plan use only these. */
   socket?: NonNullable<Contracts.RuntimeOptions['socket']>
 }
@@ -49,10 +51,11 @@ export function dispatcher(credentials: Credentials, fallback: Provider): Contra
     if (!credential) throw new MissingCredentialError(`no credential for ${provider}`)
     if (new URL(request.endpoint).origin !== new URL(credential.endpoint).origin)
       throw new Error(`refusing to sign a ${provider} request to ${request.endpoint}`)
+    // Read streams before reserving capacity. This also avoids a Node-only duplex option.
+    const body = request.body instanceof Uint8Array ? (request.body as Uint8Array<ArrayBuffer>) : await new Response(request.body).arrayBuffer()
+    if (credential.admit) await credential.admit(signal)
     return fetch(request.endpoint, {
-      // The SDK can give the body as a stream. Node's fetch refuses a stream body without duplex: 'half', which the
-      // Worker types do not have, so the dispatch reads the body first.
-      body: request.body instanceof Uint8Array ? (request.body as Uint8Array<ArrayBuffer>) : await new Response(request.body).arrayBuffer(),
+      body,
       headers: mergeHeaders(request.headers, credential.headers()),
       method: request.method,
       // The SDK fails a 3xx answer itself. Workers do not implement redirect: 'error'.

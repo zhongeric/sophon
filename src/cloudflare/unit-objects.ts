@@ -154,6 +154,19 @@ export abstract class UnitLogicObject<Services, Env extends UnitObjectEnv = Unit
     return true
   }
 
+  /** Resume a paused question or a wake that needs an explicit operator retry. */
+  protected async wakeNow(): Promise<void> {
+    this.ledger.put(wakeDueKey, true)
+    this.again = true
+    await this.ctx.storage.setAlarm(Date.now())
+  }
+
+  /** A platform can stop automatic retries and keep a failed wake for operator recovery. */
+  protected async retryWake(error: unknown): Promise<boolean> {
+    console.error('unit wake failed', error)
+    return true
+  }
+
   private wakeDue(): boolean {
     const at = this.ledger.get<number | null>(wakeAtKey) ?? null
     return this.ledger.get(wakeDueKey) === true || (at !== null && at <= Date.now())
@@ -186,7 +199,7 @@ export abstract class UnitLogicObject<Services, Env extends UnitObjectEnv = Unit
       }
     } catch (error) {
       // The record of the wake stays, so the next alarm calls `wake` again.
-      console.error(`[${log.self}] wake failed`, error)
+      if (!(await this.retryWake(error))) return
     }
     await this.schedule()
   }

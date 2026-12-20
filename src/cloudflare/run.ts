@@ -19,7 +19,7 @@ import { loopChoices, type PreflightNeeds } from './preflight.ts'
 import { githubRepo, type GitHubRepo, type PullRequest } from './repo.ts'
 import type { ReviewOutcome } from './review.ts'
 import { githubSigning } from './signing.ts'
-import { answerersOf, credentialsFor, defaultCiTimeoutMinutes, Runs, setupTimeoutMs, type Call, type ResumeResult, type RunMachine } from './runs.ts'
+import { answerersOf, modelAccess, defaultCiTimeoutMinutes, Runs, setupTimeoutMs, type Call, type ResumeResult, type RunMachine } from './runs.ts'
 import { sqlFiles, sqlLedger } from './storage.ts'
 
 export { allowedUsers, type Env } from './runs.ts'
@@ -104,7 +104,7 @@ export class PullRequestRuns extends Runs<StartRequest> {
       channel: commentChannel({ answerers: answerersOf(this.env, input.config.answerers), comments, notice: call.notice, pollMs: 0, waitMs: 0 }),
       checker: machine ? machineChecker(machine, run, repo, input.config, ci, log, clock) : ci,
       clock,
-      credentials: credentialsFor(this.env, providersOf(input.models)),
+      ...modelAccess(this.env, providersOf(input.models)),
       files: sqlFiles(this.ctx.storage.sql, run),
       guides: await bundledGuides(),
       ledger,

@@ -2,10 +2,10 @@ import type { FileSystem } from 'nanocode-ts/bash'
 import { artifactId } from './artifacts.ts'
 import { commandOptions, type RepoConfig } from './checks.ts'
 import { errorMessage } from './errors.ts'
-import { step, type Ledger } from './ledger.ts'
+import type { Ledger } from './ledger.ts'
 import { PlannedStop } from './planned-stop.ts'
 import type { Artifacts, DataStore } from './platform.ts'
-import { pool } from './pool.ts'
+import { scheduleProgram } from './workflows/swarm/schedule.ts'
 import {
   parseSweepFetchOutput,
   parseSweepUnitOutput,
@@ -346,13 +346,13 @@ export const unitKey = (fanOut: Pick<FanOut, 'commit' | 'prereg'>, unit: string)
 /** Runs the units in a pool of `parallel` scan boxes, each unit as a ledger step, and gives the results in plan order. */
 export function runUnits(units: PlanUnit[], fanOut: FanOut): Promise<UnitResult[]> {
   const lanes = jobLanes(units.map((unit) => unitKey(fanOut, unit.id)), poolPart(fanOut.runId), fanOut.ledger)
-  return runJobs(units, fanOut.parallel, fanOut, lanes, (unit) => {
+  return runJobs(units, fanOut.parallel, fanOut, lanes, (unit, key) => {
     const command = unitCommand(fanOut.config, fanOut.prereg.path, unit.id)
     return {
       id: unit.id,
       name: unit.id,
       kind: 'unit',
-      key: unitKey(fanOut, unit.id),
+      key,
       meter: (number) => `unit.${fanOut.prereg.hypothesis}.${fanOut.round}.${unit.id}.${number}`,
       limit: attemptLimit(unit.expected_seconds, fanOut.config.research?.timeouts?.unit, fanOut.boxes.maxUnitMs),
       maxLimit: limitCap(fanOut.config.research?.timeouts?.unit, fanOut.boxes.maxUnitMs),
@@ -410,11 +410,11 @@ export function runSweepFetches(targets: SweepTarget[], parallel: number, inputs
   const slots = sweepPool(sweep.runId, 'fetch')
   const lanes = jobLanes(targets.map((target) => sweepFetchKey(sweep, target.id)), slots, sweep.ledger)
   const timeout = sweep.config.research?.timeouts?.fetch ?? commandOptions(sweep.config).timeoutMs
-  return runJobs(targets, parallel, sweep, lanes, ({ target, id }) => ({
+  return runJobs(targets, parallel, sweep, lanes, ({ target, id }, key) => ({
     id,
     name: target,
     kind: 'fetch',
-    key: sweepFetchKey(sweep, id),
+    key,
     meter: (number) => `sweep-fetch.${sweep.prereg.hypothesis}.${id}.${number}`,
     limit: Math.max(1, Math.min(timeout, sweep.boxes.maxUnitMs)),
     maxLimit: Math.max(1, Math.min(timeout, sweep.boxes.maxUnitMs)),
@@ -431,11 +431,11 @@ export function runSweepFetches(targets: SweepTarget[], parallel: number, inputs
 export function runSweepUnits(units: PlanUnit[], parallel: number, inputs: (unit: PlanUnit) => Promise<InputFile[]>, sweep: SweepJobs): Promise<UnitResult[]> {
   const slots = sweepPool(sweep.runId, 'unit')
   const lanes = jobLanes(units.map((unit) => sweepUnitKey(sweep, unit.id)), slots, sweep.ledger)
-  return runJobs(units, parallel, sweep, lanes, (unit) => ({
+  return runJobs(units, parallel, sweep, lanes, (unit, key) => ({
     id: unit.id,
     name: unit.id,
     kind: 'unit',
-    key: sweepUnitKey(sweep, unit.id),
+    key,
     meter: (number) => `sweep-unit.${sweep.prereg.hypothesis}.${unit.id}.${number}`,
     limit: attemptLimit(unit.expected_seconds, sweep.config.research?.timeouts?.unit, sweep.boxes.maxUnitMs),
     maxLimit: limitCap(sweep.config.research?.timeouts?.unit, sweep.boxes.maxUnitMs),
@@ -473,14 +473,12 @@ type Job = {
 }
 
 /** Runs the jobs of the items in a pool of `parallel`, each job as a ledger step, and gives the results in item order. */
-function runJobs<T>(items: T[], parallel: number, runner: Runner, lanes: Lanes, job: (item: T) => Job): Promise<UnitResult[]> {
-  return pool(items, parallel, (item) => {
-    const spec = job(item)
-    return step(runner.ledger, spec.key, () => runJob(spec, runner, lanes))
-  })
+function runJobs<T>(items: T[], parallel: number, runner: Runner, lanes: Lanes, job: (item: T, key: string) => Job): Promise<UnitResult[]> {
+  const { keys } = lanes
+  return scheduleProgram(items, parallel, (item, i) => runJob(job(item, keys[i]!), runner, lanes), { ledger: runner.ledger, keys })
 }
 
-type Lanes = { take(): string; free(slot: string): void }
+type Lanes = { keys: string[]; take(): string; free(slot: string): void }
 
 /**
  * The lanes of one pool of jobs. A lane stays busy until its job ends. A resume also keeps the slots of failed kills busy,
@@ -495,6 +493,7 @@ function jobLanes(keys: string[], pool: string, ledger: Ledger): Lanes {
     if (last && last.reason === undefined && !ledger.get(`unit-result.${key}`)) busy.add(last.slot)
   }
   return {
+    keys,
     take() {
       for (let lane = 0; ; lane++) {
         const slot = laneName(pool, lane)

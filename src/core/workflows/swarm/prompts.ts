@@ -9,6 +9,19 @@ import { programDir, type ChildReport, type Prompts, type ToolName, type UnitRec
 const strings = { type: 'array', items: { type: 'string' } }
 const unitRef = { type: 'string', description: 'The ID of one of your units, for example r.2' }
 const noInput = { type: 'object', properties: {}, additionalProperties: false }
+const resolutions = {
+  type: 'array',
+  description: 'Answer review findings when retrying a refused call. Give the reason and, for a fix, the new location and an exact code quote.',
+  items: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' }, status: { type: 'string', enum: ['fixed', 'skipped'] }, reason: { type: 'string' },
+      location: { type: 'string' }, evidence: { type: 'string' },
+    },
+    required: ['id', 'status', 'reason'],
+    additionalProperties: false,
+  },
+}
 
 const reportQuestions = {
   ...questionsSchema,
@@ -31,6 +44,7 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
       type: 'object',
       properties: {
         units: { type: 'array', items: unitInputSchema },
+        resolutions,
         frozen: { ...strings, description: 'A plan unit, at its first start: each file that you wrote in /repo for your units, relative to the repository root' },
         oracle: { ...unitInputSchema.properties.oracle, description: 'The root only, at its first start: the checks that show that the whole change works' },
       },
@@ -78,7 +92,7 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
     description:
       'Give a new version of the files that you froze. After your first start, your writes to these files go to a draft that only you read. This tool makes the draft the new version for your units. ' +
       'Each unit that reported done runs its oracle again on it. A failure comes to you as a failed report of that unit. The host refuses the call when the draft changes nothing.',
-    parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Why the frozen files change' } }, required: ['reason'], additionalProperties: false },
+    parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Why the frozen files change' }, resolutions }, required: ['reason'], additionalProperties: false },
   },
   wait_reports: {
     name: 'wait_reports',
@@ -96,6 +110,7 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
         status: { type: 'string', enum: ['done', 'failed', 'blocked'] },
         summary: { type: 'string', description: 'What you did, or why you failed or are blocked' },
         questions: reportQuestions,
+        resolutions,
         title: { type: 'string', description: 'The root only, with done: the title of the PR, as the recent commit titles of the repository write it' },
       },
       required: ['status', 'summary'],
@@ -120,6 +135,7 @@ const toolDefinitions: Record<ToolName, Contracts.HostTool> = {
         command: { type: 'string', description: 'For example: node .program/codemod.mjs {files}' },
         shards: { type: 'array', items: strings, description: 'Lists of files in your scope, relative to the repository root. Each file is in one shard' },
         mode: { type: 'string', enum: ['shard', 'unit'] },
+        resolutions,
       },
       required: ['command', 'shards', 'mode'],
       additionalProperties: false,

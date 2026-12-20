@@ -5,18 +5,19 @@
  */
 import type { Contracts } from 'nanocode-ts'
 import type { FileSystem } from 'nanocode-ts/bash'
+import { turnHand } from './hand.ts'
 import { runTurn, type AgentSpec, type HostTools } from '../../agent.ts'
 import { isProtected } from '../../checks.ts'
 import { errorMessage } from '../../errors.ts'
 import type { Envelope } from '../../message-types.ts'
 import { overlayFileSystem, type Overlay, type OverlayState } from '../../overlay.ts'
 import { inScope } from '../../plan.ts'
-import { isStrictPath } from '../../profiles.ts'
 import { checkQuestions, PausedError } from '../../questions.ts'
 import { instructions, swarmRoles, type ModelChoice } from '../../roles.ts'
 import type { UnitFactory } from '../../unit-host.ts'
 import { providerOf } from '../../units.ts'
 import { allowFiles, createWorkspace, guard } from '../../workspace.ts'
+import { decisionKey, reviewDone } from './review.ts'
 import {
   blockedLimit,
   endKey,
@@ -63,7 +64,8 @@ function reportTool(parts: SwarmParts): UnitTool {
       if (record.parent === null && status === 'done' && !title) throw new Error('the root gives the title of the PR with done')
       if (status === 'done')
         try {
-          await parts.checks.checkDone(host)
+          const union = await parts.checks.checkDone(host)
+          await reviewDone(host, parts.checks, union, args.resolutions)
         } catch (error) {
           unitState(host.ledger).update((current) => ({ ...current, refused: current.refused + 1 }))
           throw error
@@ -181,7 +183,8 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
             state.putRecord({ ...record, received: record.received + 1 })
             manager.receive(host, envelope.from, message)
           } else if (record.state === 'ended') state.putRecord({ ...record, received: record.received + 1 })
-          else
+          else {
+            if (services.input.review && message.answer.trim()) host.ledger.put(decisionKey(message.report, message.id), true)
             state.putRecord({
               ...record,
               received: record.received + 1,
@@ -189,6 +192,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
               asked: record.asked.filter((id) => id !== message.id),
               state: 'running',
             })
+          }
           break
         case 'report':
         case 'status':
@@ -282,12 +286,17 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
       let end: TurnEnd
       const controller = new AbortController()
       aborts.set(host.id, controller)
+      let hand: ReturnType<typeof turnHand> | undefined
       try {
         const record = state.record()
         show(record, `turn ${record.turns.length}`)
         // The nudge of runTurn names the tool that ends the turn.
         const tool = isManager(record) && manager.waits(host) ? 'wait_reports' : 'report'
-        const spec = await specOf(record)
+        const spec = await specOf(record, tree => {
+          if (services.input.hands && services.deps.openHand && isManager(record))
+            hand = turnHand(record.unit.kind, services.deps.openHand, tree, controller.signal)
+        })
+        if (hand) Object.assign(spec.tools, hand.tools)
         end = await (services.deps.turn ?? runTurn)<TurnEnd>(services.host, spec, turn.prompt, tool, {
           request: turn.request,
           key: endKey(host.id, turn.request),
@@ -303,6 +312,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
         }
       } finally {
         aborts.delete(host.id)
+        await hand?.close()
         services.deps.status?.part(host.id, null)
       }
       finishTurn(turn.request, end)
@@ -354,10 +364,10 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
     // Workspaces
 
     /** A new workspace for each turn, on the overlay of the unit in its ledger, so the unit keeps its changes. Its writes stop when the unit ends. */
-    function workspaceOf(record: UnitRecord): Promise<Contracts.WorkspaceHost> {
+    function workspaceOf(record: UnitRecord, attach: (tree: FileSystem.FileSystem) => void): Promise<Contracts.WorkspaceHost> {
       const { unit } = record
       const { input, deps } = services
-      const writable = (allow: (path: string) => boolean) => (path: string) => state.record().state !== 'ended' && !isStrictPath(path) && allow(path)
+      const writable = (allow: (path: string) => boolean) => (path: string) => state.record().state !== 'ended' && !services.rails.isStrict(path) && allow(path)
       const protect = (path: string) => isProtected(input.config, path)
       const below = checks.layered(services, state.layers())
       const own: OverlayState = { get: state.overlay, set: state.setOverlay }
@@ -399,10 +409,11 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
       const commands = { '/oracle-commands.txt': prompts.oracleCommandList(input.config) }
       const review: Record<string, string> =
         record.parent === null ? { '/ask.md': input.ask, ...commands } : { '/ask.md': input.ask, '/unit.md': prompts.unitText(record), ...(isManager(record) ? commands : {}) }
+      attach(repo)
       return createWorkspace({ repo, review, guides: deps.guides.mounts })
     }
 
-    async function specOf(record: UnitRecord): Promise<AgentSpec> {
+    async function specOf(record: UnitRecord, attach: (tree: FileSystem.FileSystem) => void): Promise<AgentSpec> {
       const role = record.parent === null ? swarmRoles.root : swarmRoles[record.unit.kind]
       const model: ModelChoice = record.parent === null ? services.input.models.root : { provider: providerOf(record.unit.model), model: record.unit.model, thinking: 'high' }
       return {
@@ -410,7 +421,7 @@ export function unitFactory(parts: SwarmParts): UnitFactory<SwarmServices> {
         ...model,
         instructions: instructions(role, { read: services.deps.guides.read, stackGuides: services.stackGuides }),
         tools: toolsOf(record),
-        workspace: await workspaceOf(record),
+        workspace: await workspaceOf(record, attach),
         subagents: role.subagents,
         turnMs: role.turnMs,
       }

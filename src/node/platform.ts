@@ -27,11 +27,15 @@ import { nodeArtifacts } from './artifacts.ts'
 import { dirDataStore } from './data-dir.ts'
 import { diskFileSystem, guideFileSystem } from './disk.ts'
 import { git, gitBranches, gitRepo, gitTree, removeWorktreesUnder, worktreePath, type GitCommits, type GitSource } from './git.ts'
+import { nodeSwarmStack } from './swarm-delivery.ts'
+import { dockerHands } from './swarm-hand.ts'
 import { nodeJobPool } from './job-pool.ts'
 import { leaseIdentity, vastLeases } from './leases.ts'
 import { fileLedger, swarmLedger } from './ledger.ts'
-import { localMachine, type ImageMachine, type MachineFactory } from './machine.ts'
+import { localMachine, privateDockerMachine, type ImageMachine, type MachineFactory, type PrivateMachineFactory } from './machine.ts'
+import { privateScanBoxes } from './private-scan.ts'
 import { localScanBoxes, writeInputs } from './scan-boxes.ts'
+import { privateHoldout } from './research-holdout.ts'
 import { vastApi } from './vast.ts'
 import { nodeSigning } from './signing.ts'
 import { localHost } from './unit-objects.ts'
@@ -275,6 +279,7 @@ export type NodeSwarmOptions = {
   /** Where the user answers the user questions of the units, and where the budget notices go. */
   channel: Channel
   pulls: PullRequests
+  stackPulls?: (base: string) => Pick<PullRequests, 'open'>
   credentials: Credentials
   module: WebAssembly.Module
   dispatch?: Contracts.RuntimeOptions['dispatch']
@@ -300,6 +305,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
   const branches = gitBranches(options.repo, branchesDir)
   const blobs = dirDataStore(join(dir, 'blobs'))
   const machine = options.machine ?? { factory: localMachine, image: 'host' }
+  const openHand = input.hands ? dockerHands(machine.image, options.slots ?? 2) : undefined
   const state = join(dir, 'state.sqlite')
   const ledger = swarmLedger(dir, options.log)
   return {
@@ -311,6 +317,7 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     log: options.log,
     channel: options.channel,
     ledger,
+    openHand,
     objects: localHost({ ledger }),
     files: dirFiles(dir),
     store: sqliteStore(join(dir, 'agents.sqlite'), join(dir, 'agents')),
@@ -318,6 +325,15 @@ export async function nodeSwarm(options: NodeSwarmOptions): Promise<SwarmDeps & 
     base: await branches.view(input.base),
     blobs,
     jobs: nodeJobPool({ base: input.base, config: input.config, dir: join(dir, 'slots'), image: machine.image, machine: machine.factory, repo: options.repo, size: options.slots ?? 2, store: blobs }),
+    ...(options.stackPulls ? {
+      stack: nodeSwarmStack({
+        repo: options.repo, blobs, ledger, pulls: options.stackPulls,
+        pool: (base) => nodeJobPool({
+          base, config: input.config, dir: join(dir, 'stack-slots', base), image: machine.image,
+          machine: machine.factory, repo: options.repo, size: options.slots ?? 2, store: blobs,
+        }),
+      }),
+    } : {}),
     storage() {
       const size = (path: string): number =>
         !existsSync(path) ? 0 : lstatSync(path).isDirectory() ? readdirSync(path).reduce((sum, name) => sum + size(join(path, name)), 0) : statSync(path).size
@@ -374,6 +390,9 @@ export type NodeResearchOptions = {
    * machine, or on the leases of research.placement.
    */
   machine?: MachineFactory
+  /** A trusted host can supply another isolated evaluation machine. The CLI uses a sealed Docker machine. */
+  privateMachine?: PrivateMachineFactory
+  privateScans?: typeof privateScanBoxes
 }
 
 /**
@@ -400,6 +419,9 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
   const vastKey = env.VAST_API_KEY
   const host = { credentials: options.credentials, dispatch: options.dispatch, log: options.log, module: options.module, prices: options.prices }
   const machineOf = options.machine ?? localMachine
+  if (domain.config.confirmation && machineOf === localMachine && !options.privateMachine)
+    throw new StopError('private confirmation requires Docker. Remove --host-machine.')
+  const privateMachine = options.privateMachine ?? ((tree: string) => privateDockerMachine(tree, { log: options.log }))
   const machine = (branch: Branch) => machineOf(worktreePath(branchesDir, branch.name))
   const data = dirDataStore(join(dir, 'data'))
   const egress = {
@@ -410,11 +432,13 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
   }
   // The sweep fetch jobs reach the network only through this proxy, which keeps the response bodies in the data store.
   const sweep = domain.config.sweep
+  const pool = domain.config.confirmation ? options.privateScans ?? privateScanBoxes : localScanBoxes
   const scanEgress = sweep
     ? sweepEgressHandler({ egress: researchEgress(domain), host: { ...egress, bodies: data }, log: options.log, limit: rateLimiter(sweep.fetch_rate) })
     : undefined
   return {
     ...host,
+    ...(domain.config.confirmation ? { holdoutHost: privateHoldout(options.repo, input.base, input.runId, config, privateMachine, options.runsDir, env.SOPHON_HOLDOUT_FILE) } : {}),
     dir,
     ledger,
     files: dirFiles(dir),
@@ -464,7 +488,7 @@ export async function nodeResearch(options: NodeResearchOptions): Promise<Resear
       return codeReviewLoop(loopInput, { ...run, ...host, channel: await options.reviewChannel(pr) })
     },
     domain,
-    scanBoxes: localScanBoxes(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
+    scanBoxes: pool(join(dir, 'scan'), config, scanEgress ? { egress: scanEgress } : {}),
     leases: vastKey ? { vast: vastLeases({ runId: input.runId, api: vastApi(vastKey), identity: leaseIdentity(join(dir, 'lease-ssh')), log: options.log }) } : {},
     data,
     compute: { runBox: null },

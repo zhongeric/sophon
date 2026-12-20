@@ -21,6 +21,9 @@ The doctor checks local tools, credentials and prices without contacting provide
 | Compare many approaches with a limit on work | [Search policy and recovery](research-relay.md) |
 | Check a scientific result or a stopped run | [Research forks](research-forks.md) |
 | Compare eligible repairs without switching arms | [Retry trials](retry-trials.md) |
+| Compare host time and recovery on fixed inputs | [Fan-out benchmark](research-performance.md) |
+| Confirm a frozen selection against new data | [Private tests](research-confirmation.md) |
+| Scout for new programs or submit a verified candidate | [Scout and release](research-release.md) |
 | Register a new test and run the analysis | [Research](research-workflow.md) |
 | Ship a multi-file change with independent checks | [Engineering swarm](swarm-workflow.md) |
 | Plan, implement and review a change | [Development](development-workflow.md) |
@@ -109,3 +112,52 @@ Inspect repository settings, including automatic merge, before starting. Use `--
 Read **Plan evidence** in the report to check that the assembled revision passed each owner's requirements.
 See `swarm-metrics.json` for work counts, assembly failures and model spend. Shared submissions measure host
 work. Use actual receipts for provider cost. Compute and provider charges can differ.
+
+## Optional controls
+
+Use an independent partition for a [private test](research-confirmation.md). On a trusted Node host, pin the digest
+in the notebook, set `SOPHON_HOLDOUT_FILE` outside the notebook and start research with Docker. Check the signed-off
+method and shortlist limit first. A failed private command spends the reservation. Keep the checkout and ledger.
+
+```sh
+./sophon scout --repo notebook
+./sophon release --repo notebook --run runs/research-example --hypothesis hyp-001
+./sophon swarm --repo app --ask-file change.md --review --hands --delivery stacked
+```
+
+The first two commands preview the proposed issues. See [approval steps](research-release.md).
+The third uses model credits and opens drafts. Choose each flag independently. [Review](swarm-review.md)
+adds independent passes. [Hands](swarm-workflow.md#83-nanocode-hands) give managers temporary offline Docker
+commands. [Stacked delivery](swarm-delivery.md) checks each draft against its predecessors.
+Use [provider limits](provider-limits.md) to share a request allowance. Read [Worker setup](swarm-worker.md)
+before starting a remote swarm.
+
+### Operate a Worker swarm
+
+Use a Worker with swarm bindings and an allowed model. Set `FACTORY_URL` and `ADMIN_TOKEN`
+as for the other remote commands. Use HTTPS or a loopback development server. Each action
+names the same issue and run ID. An ID has 1 to 48 letters, digits, underscores or hyphens.
+Omitting the action reads status. Only `start` creates work.
+
+```sh
+./sophon remote swarm start owner/repo#42 --id fix-1 --calls 128 --jobs 64
+./sophon remote swarm status owner/repo#42 --id fix-1
+./sophon remote swarm answer owner/repo#42 --id fix-1 --answers reply.json
+./sophon remote swarm resume owner/repo#42 --id fix-1
+./sophon remote swarm report owner/repo#42 --id fix-1
+./sophon remote swarm artifact owner/repo#42 --id fix-1 --output changes.json
+```
+
+Start accepts `--model ID` and integer limits from 1 through 10,000. The example uses the
+default call and job limits. A repeat with the same ID preserves the original settings.
+To stop a run, use `./sophon remote swarm cancel owner/repo#42 --id fix-1`.
+
+For a pending question batch, write a private JSON file such as
+`{"batch":"swarm-1","answers":{"Q1":"Use the existing API"}}`. Copy the actual batch and
+answer every listed question. The file limit is 32 KiB, with up to 4,096 characters per answer.
+An answer wakes the run. Use resume for recoverable errors.
+
+Responses are JSON. Artifact delivery verifies the base revision, file modes, SHA-256 hashes
+and removals against the assembled revision. The optional output path must be new. Without it,
+the CLI prints the verified JSON. Inspect the changes against the named base before applying
+them, including entries with `remove: true`. The CLI never applies files or opens a PR.

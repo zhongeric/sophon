@@ -1,6 +1,6 @@
 // A Worker entry for test/cloudflare-scan.test.ts only: it calls the RPC methods of ScanBoxes from HTTP routes. No
 // production route calls a scan box. It is JavaScript, because the Node typecheck of test/ has no Worker types.
-export { DevelopmentRuns, PullRequestRuns, ResearchRuns, ScanBoxes } from '../../src/cloudflare/worker.ts'
+export { DevelopmentRuns, PullRequestRuns, ResearchRuns, ScanBoxes, SwarmUnits, SwarmJobs } from '../../src/cloudflare/worker.ts'
 
 const bytes = (base64) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
 

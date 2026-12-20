@@ -1,4 +1,4 @@
-import { command, egressList, failAt, isObject, nonEmptyString, object, placeholder, relativePath, stringList, type Fail } from './config-fields.ts'
+import { command, egressList, failAt, isObject, nonEmptyString, object, placeholder, placeholders, relativePath, stringList, type Fail } from './config-fields.ts'
 import { errorMessage } from './errors.ts'
 import { parseMachines, parsePlacement, type MachineSpec, type ResearchPlacement } from './machines.ts'
 import { hostSecrets } from './secrets.ts'
@@ -24,6 +24,8 @@ export type ResearchConfig = {
   commands: { known: string; inject: string; evaluate: string; reproduce: string; analyze?: string } & Partial<Record<FanOutCommand, string>>
   /** The commands of stage 7. With them, the host runs the sweep over scan boxes for each prereg. */
   sweep?: SweepConfig
+  /** Opt in to screening and one private evaluation across all hypotheses of a run. */
+  confirmation?: { sha256: string; batch_size: number; max_candidates: number; reproduce: string }
   /** The kinds of machine that research.placement can name (docs/specs/machines.md). */
   machines?: Record<string, MachineSpec>
   /** The machine of the stage 6 units and of the stage 7 units. Without it, they run on the platform pool. */
@@ -137,7 +139,7 @@ function timeouts(value: unknown, key: string, fail: Fail): ResearchTimeouts {
   return parsed
 }
 
-const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'machines', 'placement', 'records', 'calibration_policy', 'calibration_trial', 'calibration_retry', 'calibration_keep', 'credentials', 'timeouts', 'feeds']
+const researchKeys = ['egress', 'holdout', 'lenses', 'guides', 'checklist', 'prereg_sections', 'commands', 'sweep', 'confirmation', 'machines', 'placement', 'records', 'calibration_policy', 'calibration_trial', 'calibration_retry', 'calibration_keep', 'credentials', 'timeouts', 'feeds']
 
 const fanOutPlaceholders: Record<FanOutCommand, string[]> = { plan: ['prereg'], fetch: ['prereg', 'target'], unit: ['prereg', 'unit'], merge: ['prereg', 'units'] }
 const fanOutRequired: Partial<Record<FanOutCommand, string>> = { fetch: 'target', unit: 'unit', merge: 'units' }
@@ -168,6 +170,11 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
     fail('research.commands.sweep', 'is removed: give the stage 7 commands in research.sweep ({ plan, fetch, unit, merge })')
   const commands = object(research.commands, 'research.commands', ['known', 'inject', 'evaluate', 'reproduce', 'analyze', ...fanOutCommands], fail)
   const prereg = ['prereg']
+  const privateCommand = (value: unknown, key: string) => {
+    const text = command(value, key, ['selection', 'holdout'], fail, 'selection')
+    if (!placeholders(text).includes('holdout')) return fail(key, 'must use the placeholder {holdout}')
+    return text
+  }
   const config: ResearchConfig = {
     egress,
     holdout: relativePath(research.holdout, 'research.holdout', fail),
@@ -178,7 +185,9 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
     commands: {
       known: command(commands.known, 'research.commands.known', prereg, fail),
       inject: command(commands.inject, 'research.commands.inject', prereg, fail),
-      evaluate: command(commands.evaluate, 'research.commands.evaluate', prereg, fail),
+      evaluate: research.confirmation === undefined
+        ? command(commands.evaluate, 'research.commands.evaluate', prereg, fail)
+        : privateCommand(commands.evaluate, 'research.commands.evaluate'),
       reproduce: command(commands.reproduce, 'research.commands.reproduce', prereg, fail),
     },
   }
@@ -201,6 +210,23 @@ export function parseResearchConfig(value: unknown, source: string): ResearchCon
     config.calibration_policy = policy
   }
   const retry = research.calibration_retry
+  if (research.confirmation !== undefined) {
+    const key = 'research.confirmation'
+    if (!config.sweep || !config.calibration_policy) return fail(key, 'requires research.sweep and a verified calibration_policy')
+    const fields = object(research.confirmation, key, ['sha256', 'batch_size', 'max_candidates', 'reproduce'], fail)
+    if (typeof fields.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(fields.sha256)) return fail(key + '.sha256', 'must pin the private holdout with SHA-256')
+    const count = (name: string, max: number) => {
+      const n = fields[name]
+      if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > max) return fail(key + '.' + name, `must be an integer from 1 to ${max}`)
+      return n
+    }
+    config.confirmation = {
+      sha256: fields.sha256,
+      batch_size: count('batch_size', 100),
+      max_candidates: count('max_candidates', 1000),
+      reproduce: privateCommand(fields.reproduce, key + '.reproduce'),
+    }
+  }
   if (retry !== undefined) {
     if (retry !== 'resume' && retry !== 'fresh' && retry !== 'metrics' && retry !== 'clean')
       return fail('research.calibration_retry', 'must be resume, fresh or metrics, or clean with calibration_keep')
