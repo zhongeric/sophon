@@ -12,8 +12,6 @@ Sophon (Agent Factory) runs [NanoCode](https://github.com/nanocodexyz/nanocode-t
 | [Research](docs/specs/research-workflow.md) | Preregister, calibrate, sweep, screen and reproduce a candidate or null | Node. Worker through calibration and dossier review |
 | [Swarm](docs/specs/swarm-workflow.md) | Check independent units together and deliver one draft or a stack | Node. [Worker](docs/specs/swarm-worker.md) returns a verified artifact |
 
-Use `./sophon swarm --help` for [review](docs/specs/swarm-review.md), [offline commands](docs/specs/swarm-workflow.md#83-nanocode-hands) and [stacked drafts](docs/specs/swarm-delivery.md). All three are optional. Set [`SOPHON_PROVIDER_RPM`](docs/specs/provider-limits.md) for shared request limits.
-
 ## The review loop
 
 ```
@@ -90,11 +88,10 @@ npm run swarm-watch -- --run <id>                     # a live view of a swarm r
 ```
 
 - **Questions** go to the PR, the terminal, or `runs/<run>/questions-<batch>.md`. Use `/answer` with one line per question (`Q1: b` or your own words), or `/answer recommended`.
-- **Results** are in `runs/<run>/`: `report.md`, `gate-log.txt`, the ledger, and the journal of each agent. Review
-  fixes stay on `factory/<run>`. The run deletes that branch at its end after `--ship` or a closed PR.
+- **Results** in `runs/<run>/` include the report, gate log, ledger and agent journals. Review fixes stay on `factory/<run>` until the run ends after `--ship` or the PR closes.
 - **Development** asks work best when they name what should change and what should keep working. The planner writes cases automatically. The host checks each baseline before building and requires each case to pass on the final SHA. To bring your own test, add `--acceptance case.json`. [Case format and replay](docs/replays/217/report.md).
 - **Research** can use a [private partition](docs/specs/research-confirmation.md) for one frozen selection. Use a trusted notebook and Docker. Keep the original evidence and preregistration. [Scout and release](docs/specs/research-release.md) preview issues. Publishing requires approval of the exact text.
-- **Swarm** checks each active unit's promise on the assembled tree before opening the PR. In either workflow, read **Plan evidence** in `report.md` for the owner, baseline, and final result.
+- **Swarm** checks each active unit on the assembled tree. Read **Plan evidence** in `report.md` for each owner, baseline and result. Optional controls include [review](docs/specs/swarm-review.md), [offline commands](docs/specs/swarm-workflow.md#83-nanocode-hands), [stacked drafts](docs/specs/swarm-delivery.md) and [provider limits](docs/specs/provider-limits.md).
 - **Flags:** `--models file.json` sets the model of each role. `--run <id>` resumes a stopped run from its ledger.
 - **Budget:** `--budget <usd>` gives a notice at the budget and at each doubling of it (on Cloudflare, in the status
   comment). It stops nothing and counts only the model cost. `MODEL_PRICES` (on Cloudflare, a secret) is JSON with the
@@ -131,7 +128,6 @@ A run that stops on an error that can pass starts again after 30 minutes, at mos
 ```bash
 npm run remote -- start acme/app#123     # a review run on a PR (--ship, --full, --budget)
 npm run remote -- develop acme/app#45    # a development run on an issue (--base, --hotfix, --spec, --full, --parallel, --budget)
-./sophon remote swarm status acme/app#45 --id run-1   # private status of an existing swarm
 npm run remote -- research acme/app#45   # a research run on a program issue (--base, --parallel, --budget)
 npm run remote -- resume acme/app#45     # wake a paused run, or start a run that stopped on an error
 npm run remote -- status acme/app#45     # or report
